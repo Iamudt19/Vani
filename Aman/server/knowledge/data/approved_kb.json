@@ -1,0 +1,165 @@
+{
+  "version": "1.0.0",
+  "documents": [
+    {
+      "source_id": "kb_departments_en",
+      "lang": "en",
+      "topic": "departments",
+      "title": "Hospital Departments",
+      "keywords": ["department", "departments", "cardiology", "orthopedics", "pediatrics", "gynecology", "general medicine", "neurology", "specialties", "opd"],
+      "answer": "Cassette Hospital offers OPD and inpatient services across General Medicine, Cardiology, Orthopedics, Pediatrics, Gynecology & Obstetrics, Neurology, and Diagnostics. Emergency and Trauma operates 24/7. [Source: kb_departments_en]"
+    },
+    {
+      "source_id": "kb_departments_hi",
+      "lang": "hi",
+      "topic": "departments",
+      "title": "अस्पताल के विभाग",
+      "keywords": ["vibhag", "department", "departments", "kaun kaun se", "cardiology", "orthopedics", "pediatrics", "gynecology", "general medicine", "विभाग"],
+      "answer": "कैसेट हॉस्पिटल में जनरल मेडिसिन, कार्डियोलॉजी, ऑर्थोपेडिक्स, पीडियाट्रिक्स, गायनेकोलॉजी, न्यूरोलॉजी और डायग्नोस्टिक्स विभाग उपलब्ध हैं। इमरजेंसी और ट्रॉमा सेवा 24 घंटे चालू रहती है। [Source: kb_departments_hi]"
+    },
+    {
+      "source_id": "kb_doctors_en",
+      "lang": "en",
+      "topic": "doctors",
+      "title": "OPD Doctors Roster",
+      "keywords": ["doctor", "doctors", "physician", "cardiologist", "orthopedic", "pediatrician", "dr mehta", "dr sharma", "dr rao", "dr verma", "specialist"],
+      "answer": "Our senior OPD consultants include Dr. Ananya Mehta (General Medicine, Mon-Sat 9 AM-2 PM), Dr. Rajiv Sharma (Cardiology, Mon-Sat 10 AM-4 PM), Dr. Priya Rao (Pediatrics, Mon-Sat 9 AM-1 PM), and Dr. Vikram Verma (Orthopedics, Mon-Fri 11 AM-5 PM). [Source: kb_doctors_en]"
+    },
+    {
+      "source_id": "kb_doctors_hi",
+      "lang": "hi",
+      "topic": "doctors",
+      "title": "डॉक्टरों की सूची और समय",
+      "keywords": ["doctor", "doctors", "kaun se doctor", "dr mehta", "dr sharma", "dr rao", "dr verma", "डॉक्टर", "समय"],
+      "answer": "हमारे वरिष्ठ ओपीडी डॉक्टरों में डॉ. अनन्या मेहता (जनरल मेडिसिन, सुबह 9 से दोपहर 2), डॉ. राजीव शर्मा (कार्डियोलॉजी, सुबह 10 से शाम 4), डॉ. प्रिया राव (पीडियाट्रिक्स, सुबह 9 से दोपहर 1), और डॉ. विक्रम वर्मा (ऑर्थोपेडिक्स, सुबह 11 से शाम 5) शामिल हैं। [Source: kb_doctors_hi]"
+    },
+    {
+      "source_id": "kb_visiting_hours_en",
+      "lang": "en",
+      "topic": "visiting_hours",
+      "title": "Inpatient Visiting Hours",
+      "keywords": ["visiting hours", "visit patient", "visitor", "visitors", "ward timing", "icu visit", "meet patient", "allowed"],
+      "answer": "General and Private ward visiting hours are 11:00 AM to 1:00 PM and 5:00 PM to 7:00 PM daily (max 2 visitors per patient). ICU visits are restricted to 11:30 AM-12:00 PM and 5:30 PM-6:00 PM with one immediate family member at a time. [Source: kb_visiting_hours_en]"
+    },
+    {
+      "source_id": "kb_visiting_hours_hi",
+      "lang": "hi",
+      "topic": "visiting_hours",
+      "title": "मरीज से मिलने का समय",
+      "keywords": ["visiting", "milne ka samay", "milne aa sakte", "kab mil sakte", "ward", "visitor", "मरीज से मिलने", "समय"],
+      "answer": "सामान्य और प्राइवेट वार्ड में मरीज से मिलने का समय रोज़ सुबह 11:00 से दोपहर 1:00 बजे और शाम 5:00 से 7:00 बजे तक है (एक समय में अधिकतम 2 परिजन)। आईसीयू विज़िट सुबह 11:30-12:00 और शाम 5:30-6:00 बजे के बीच केवल एक परिजन के लिए है। [Source: kb_visiting_hours_hi]"
+    },
+    {
+      "source_id": "kb_opd_timings_en",
+      "lang": "en",
+      "topic": "opd_timings",
+      "title": "OPD & Registration Hours",
+      "keywords": ["opd hours", "opd timing", "hospital timing", "hospital hours", "opening hours", "registration desk", "sunday", "morning"],
+      "answer": "OPD consultations run Monday to Saturday from 8:30 AM to 6:00 PM. Registration counters open at 8:00 AM. On Sundays, only Emergency (24/7) and Urgent Walk-in clinics (9:00 AM-1:00 PM) operate. [Source: kb_opd_timings_en]"
+    },
+    {
+      "source_id": "kb_opd_timings_hi",
+      "lang": "hi",
+      "topic": "opd_timings",
+      "title": "ओपीडी और रजिस्ट्रेशन समय",
+      "keywords": ["opd", "kab khulta", "kitne baje", "timing", "samay", "sunday", "khula", "ओपीडी", "समय"],
+      "answer": "ओपीडी सोमवार से शनिवार सुबह 8:30 बजे से शाम 6:00 बजे तक चलती है और रजिस्ट्रेशन काउंटर सुबह 8:00 बजे खुलते हैं। रविवार को केवल 24 घंटे इमरजेंसी और सुबह 9:00 से दोपहर 1:00 बजे तक अर्जेंट वॉक-इन क्लिनिक चालू रहता है। [Source: kb_opd_timings_hi]"
+    },
+    {
+      "source_id": "kb_procedure_prep_en",
+      "lang": "en",
+      "topic": "procedure_prep",
+      "title": "Diagnostic & Procedure Preparation Policy",
+      "keywords": ["fasting", "blood test", "ultrasound", "mri", "ct scan", "procedure prep", "preparation", "empty stomach", "eat before"],
+      "answer": "Standard preparation guidelines: Fasting blood glucose and lipid tests require 8-12 hours of fasting (plain water allowed). Whole-abdomen ultrasound requires 6 hours fasting and a full bladder for pelvic scans. MRI scans require removing all metal jewelry and notifying staff of implants. Always follow your ordering doctor's specific sheet. [Source: kb_procedure_prep_en]"
+    },
+    {
+      "source_id": "kb_procedure_prep_hi",
+      "lang": "hi",
+      "topic": "procedure_prep",
+      "title": "जांच की तैयारी के निर्देश",
+      "keywords": ["fasting", "khali pet", "blood test", "ultrasound", "mri", "khana", "jaanch", "tayari", "खाली पेट", "जांच"],
+      "answer": "सामान्य जांच निर्देश: फास्टिंग ब्लड शुगर और लिपिड टेस्ट के लिए 8-12 घंटे खाली पेट रहना होता है (सादा पानी पी सकते हैं)। पेट के अल्ट्रासाउंड के लिए 6 घंटे खाली पेट और पेल्विक स्कैन के लिए भरा हुआ ब्लैडर ज़रूरी है। एमआरआई से पहले सभी धातु के गहने उतारें और इम्प्लांट की जानकारी दें। [Source: kb_procedure_prep_hi]"
+    },
+    {
+      "source_id": "kb_billing_policy_en",
+      "lang": "en",
+      "topic": "billing_policy",
+      "title": "Billing, Payments & Refund Policy",
+      "keywords": ["billing", "bill", "payment", "pay", "upi", "card", "cash", "refund", "insurance", "cashless", "deposit", "fee"],
+      "answer": "We accept UPI, debit/credit cards, net banking, and cash at the billing counter, plus instant UPI/card payment links during voice booking. Confirmed consultation cancellations made at least 2 hours prior receive a full refund within 3-5 business days. Cashless insurance TPA desk operates 9 AM-6 PM Mon-Sat. [Source: kb_billing_policy_en]"
+    },
+    {
+      "source_id": "kb_billing_policy_hi",
+      "lang": "hi",
+      "topic": "billing_policy",
+      "title": "बिलिंग, भुगतान और रिफंड नीति",
+      "keywords": ["bill", "billing", "payment", "paise", "upi", "card", "refund", "insurance", "deposit", "बिल", "भुगतान"],
+      "answer": "अस्पताल में यूपीआई, डेबिट/क्रेडिट कार्ड, नेट बैंकिंग और कैश स्वीकार किए जाते हैं, और कॉल के दौरान पेमेंट लिंक भी भेजा जाता है। अपॉइंटमेंट समय से कम से कम 2 घंटे पहले रद्द करने पर 3-5 कार्य दिवस में पूरा रिफंड मिलता है। कैशलेस इंश्योरेंस डेस्क सोम-शनि सुबह 9 से शाम 6 बजे तक उपलब्ध है। [Source: kb_billing_policy_hi]"
+    },
+    {
+      "source_id": "kb_report_status_en",
+      "lang": "en",
+      "topic": "report_status",
+      "title": "Lab & Diagnostic Report Status Policy",
+      "keywords": ["report", "reports", "lab report", "test result", "when will i get", "collect report", "portal", "whatsapp"],
+      "answer": "Routine blood and urine lab reports are ready within 4-6 hours and shared via SMS/patient portal link once verified. X-ray and ultrasound reports take 2-4 hours, while MRI/CT reports are ready within 12-24 hours. Printed copies can be collected at the Diagnostics counter with your UHID or receipt. [Source: kb_report_status_en]"
+    },
+    {
+      "source_id": "kb_report_status_hi",
+      "lang": "hi",
+      "topic": "report_status",
+      "title": "लैब और जांच रिपोर्ट नीति",
+      "keywords": ["report", "lab report", "test report", "kab milegi", "result", "रिपोर्ट", "कब मिलेगी"],
+      "answer": "सामान्य खून और यूरिन की रिपोर्ट 4-6 घंटे में तैयार होकर एसएमएस/पोर्टल लिंक पर मिल जाती है। एक्स-रे और अल्ट्रासाउंड रिपोर्ट 2-4 घंटे में, और एमआरआई/सीटी रिपोर्ट 12-24 घंटे में मिलती है। रसीद या यूएचआईडी दिखाकर डायग्नोस्टिक्स काउंटर से प्रिंट कॉपी ली जा सकती है। [Source: kb_report_status_hi]"
+    },
+    {
+      "source_id": "kb_pharmacy_policy_en",
+      "lang": "en",
+      "topic": "pharmacy_policy",
+      "title": "Hospital Pharmacy Hours & Policy",
+      "keywords": ["pharmacy", "hospital pharmacy", "pharmacy open", "open 24 hours", "chemist", "medical store", "medicine counter", "prescription", "refill", "24 hours"],
+      "answer": "The Cassette Hospital Outpatient Pharmacy on the Ground Floor is open 24/7 for emergency and inpatient prescriptions, and 8:00 AM-10:00 PM for general outpatient dispensing. A valid signed doctor prescription is required for Schedule H/antibiotic medicines; phone staff cannot recommend or alter medicines. [Source: kb_pharmacy_policy_en]"
+    },
+    {
+      "source_id": "kb_pharmacy_policy_hi",
+      "lang": "hi",
+      "topic": "pharmacy_policy",
+      "title": "फार्मेसी समय और नियम",
+      "keywords": ["pharmacy", "dawai", "dawa", "medical store", "kab tak khuli", "khula", "फार्मेसी", "दवाई"],
+      "answer": "कैसेट हॉस्पिटल की ग्राउंड फ्लोर फार्मेसी इमरजेंसी और भर्ती मरीजों के लिए 24 घंटे, और सामान्य ओपीडी मरीजों के लिए सुबह 8:00 से रात 10:00 बजे तक खुली रहती है। प्रिस्क्रिप्शन वाली दवाइयों के लिए डॉक्टर का वैध पर्चा ज़रूरी है। [Source: kb_pharmacy_policy_hi]"
+    },
+    {
+      "source_id": "kb_bed_ward_policy_en",
+      "lang": "en",
+      "topic": "bed_ward_policy",
+      "title": "Bed Types, ICU Admission & Hold Policy",
+      "keywords": ["bed", "ward", "icu", "icu bed", "private room", "semi private", "general ward", "admission", "admission order", "deposit", "hold"],
+      "answer": "We offer General Ward, Semi-Private, Private, and ICU beds. Voice booking can place a 10-minute temporary hold on General, Semi-Private, or Private beds with an admission deposit. ICU beds strictly require an attending clinician's admission order or Emergency triage approval—reception cannot self-book ICU beds directly and will connect you to the admission coordinator. [Source: kb_bed_ward_policy_en]"
+    },
+    {
+      "source_id": "kb_bed_ward_policy_hi",
+      "lang": "hi",
+      "topic": "bed_ward_policy",
+      "title": "बेड, वार्ड और आईसीयू नीति",
+      "keywords": ["bed", "ward", "icu", "kamra", "room", "bharti", "admission", "deposit", "बेड", "वार्ड", "आईसीयू"],
+      "answer": "अस्पताल में जनरल वार्ड, सेमी-प्राइवेट, प्राइवेट और आईसीयू बेड उपलब्ध हैं। सामान्य, सेमी-प्राइवेट और प्राइवेट बेड पर एडमिशन डिपॉज़िट के साथ 10 मिनट का अस्थायी होल्ड लग सकता है। आईसीयू बेड के लिए डॉक्टर का एडमिशन ऑर्डर या इमरजेंसी ट्रायज स्वीकृति अनिवार्य है—आईसीयू अनुरोध तुरंत एडमिशन स्टाफ को जोड़ा जाता है। [Source: kb_bed_ward_policy_hi]"
+    },
+    {
+      "source_id": "kb_registration_reschedule_en",
+      "lang": "en",
+      "topic": "registration_reschedule",
+      "title": "Registration Documents & Rescheduling Policy",
+      "keywords": ["documents", "id proof", "aadhaar", "new patient", "register", "registration", "reschedule", "cancel", "slot hold", "address", "parking"],
+      "answer": "New patient registration requires full name, mobile number, date of birth, and a government photo ID (Aadhaar/PAN/Passport) at check-in. Returning patients can reschedule or cancel using their registered phone number or booking ID. Located at Sector 18, Gurugram with basement visitor parking. [Source: kb_registration_reschedule_en]"
+    },
+    {
+      "source_id": "kb_registration_reschedule_hi",
+      "lang": "hi",
+      "topic": "registration_reschedule",
+      "title": "रजिस्ट्रेशन और रीशेड्यूल नियम",
+      "keywords": ["documents", "kagaz", "id", "aadhaar", "register", "reschedule", "cancel", "parking", "address", "रजिस्ट्रेशन", "दस्तावेज"],
+      "answer": "नए मरीज के रजिस्ट्रेशन के लिए पूरा नाम, मोबाइल नंबर, जन्मतिथि और चेक-इन पर एक सरकारी फोटो आईडी (आधार/पैन/पासपोर्ट) ज़रूरी है। पुराने मरीज अपने रजिस्टर्ड फोन नंबर या बुकिंग आईडी से अपॉइंटमेंट रीशेड्यूल या रद्द कर सकते हैं। पता: सेक्टर 18, गुरुग्राम (बेसमेंट पार्किंग उपलब्ध)। [Source: kb_registration_reschedule_hi]"
+    }
+  ]
+}
