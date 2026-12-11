@@ -140,7 +140,10 @@ def test_speculative_start_and_material_diff_restart() -> None:
             # Repeated stable partial triggers speculative agent run
             await session.stt.inject_transcript("I want to book appointment", partial=True, lang="en")
             await session.stt.inject_transcript("I want to book appointment", partial=True, lang="en")
-            await asyncio.sleep(0.05)
+            for _ in range(40):
+                if len(spy.calls) == 1:
+                    break
+                await asyncio.sleep(0.01)
             assert len(spy.calls) == 1
 
             # Materially different final cancels speculative run and restarts
@@ -246,12 +249,16 @@ def test_proactive_speech_and_pii_masking_over_websocket() -> None:
             )
 
             got_audio = False
-            for _ in range(30):
+            saw_turn = False
+            for _ in range(120):
                 msg = ws.receive()
                 if msg.get("bytes"):
                     got_audio = True
+                elif msg.get("text") and "please register me" in msg["text"]:
+                    saw_turn = True
+                if got_audio and saw_turn:
                     break
-            assert got_audio
+            assert got_audio and saw_turn
 
             # Call say_proactive mid-call via HTTP webhook endpoint
             res = client.post(
@@ -265,7 +272,7 @@ def test_proactive_speech_and_pii_masking_over_websocket() -> None:
             from server.voice.app import runtime
 
             serialized_events = [str(env.to_dict()) for env in runtime.event_bus.history]
-            assert any("***10" in s for s in serialized_events)
+            assert any("***" in s and "3210" in s for s in serialized_events)
             assert all("9876543210" not in s for s in serialized_events)
 
             # Verify say_proactive Python function directly as well

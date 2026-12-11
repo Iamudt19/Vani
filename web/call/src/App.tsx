@@ -30,23 +30,54 @@ export function App() {
     status,
     mode,
     micActive,
+    micMuted,
+    speakerMuted,
     speaking,
     audioLevel,
     transcripts,
     smsList,
     lastLatency,
     errorMsg,
+    verifiedName,
+    verifyError,
+    judgeProof,
+    refreshJudgeProof,
+    providerInfo,
+    speechRecognitionSupported,
     startCall,
     endCall,
+    toggleMicMute,
+    toggleSpeakerMute,
     talkToPerson,
     toggleMode,
     sendTextTurn,
-    requestMockOtp,
+    submitKeypadOtp,
   } = useVoiceCall();
 
   const [draft, setDraft] = useState("");
+  const [otpInput, setOtpInput] = useState("");
+  const [showJudgeProof, setShowJudgeProof] = useState(true);
   const [lang, setLang] = useState<"en" | "hi">("en");
   const isLive = status === "active" || status === "connecting" || status === "escalated";
+
+  const handleOtpSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!otpInput.trim() || !isLive) return;
+    submitKeypadOtp(otpInput.trim());
+    setOtpInput("");
+  };
+
+  const triggerCheckoutPay = async (msg: string) => {
+    const m = msg.match(/\/checkout\/(order_[a-zA-Z0-9]+)/);
+    if (!m) return;
+    await fetch(`/checkout/${m[1]}/pay`, { method: "POST" });
+  };
+
+  const triggerVerifyLink = async (msg: string) => {
+    const m = msg.match(/\/verify\/([^\s?]+\?session_id=[^\s)]+)/);
+    if (!m) return;
+    await fetch(`/verify/${m[1]}`);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -60,7 +91,11 @@ export function App() {
       <header className="topbar">
         <div>
           <h1>Vani — Hospital Voice Receptionist</h1>
-          <p className="subtitle">Session: <code>{sessionId}</code> · Status: <strong>{status}</strong></p>
+          <p className="subtitle">
+            Session: <code>{sessionId}</code> · Status: <strong>{status}</strong> · STT:{" "}
+            <code>{providerInfo.stt === "mock" && speechRecognitionSupported ? "browser-speech" : providerInfo.stt}</code>{" "}
+            · TTS: <code>{providerInfo.tts === "mock" ? "browser-voice" : providerInfo.tts}</code>
+          </p>
         </div>
         <div className="topbar-actions">
           <div className="mode-toggle" role="group" aria-label="Pipeline mode">
@@ -84,6 +119,17 @@ export function App() {
               First audio: <strong>{lastLatency.clientDeltaMs} ms</strong> ({lastLatency.mode})
             </div>
           )}
+          <button
+            type="button"
+            className="btn-pill"
+            style={{ border: "1px solid #cbd5e1" }}
+            onClick={() => {
+              setShowJudgeProof((v) => !v);
+              void refreshJudgeProof();
+            }}
+          >
+            {showJudgeProof ? "Hide Judge Proof" : "Show Judge Proof"}
+          </button>
         </div>
       </header>
 
@@ -107,9 +153,33 @@ export function App() {
             >
               Talk to a person
             </button>
+            <button
+              type="button"
+              className={`btn-secondary ${micMuted ? "muted" : ""}`}
+              disabled={!isLive}
+              onClick={toggleMicMute}
+            >
+              {micMuted ? "Unmute Mic" : "Mute Mic"}
+            </button>
+            <button
+              type="button"
+              className={`btn-secondary ${speakerMuted ? "muted" : ""}`}
+              disabled={!isLive}
+              onClick={toggleSpeakerMute}
+            >
+              {speakerMuted ? "Unmute Audio" : "Mute Audio"}
+            </button>
             <div className="vad-meter" title="Browser VAD speech activity">
-              <span className={`vad-dot ${speaking ? "speaking" : micActive ? "ready" : ""}`} />
-              <span>{speaking ? "Caller speaking (barge-in armed)" : micActive ? "Mic + VAD active" : "Mic idle"}</span>
+              <span className={`vad-dot ${speaking ? "speaking" : micActive && !micMuted ? "ready" : ""}`} />
+              <span>
+                {micMuted
+                  ? "Mic muted"
+                  : speaking
+                    ? "Caller speaking"
+                    : micActive
+                      ? "Mic + VAD active"
+                      : "Mic idle"}
+              </span>
               <div className="level-bar">
                 <div className="level-fill" style={{ width: `${Math.round(audioLevel * 100)}%` }} />
               </div>
@@ -120,7 +190,9 @@ export function App() {
 
           <div className="transcript-box">
             {transcripts.length === 0 ? (
-              <p className="placeholder">Start a call and speak—or trigger a demo journey below.</p>
+              <p className="placeholder">
+                Click <strong>Start Voice Call</strong> and speak into your mic, type below, or click a Journey button.
+              </p>
             ) : (
               transcripts.map((t) => (
                 <div
@@ -167,25 +239,133 @@ export function App() {
               </button>
             ))}
           </div>
+
+          {showJudgeProof && (
+            <div
+              style={{
+                border: "1px solid #cbd5e1",
+                borderRadius: "10px",
+                padding: "12px",
+                background: "#f8fafc",
+                fontSize: "0.8rem",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <strong>Staging Judge Proof Timeline</strong>
+                <span style={{ background: "#fef3c7", color: "#92400e", padding: "2px 8px", borderRadius: "999px", fontWeight: 700, fontSize: "0.7rem" }}>
+                  STAGING ONLY · SCHEDULING ADAPTER: {judgeProof?.scheduling_adapter ?? "SIMULATED (Local SQLite Sandbox)"}
+                </span>
+              </div>
+
+              <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", marginTop: "8px", color: "#334155" }}>
+                <span>
+                  Booking Ref: <code>{judgeProof?.booking_ref ?? "pending"}</code>
+                </span>
+                <span>
+                  Patient: <code>{judgeProof?.patient_masked?.full_name ?? "—"}</code> (<code>{judgeProof?.patient_masked?.phone_masked ?? "***"}</code>)
+                </span>
+                <span>
+                  Payment: <code>{judgeProof?.payments?.[0]?.status ?? "none"}</code>
+                </span>
+                <span>
+                  Audio Cutoff: <strong>{judgeProof?.timings_summary?.interruption_stop_p50_ms ?? 0} ms</strong>
+                </span>
+                <span>
+                  First Audio: <strong>{judgeProof?.latest_turn?.ms_to_first_audio ?? 0} ms</strong>
+                </span>
+                <span>
+                  Useful Result: <strong>{judgeProof?.latest_turn?.time_to_useful_result_ms ?? 0} ms</strong>
+                </span>
+              </div>
+
+              {judgeProof?.handoffs && judgeProof.handoffs.length > 0 && (
+                <div style={{ marginTop: "8px", padding: "6px 8px", background: "#fff", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                  <strong>Handoff:</strong> <code>{judgeProof.handoffs[0].status}</code> · Queue:{" "}
+                  <code>{judgeProof.handoffs[0].queue}</code> · Owner: <code>{judgeProof.handoffs[0].assigned_owner}</code>
+                  {judgeProof.handoffs[0].caller_notified_text && (
+                    <div style={{ color: "#475569", marginTop: "2px" }}>Caller told: {judgeProof.handoffs[0].caller_notified_text}</div>
+                  )}
+                </div>
+              )}
+
+              <ol style={{ margin: "8px 0 0", paddingLeft: "18px", color: "#1e293b" }}>
+                {(judgeProof?.timeline ?? []).length === 0 ? (
+                  <li style={{ color: "#64748b" }}>No booking state transitions yet.</li>
+                ) : (
+                  judgeProof!.timeline.map((ev, i) => (
+                    <li key={`${ev.ts}-${i}`}>
+                      <strong>{ev.stage}</strong>: <code>{JSON.stringify(ev.detail)}</code>
+                    </li>
+                  ))
+                )}
+              </ol>
+            </div>
+          )}
         </section>
 
         <aside className="phone-panel" aria-label="Mock Phone OTP Panel">
           <div className="phone-frame">
             <div className="phone-notch" />
             <div className="phone-header">
-              <span>Caller Phone (Mock SMS)</span>
-              <button type="button" className="btn-mini" disabled={!isLive} onClick={requestMockOtp}>
-                Test OTP SMS
-              </button>
+              <span>Caller Phone (Out-of-Band)</span>
+              <span style={{ fontSize: "0.72rem", color: verifiedName ? "#34d399" : "#94a3b8" }}>
+                {verifiedName ? `Verified: ${verifiedName}` : "Unverified"}
+              </span>
             </div>
+
+            <form onSubmit={handleOtpSubmit} style={{ display: "flex", gap: "6px" }}>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                value={otpInput}
+                onChange={(e) => setOtpInput(e.target.value)}
+                placeholder="Keypad OTP (6 digits)"
+                disabled={!isLive}
+                style={{
+                  flex: 1,
+                  padding: "6px 8px",
+                  borderRadius: "8px",
+                  border: "1px solid #334155",
+                  background: "#1e293b",
+                  color: "#f8fafc",
+                  fontSize: "0.82rem",
+                }}
+              />
+              <button type="submit" className="btn-mini" disabled={!isLive || !otpInput.trim()}>
+                Verify
+              </button>
+            </form>
+            {verifyError && <div style={{ color: "#fca5a5", fontSize: "0.76rem" }}>{verifyError}</div>}
+
             <div className="sms-list">
               {smsList.length === 0 ? (
-                <p className="sms-empty">No SMS received yet. OTP codes and booking confirmations appear here.</p>
+                <p className="sms-empty">Verification codes, secure links, and payment links appear here (never in transcript).</p>
               ) : (
                 smsList.map((sms) => (
                   <div key={sms.id} className="sms-bubble">
                     <div className="sms-sender">{sms.sender}</div>
                     <div>{sms.message}</div>
+                    {sms.message.includes("/verify/") && (
+                      <button
+                        type="button"
+                        className="btn-mini"
+                        style={{ marginTop: "6px", background: "#0f766e", borderColor: "#14b8a6" }}
+                        onClick={() => void triggerVerifyLink(sms.message)}
+                      >
+                        Tap Secure Verify Link
+                      </button>
+                    )}
+                    {sms.message.includes("/checkout/") && (
+                      <button
+                        type="button"
+                        className="btn-mini"
+                        style={{ marginTop: "6px", background: "#0f766e", borderColor: "#14b8a6" }}
+                        onClick={() => void triggerCheckoutPay(sms.message)}
+                      >
+                        Pay Sandbox Checkout
+                      </button>
+                    )}
                   </div>
                 ))
               )}

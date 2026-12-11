@@ -16,17 +16,28 @@ export class MicVadStreamer {
   private processor: ScriptProcessorNode | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private speaking = false;
+  private voicedFrames = 0;
   private lastVoiceMs = 0;
   private speechStartMs = 0;
-  private noiseFloor = 0.008;
+  private noiseFloor = 0.01;
   private readonly hangoverMs: number;
   private readonly targetSampleRate: number;
   private readonly callbacks: MicVadCallbacks;
+  private muted = false;
+  private speakerActive = false;
 
   constructor(callbacks: MicVadCallbacks, hangoverMs = 280, targetSampleRate = 16000) {
     this.callbacks = callbacks;
     this.hangoverMs = hangoverMs;
     this.targetSampleRate = targetSampleRate;
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+  }
+
+  public setSpeakerActive(active: boolean): void {
+    this.speakerActive = active;
   }
 
   public async start(): Promise<void> {
@@ -44,6 +55,10 @@ export class MicVadStreamer {
 
     const inputRate = this.ctx.sampleRate;
     this.processor.onaudioprocess = (event) => {
+      if (this.muted) {
+        this.callbacks.onLevel?.(0, false);
+        return;
+      }
       const input = event.inputBuffer.getChannelData(0);
       let sumSq = 0;
       for (let i = 0; i < input.length; i += 1) {
@@ -52,21 +67,23 @@ export class MicVadStreamer {
       const rms = Math.sqrt(sumSq / input.length);
       const now = performance.now();
 
-      const threshold = Math.max(0.015, this.noiseFloor * 2.8);
+      const baseMin = this.speakerActive ? 0.055 : 0.032;
+      const threshold = Math.max(baseMin, this.noiseFloor * 3.5);
       if (rms > threshold) {
         this.lastVoiceMs = now;
-        if (!this.speaking) {
+        this.voicedFrames += 1;
+        // Require 3 consecutive voiced frames (~180 ms) so clicks/speaker bleed don't false-barge-in
+        if (!this.speaking && this.voicedFrames >= 3) {
           this.speaking = true;
           this.speechStartMs = now;
           this.callbacks.onSpeechStart();
         }
       } else {
+        this.voicedFrames = 0;
         if (!this.speaking) {
-          // Adapt ambient noise floor slowly during silence
           this.noiseFloor = this.noiseFloor * 0.95 + rms * 0.05;
         } else if (now - this.lastVoiceMs >= this.hangoverMs) {
           this.speaking = false;
-          // Anchor t0 to the end of the caller's last voiced audio
           const t0 = Math.max(this.speechStartMs, this.lastVoiceMs);
           this.callbacks.onSpeechEnd(t0);
         }

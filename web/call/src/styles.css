@@ -156,6 +156,20 @@ button:disabled {
   font-weight: 600;
 }
 
+.btn-secondary {
+  background: #e2e8f0;
+  color: #0f172a;
+  border: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-weight: 600;
+}
+
+.btn-secondary.muted {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
 .vad-meter {
   margin-left: auto;
   display: flex;

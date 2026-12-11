@@ -58,15 +58,36 @@ class MockSTTProvider:
         self._queue: asyncio.Queue[STTEvent | None] = asyncio.Queue()
         self._connected = False
         self._audio_bytes_in_turn = 0
+        self._audio_buf = bytearray()
+        self._audio_fixture_map: dict[bytes, tuple[str, str]] = {}
+
+    def register_audio_sample(self, pcm16: bytes, transcript: str, lang: str = "en") -> None:
+        """Bind a real PCM16 audio buffer to its spoken transcript for offline audio-pipeline testing."""
+        self._audio_fixture_map[pcm16] = (transcript, lang)
 
     async def connect(self, session_id: str) -> None:
         _ = session_id
         self._connected = True
 
     async def send_audio(self, pcm16: bytes) -> None:
-        """Track audio bytes; real transcription can also be driven via inject_transcript."""
-        if self._connected:
+        """Buffer incoming PCM16 audio frames from the microphone/WS transport."""
+        if self._connected and pcm16:
             self._audio_bytes_in_turn += len(pcm16)
+            self._audio_buf.extend(pcm16)
+
+    async def flush_audio_on_vad_end(self) -> bool:
+        """If streamed PCM16 matches a registered offline audio sample, transcribe it via STT queue."""
+        if not self._audio_buf:
+            return False
+        raw = bytes(self._audio_buf)
+        self._audio_buf.clear()
+        self._audio_bytes_in_turn = 0
+        hit = self._audio_fixture_map.get(raw)
+        if hit:
+            text, lang = hit
+            await self.inject_transcript(text, partial=False, lang=lang)
+            return True
+        return False
 
     async def inject_transcript(
         self, text: str, *, partial: bool = False, lang: str = "en"

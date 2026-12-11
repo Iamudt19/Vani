@@ -70,6 +70,8 @@ class TurnMetricsPayload:
     ms_to_first_audio: float
     mode: VoiceMode
     path: TurnPath
+    time_to_useful_result_ms: float = 0.0
+    interruption_stop_ms: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)

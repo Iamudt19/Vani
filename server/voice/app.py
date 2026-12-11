@@ -1,16 +1,33 @@
-"""FastAPI WebSocket & HTTP server for /server/voice."""
+"""FastAPI WebSocket & HTTP server wiring voice, agent, DB, safety, tools, and payments."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import time
+import uuid
+from collections import defaultdict
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
+
+from contracts import EventEnvelope, EventType
+from server.agent import ReceptionistAgent
+from server.db import HospitalConfig, HospitalRepository
+from server.knowledge import ApprovedKnowledgeRetriever
+from server.safety import DeterministicSafetyChecker, mask_dict, mask_text
+from server.tools import (
+    HoldExpiryWorker,
+    PaymentWebhookService,
+    ScopedToolRegistry,
+    StaffEscalationService,
+    sign_webhook_body,
+)
 
 from .audio_cache import AudioCache
 from .config import VoiceConfig, VoiceMode
@@ -18,13 +35,6 @@ from .metrics import TurnMetricsCollector
 from .pipeline import VoiceSession
 from .proactive import get_session_registry, say_proactive
 from .providers import create_stt_provider, create_tts_provider
-from .stubs import (
-    StubAgentHandler,
-    StubEventBus,
-    StubSafetyChecker,
-    StubStaffEscalator,
-)
-from .stubs.types import AgentHandler, EventEnvelope, SafetyChecker, StaffEscalator
 
 
 class ProactiveRequest(BaseModel):
@@ -41,26 +51,98 @@ class SMSRequest(BaseModel):
     sender: str = "VANI-HOSP"
 
 
+class KeypadVerifyRequest(BaseModel):
+    session_id: str
+    code: str
+
+
+class StaffOverrideRequest(BaseModel):
+    session_id: str
+    hold_id: str
+    reason: str
+
+
+class LiveEventBus:
+    """Thread/async-safe EventBus emitting masked ISO-timestamped EventEnvelopes."""
+
+    def __init__(self) -> None:
+        self._seq_by_session: dict[str, int] = defaultdict(int)
+        self._listeners: list[Any] = []
+        self.history: list[EventEnvelope] = []
+
+    def subscribe(self, listener: Any) -> None:
+        self._listeners.append(listener)
+
+    async def emit(
+        self, session_id: str, event_type: EventType, payload: dict[str, Any]
+    ) -> EventEnvelope:
+        self._seq_by_session[session_id] += 1
+        seq = self._seq_by_session[session_id]
+        masked_payload = mask_dict(payload)
+        envelope = EventEnvelope(
+            type=event_type,
+            session_id=session_id,
+            ts=datetime.now(timezone.utc).isoformat(),
+            seq=seq,
+            payload=masked_payload,
+        )
+        self.history.append(envelope)
+        for listener in list(self._listeners):
+            res = listener(envelope)
+            if asyncio.iscoroutine(res):
+                await res
+        return envelope
+
+
+class _ProactiveVoiceBridge:
+    """Adapter exposing say_proactive(session_id, text) -> bool to PaymentWebhookService."""
+
+    async def say_proactive(self, session_id: str, text: str) -> bool:
+        return await say_proactive(session_id, text)
+
+
 class VoiceRuntime:
-    """Shared dependencies for all active voice sessions."""
+    """Shared dependencies for live voice sessions, agent, tools, DB, and dashboard."""
 
     def __init__(
         self,
         *,
         config: VoiceConfig | None = None,
-        safety: SafetyChecker | None = None,
-        agent: AgentHandler | None = None,
-        escalator: StaffEscalator | None = None,
+        hospital_config: HospitalConfig | None = None,
     ) -> None:
         self.config = config or VoiceConfig.from_env()
-        self.safety: SafetyChecker = safety or StubSafetyChecker()
-        self.agent: AgentHandler = agent or StubAgentHandler()
-        self.escalator: StaffEscalator = escalator or StubStaffEscalator()
-        self.event_bus = StubEventBus()
+        self.hospital_config = hospital_config or HospitalConfig.from_env()
+        self.repo = HospitalRepository(self.hospital_config)
+        self.safety = DeterministicSafetyChecker()
+        self.knowledge = ApprovedKnowledgeRetriever()
+        self.event_bus = LiveEventBus()
+        self.escalation = StaffEscalationService(self.repo, self.event_bus)
+        self.tools = ScopedToolRegistry(
+            repo=self.repo,
+            knowledge=self.knowledge,
+            event_bus=self.event_bus,
+            escalation=self.escalation,
+            oob_sender=self.send_oob_sms,
+        )
+        self.agent = ReceptionistAgent(
+            repo=self.repo,
+            safety=self.safety,
+            tools=self.tools,
+            event_bus=self.event_bus,
+        )
+        self.voice_bridge = _ProactiveVoiceBridge()
+        self.payments = PaymentWebhookService(
+            self.repo,
+            self.event_bus,
+            self.voice_bridge,
+            oob_sms_sender=self.send_oob_sms,
+        )
+        self.hold_worker = HoldExpiryWorker(self.repo, self.event_bus, interval_sec=10.0)
         self.metrics = TurnMetricsCollector(self.event_bus)
         self.audio_cache = AudioCache(sample_rate=self.config.sample_rate)
         self.dashboard_clients: set[WebSocket] = set()
         self.call_sockets: dict[str, WebSocket] = {}
+        self.oob_inbox: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.event_bus.subscribe(self._broadcast_event)
 
     async def startup(self) -> None:
@@ -71,11 +153,26 @@ class VoiceRuntime:
         await self.audio_cache.warm(tts, use_provider=use_live)
         if use_live:
             await tts.close()
+        self.hold_worker.start()
+
+    async def shutdown(self) -> None:
+        await self.hold_worker.stop()
+
+    async def send_oob_sms(self, session_id: str, sender: str, message: str) -> None:
+        """Deliver OTP / secure verification link / payment link ONLY to the out-of-band phone panel."""
+        entry = {"type": "mock_sms", "sender": sender, "message": message, "ts": time.time()}
+        self.oob_inbox[session_id].append(entry)
+        ws = self.call_sockets.get(session_id)
+        if ws is not None:
+            try:
+                await ws.send_text(json.dumps(entry))
+            except Exception:
+                pass
 
     async def _broadcast_event(self, envelope: EventEnvelope) -> None:
         if not self.dashboard_clients:
             return
-        payload = json.dumps(envelope.to_dict())
+        payload = json.dumps(envelope.to_dict(), default=str)
         stale: list[WebSocket] = []
         for ws in list(self.dashboard_clients):
             try:
@@ -92,10 +189,13 @@ runtime = VoiceRuntime()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await runtime.startup()
-    yield
+    try:
+        yield
+    finally:
+        await runtime.shutdown()
 
 
-app = FastAPI(title="Vani Voice Server", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Vani AI Hospital Receptionist", version="0.2.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -144,33 +244,225 @@ async def post_session_mode(session_id: str, req: ModeRequest) -> dict[str, Any]
 
 @app.post("/api/voice/session/{session_id}/sms")
 async def post_mock_sms(session_id: str, req: SMSRequest) -> dict[str, Any]:
-    """Push a mock OTP / confirmation SMS to the browser call client's phone panel."""
-    ws = runtime.call_sockets.get(session_id)
-    if ws is None:
-        return {"ok": False, "error": "session_not_found"}
-    await ws.send_text(
-        json.dumps(
-            {
-                "type": "mock_sms",
-                "sender": req.sender,
-                "message": req.message,
-                "ts": time.time(),
-            }
-        )
-    )
+    await runtime.send_oob_sms(session_id, req.sender, req.message)
     return {"ok": True, "session_id": session_id}
 
 
+@app.get("/api/sessions/{session_id}/notifications")
+async def get_session_notifications(session_id: str) -> dict[str, Any]:
+    return {
+        "notifications": runtime.repo.list_notifications(session_id),
+        "oob_sms": runtime.oob_inbox.get(session_id, []),
+    }
+
+
+@app.get("/api/judge/proof/{session_id}")
+async def get_judge_proof(session_id: str) -> dict[str, Any]:
+    """Staging-only judge proof endpoint combining authoritative DB state, handoff, and voice timings."""
+    proof = runtime.repo.get_judge_proof(session_id)
+    metrics_summary = runtime.metrics.summary(session_id=session_id)
+    turns = [r for r in runtime.metrics.records if r.get("session_id") == session_id]
+    return {
+        **proof,
+        "timings_summary": metrics_summary,
+        "latest_turn": turns[-1] if turns else None,
+        "turns": turns[-10:],
+    }
+
+
+@app.get("/api/debug/trace/{session_id}")
+async def get_debug_trace(session_id: str) -> dict[str, Any]:
+    """Return PII-redacted turn trace (transcript -> context -> NLU -> tool -> reply)."""
+    return {
+        "session_id": session_id,
+        "traces": runtime.agent.get_traces(session_id),
+    }
+
+
+@app.post("/api/auth/verify-keypad")
+async def post_verify_keypad(req: KeypadVerifyRequest) -> JSONResponse:
+    try:
+        res = runtime.repo.verify_keypad_otp(req.session_id, req.code)
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+    if not res.get("verified"):
+        return JSONResponse(status_code=401, content={"ok": False, **res})
+    await _notify_verified_session(req.session_id, res)
+    return JSONResponse(status_code=200, content={"ok": True, **res})
+
+
+@app.get("/verify/{token}", response_class=HTMLResponse)
+async def get_verify_magic_link(token: str, session_id: str) -> HTMLResponse:
+    try:
+        res = runtime.repo.verify_magic_link(session_id, token)
+    except Exception as exc:
+        return HTMLResponse(f"<h3>Verification failed: {mask_text(str(exc))}</h3>", status_code=400)
+    await _notify_verified_session(session_id, res)
+    return HTMLResponse(
+        "<h2>Verification complete!</h2><p>You can return to your call—Vani has verified your session.</p>"
+    )
+
+
+async def _notify_verified_session(session_id: str, res: dict[str, Any]) -> None:
+    ws = runtime.call_sockets.get(session_id)
+    if ws is not None:
+        try:
+            await ws.send_text(json.dumps({"type": "session_verified", "patient_name": res.get("patient_name", "")}))
+        except Exception:
+            pass
+    try:
+        rec = runtime.repo.get_recovery_state(session_id)
+        unann_appts = rec.get("unannounced_appointments", [])
+        if unann_appts:
+            a = unann_appts[0]
+            runtime.repo.mark_announced(appointment_id=a["appointment_id"])
+            await say_proactive(
+                session_id,
+                f"Welcome back {res.get('patient_name', '')}. Your payment cleared and your appointment with {a['doctor_name']} is confirmed. Booking reference: {a['appointment_id']}.",
+            )
+            return
+        unann_cases = rec.get("unannounced_cases", [])
+        if unann_cases:
+            c = unann_cases[0]
+            runtime.repo.mark_announced(case_id=c["case_id"])
+            await say_proactive(
+                session_id,
+                f"Welcome back {res.get('patient_name', '')}. Payment was received, but your booking could not be confirmed ({c['reason']}). Staff reconciliation case {c['case_id']} and refund are underway.",
+            )
+            return
+        pending_attempt = rec.get("pending_attempt")
+        if pending_attempt:
+            await say_proactive(
+                session_id,
+                f"Welcome back {res.get('patient_name', '')}. I recovered your existing hold {pending_attempt['hold_id']} (order {pending_attempt.get('order_id')}). Please use that payment link—no second payment is needed.",
+            )
+            return
+    except Exception:
+        pass
+    session = runtime.repo.get_session(session_id)
+    collected = session.get("collected") or {}
+    if collected.get("selected_slot_id") or collected.get("intent") in {"book", "reschedule", "bed", "cancel"}:
+        await say_proactive(
+            session_id,
+            f"Thank you {res.get('patient_name', '')}, your identity is verified. Say 'continue' or confirm your selection so I can proceed.",
+        )
+    else:
+        await say_proactive(session_id, f"Thank you {res.get('patient_name', '')}, your identity is now verified.")
+
+
+@app.get("/checkout/{order_id}", response_class=HTMLResponse)
+async def get_sandbox_checkout(order_id: str) -> HTMLResponse:
+    return HTMLResponse(
+        f"""
+        <html><body style="font-family:sans-serif;max-width:460px;margin:40px auto">
+          <h2>Cassette Hospital — Sandbox Checkout</h2>
+          <p>Order: <code>{order_id}</code></p>
+          <form method="post" action="/checkout/{order_id}/pay">
+            <button type="submit" style="padding:12px 20px;background:#0f766e;color:#fff;border:0;border-radius:8px;font-size:16px;cursor:pointer">
+              Pay Sandbox Amount
+            </button>
+          </form>
+        </body></html>
+        """
+    )
+
+
+@app.post("/checkout/{order_id}/pay")
+async def post_sandbox_checkout_pay(order_id: str) -> JSONResponse:
+    with runtime.repo._lock:
+        pay = runtime.repo._conn.execute("SELECT * FROM payments WHERE order_id = ?", (order_id,)).fetchone()
+    if pay is None:
+        return JSONResponse(status_code=404, content={"ok": False, "error": "order_not_found"})
+    body_obj = {
+        "event_id": f"evt_sbx_{uuid.uuid4().hex[:10]}",
+        "event": "payment.captured",
+        "order_id": order_id,
+        "amount_inr": pay["amount_inr"],
+        "currency": pay["currency"],
+        "status": "captured",
+        "provider_payment_id": f"pay_sbx_{uuid.uuid4().hex[:8]}",
+    }
+    raw = json.dumps(body_obj).encode("utf-8")
+    sig = sign_webhook_body(raw, runtime.hospital_config.webhook_secret)
+    code, result = await runtime.payments.handle_raw_webhook(raw_body=raw, signature=sig)
+    return JSONResponse(status_code=code, content=result)
+
+
+@app.post("/webhooks/payment")
+@app.post("/webhooks/razorpay")
+async def post_payment_webhook(
+    request: Request,
+    x_razorpay_signature: str | None = Header(default=None),
+    x_payment_signature: str | None = Header(default=None),
+) -> JSONResponse:
+    raw = await request.body()
+    sig = x_razorpay_signature or x_payment_signature
+    code, result = await runtime.payments.handle_raw_webhook(raw_body=raw, signature=sig)
+    return JSONResponse(status_code=code, content=result)
+
+
+@app.post("/api/staff/override-bed")
+async def post_staff_override(
+    req: StaffOverrideRequest,
+    x_staff_id: str | None = Header(default=None),
+    x_staff_role: str | None = Header(default=None),
+    x_hospital_id: str | None = Header(default=None),
+) -> JSONResponse:
+    if not x_staff_id or not x_staff_role or not x_hospital_id:
+        return JSONResponse(status_code=401, content={"ok": False, "error": "missing_staff_credentials"})
+    runtime.repo.get_or_create_session(req.session_id, hospital_id=x_hospital_id)
+    runtime.repo.assign_staff_identity(
+        req.session_id,
+        staff_id=x_staff_id,
+        staff_role=x_staff_role,
+        hospital_id=x_hospital_id,
+    )
+    res = await runtime.tools.call_tool(
+        req.session_id,
+        "staff_override_bed_hold",
+        {"hold_id": req.hold_id, "reason": req.reason},
+        allow_staff=True,
+    )
+    return JSONResponse(status_code=200 if res.get("ok") else 403, content=res)
+
+
 @app.websocket("/ws/events")
-async def ws_events(websocket: WebSocket) -> None:
+@app.websocket("/ws/dashboard")
+async def ws_dashboard(websocket: WebSocket) -> None:
     await websocket.accept()
     runtime.dashboard_clients.add(websocket)
     try:
-        # Replay recent metrics/events so newly opened dashboard panels render immediately
         for env in runtime.event_bus.history[-100:]:
-            await websocket.send_text(json.dumps(env.to_dict()))
+            await websocket.send_text(json.dumps(env.to_dict(), default=str))
         while True:
-            await websocket.receive_text()
+            raw = await websocket.receive_text()
+            msg = json.loads(raw)
+            action = msg.get("action")
+            session_id = str(msg.get("session_id") or "")
+            if action == "simulate_payment_success" and session_id:
+                with runtime.repo._lock:
+                    pay = runtime.repo._conn.execute(
+                        "SELECT * FROM payments WHERE session_id = ? AND status = 'link_sent' ORDER BY created_at DESC LIMIT 1",
+                        (session_id,),
+                    ).fetchone()
+                if pay is not None:
+                    await post_sandbox_checkout_pay(pay["order_id"])
+            elif action == "staff_bed_override" and session_id:
+                hold_id = str(msg.get("hold_id") or "")
+                staff_sess = f"staff_{uuid.uuid4().hex[:6]}"
+                runtime.repo.get_or_create_session(staff_sess)
+                runtime.repo.assign_staff_identity(
+                    staff_sess,
+                    staff_id="staff_bed_coord",
+                    staff_role="bed_coordinator",
+                    hospital_id=runtime.hospital_config.default_hospital_id,
+                )
+                await runtime.tools.call_tool(
+                    staff_sess,
+                    "staff_override_bed_hold",
+                    {"hold_id": hold_id, "reason": "Dashboard staff override"},
+                    allow_staff=True,
+                )
     except WebSocketDisconnect:
         pass
     finally:
@@ -183,6 +475,8 @@ async def ws_call(websocket: WebSocket, session_id: str) -> None:
     if not runtime.audio_cache.is_warmed:
         await runtime.startup()
 
+    runtime.repo.get_or_create_session(session_id)
+    runtime.repo.update_session(session_id, active=True)
     runtime.call_sockets[session_id] = websocket
     send_lock = asyncio.Lock()
 
@@ -211,7 +505,7 @@ async def ws_call(websocket: WebSocket, session_id: str) -> None:
         tts=create_tts_provider(runtime.config),
         safety=runtime.safety,
         agent=runtime.agent,
-        escalator=runtime.escalator,
+        escalator=runtime.escalation,
         event_bus=runtime.event_bus,
         metrics=runtime.metrics,
         audio_cache=runtime.audio_cache,
@@ -229,8 +523,11 @@ async def ws_call(websocket: WebSocket, session_id: str) -> None:
                 "session_id": session_id,
                 "mode": session.mode,
                 "sample_rate": runtime.config.sample_rate,
+                "stt_provider": runtime.config.stt_provider,
+                "tts_provider": runtime.config.tts_provider,
             }
         )
+        disclosure_task = asyncio.create_task(session.send_ai_disclosure())
         while True:
             msg = await websocket.receive()
             if msg.get("type") == "websocket.disconnect":
@@ -243,8 +540,11 @@ async def ws_call(websocket: WebSocket, session_id: str) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        if "disclosure_task" in locals() and not disclosure_task.done():
+            disclosure_task.cancel()
         registry.unregister(session_id)
         runtime.call_sockets.pop(session_id, None)
+        runtime.repo.mark_call_disconnected(session_id)
         await session.close()
 
 
@@ -269,6 +569,18 @@ async def _handle_client_control(
         await session.set_mode(mode_val)
     elif msg_type == "talk_to_person":
         await session.handle_talk_to_person()
+    elif msg_type == "keypad_otp":
+        code = str(data.get("code", "")).strip()
+        try:
+            res = runtime.repo.verify_keypad_otp(session.session_id, code)
+        except Exception as exc:
+            await send_control({"type": "verification_error", "error": str(exc)})
+            return
+        if res.get("verified"):
+            await send_control({"type": "session_verified", "patient_name": res.get("patient_name", "")})
+            await _notify_verified_session(session.session_id, res)
+        else:
+            await send_control({"type": "verification_error", "error": f"Invalid code. Attempts remaining: {res.get('attempts_remaining', 0)}"})
     elif msg_type == "text_turn":
         text = str(data.get("text", "")).strip()
         lang = str(data.get("lang", "en"))
@@ -279,15 +591,6 @@ async def _handle_client_control(
                 lang=lang,
                 t0_client_ms=float(t0_ms) if t0_ms is not None else None,
             )
-    elif msg_type == "request_mock_otp":
-        await send_control(
-            {
-                "type": "mock_sms",
-                "sender": "VANI-HOSP",
-                "message": "Your Vani Hospital verification OTP is 482910. Valid for 5 minutes.",
-                "ts": time.time(),
-            }
-        )
     elif msg_type == "clock_ping":
         await send_control(
             {

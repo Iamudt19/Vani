@@ -1,4 +1,4 @@
-"""Per-turn latency instrumentation and turn_metrics event emission."""
+"""Per-turn latency instrumentation tracking first audio, useful result, and interruption stop."""
 
 from __future__ import annotations
 
@@ -24,15 +24,16 @@ class TurnTimingState:
     t_llm_first_token_ms: float | None = None
     t_tool_start_ms: float | None = None
     t_tool_end_ms: float | None = None
+    t_useful_result_ms: float | None = None
     t_tts_start_ms: float | None = None
     t_tts_first_byte_ms: float | None = None
     t_server_send_first_audio_ms: float | None = None
     t_client_first_audio_ms: float | None = None
+    interruption_stop_ms: float = 0.0
     first_audio_sent: bool = False
     emitted: bool = False
 
     def to_payload(self) -> TurnMetricsPayload:
-        """Compute stage durations in milliseconds matching the turn_metrics contract."""
         t0 = self.t0_mono_ms
         endpoint_ms = max(0.0, (self.t_endpoint_ms - t0) if self.t_endpoint_ms is not None else 0.0)
 
@@ -79,6 +80,12 @@ class TurnTimingState:
                 endpoint_ms + stt_final_ms + llm_ttft_ms + tool_ms + tts_ttfb_ms, 2
             )
 
+        useful_ms = (
+            max(0.0, self.t_useful_result_ms - t0)
+            if self.t_useful_result_ms is not None
+            else ms_to_first_audio
+        )
+
         return TurnMetricsPayload(
             turn_id=self.turn_id,
             endpoint_ms=round(endpoint_ms, 2),
@@ -90,6 +97,8 @@ class TurnTimingState:
             ms_to_first_audio=round(ms_to_first_audio, 2),
             mode=self.mode,
             path=self.path,
+            time_to_useful_result_ms=round(useful_ms, 2),
+            interruption_stop_ms=round(self.interruption_stop_ms, 2),
         )
 
 
@@ -107,15 +116,18 @@ class TurnMetricsCollector:
     def __init__(self, event_bus: EventBus) -> None:
         self._bus = event_bus
         self._records: list[dict[str, Any]] = []
+        self._interruption_stops: list[float] = []
 
     @property
     def records(self) -> list[dict[str, Any]]:
         return list(self._records)
 
+    def record_interruption_stop(self, stop_ms: float) -> None:
+        self._interruption_stops.append(round(stop_ms, 2))
+
     async def finalize_and_emit(
         self, session_id: str, timing: TurnTimingState
     ) -> TurnMetricsPayload:
-        """Emit turn_metrics over the event bus (idempotent per turn_id)."""
         payload = timing.to_payload()
         data = {
             "turn_id": payload.turn_id,
@@ -126,6 +138,8 @@ class TurnMetricsCollector:
             "tts_ttfb_ms": payload.tts_ttfb_ms,
             "network_ms": payload.network_ms,
             "ms_to_first_audio": payload.ms_to_first_audio,
+            "time_to_useful_result_ms": payload.time_to_useful_result_ms,
+            "interruption_stop_ms": payload.interruption_stop_ms,
             "mode": payload.mode,
             "path": payload.path,
         }
@@ -134,7 +148,6 @@ class TurnMetricsCollector:
             self._records.append({"session_id": session_id, **data})
             await self._bus.emit(session_id, "turn_metrics", data)
         else:
-            # Update existing record when late client audio_played ack refines network_ms
             for rec in reversed(self._records):
                 if rec["session_id"] == session_id and rec["turn_id"] == payload.turn_id:
                     rec.update(data)
@@ -143,17 +156,19 @@ class TurnMetricsCollector:
         return payload
 
     def summary(self, *, session_id: str | None = None) -> dict[str, Any]:
-        """Compute p50/p95 across all turns and split by optimized vs naive mode."""
         filtered = [
             r for r in self._records if session_id is None or r.get("session_id") == session_id
         ]
         opt = [float(r["ms_to_first_audio"]) for r in filtered if r.get("mode") == "optimized"]
         naive = [float(r["ms_to_first_audio"]) for r in filtered if r.get("mode") == "naive"]
+        useful = [float(r.get("time_to_useful_result_ms", r["ms_to_first_audio"])) for r in filtered]
         all_vals = [float(r["ms_to_first_audio"]) for r in filtered]
         return {
             "count": len(filtered),
             "p50_ms": _percentile(all_vals, 50),
             "p95_ms": _percentile(all_vals, 95),
+            "useful_result_p50_ms": _percentile(useful, 50),
+            "interruption_stop_p50_ms": _percentile(self._interruption_stops, 50),
             "optimized": {
                 "count": len(opt),
                 "p50_ms": _percentile(opt, 50),
