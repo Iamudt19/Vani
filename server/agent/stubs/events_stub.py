@@ -14,7 +14,15 @@ class MockEventBus:
     def __init__(self) -> None:
         self._seq: dict[str, int] = defaultdict(int)
         self._events: list[EventEnvelope] = []
-        self._lock = asyncio.Lock()
+        self._lock: asyncio.Lock | None = None
+        self._lock_loop: asyncio.AbstractEventLoop | None = None
+
+    def _get_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._lock is None or self._lock_loop is not loop:
+            self._lock = asyncio.Lock()
+            self._lock_loop = loop
+        return self._lock
 
     async def emit(
         self,
@@ -22,7 +30,7 @@ class MockEventBus:
         event_type: EventType,
         payload: dict[str, Any],
     ) -> EventEnvelope:
-        async with self._lock:
+        async with self._get_lock():
             self._seq[session_id] += 1
             envelope = EventEnvelope(
                 type=event_type,

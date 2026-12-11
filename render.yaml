@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: vani-backend
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: MOCK_MODE
+        value: "true"
+      - key: DB_BACKEND
+        value: sqlite
+      - key: SQLITE_DB_PATH
+        value: /tmp/vani.db
+      - key: VOICE_MODE
+        value: optimized
+      - key: VOICE_STT_PROVIDER
+        value: mock
+      - key: VOICE_TTS_PROVIDER
+        value: mock
+      - key: USE_MOCK_PROVIDERS
+        value: "true"
+      - key: HOSPITAL_PAYMENT_MODE
+        value: deposit
+      - key: HOSPITAL_SLOT_DEPOSIT_INR
+        value: "200"
+      - key: HOSPITAL_BED_DEPOSIT_INR
+        value: "5000"
+      - key: HOLD_TTL_SECONDS
+        value: "720"
+      - key: RAZORPAY_MODE
+        value: mock
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
