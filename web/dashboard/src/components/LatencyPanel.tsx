@@ -14,6 +14,8 @@ export interface TurnMetricsEvent {
   tts_ttfb_ms: number;
   network_ms: number;
   ms_to_first_audio: number;
+  time_to_useful_result_ms?: number;
+  interruption_stop_ms?: number;
   mode: "optimized" | "naive";
   path: "llm" | "fast_path" | "safety";
 }
@@ -21,6 +23,8 @@ export interface TurnMetricsEvent {
 export interface LatencyPanelProps {
   /** Pass turns directly from parent dashboard state, or omit to stream from wsUrl. */
   turns?: TurnMetricsEvent[];
+  /** Alias matching Aman's LatencyPanelStub prop name (`metrics`). */
+  metrics?: TurnMetricsEvent[];
   /** Optional WebSocket URL when component manages its own /ws/events feed. */
   wsUrl?: string;
   /** Optional target threshold in ms (default 1200). */
@@ -48,13 +52,15 @@ const STAGE_META = [
 
 export const LatencyPanel: React.FC<LatencyPanelProps> = ({
   turns: externalTurns,
+  metrics: aliasMetrics,
   wsUrl,
   targetMs = 1200,
 }) => {
   const [internalTurns, setInternalTurns] = useState<TurnMetricsEvent[]>([]);
+  const providedTurns = externalTurns ?? aliasMetrics;
 
   useEffect(() => {
-    if (externalTurns !== undefined) return;
+    if (providedTurns !== undefined) return;
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const target = wsUrl ?? `${proto}//${window.location.host}/ws/events`;
     const ws = new WebSocket(target);
@@ -80,9 +86,9 @@ export const LatencyPanel: React.FC<LatencyPanelProps> = ({
     };
 
     return () => ws.close();
-  }, [externalTurns, wsUrl]);
+  }, [providedTurns, wsUrl]);
 
-  const turns = externalTurns ?? internalTurns;
+  const turns = providedTurns ?? internalTurns;
   const latest = turns.length > 0 ? turns[turns.length - 1] : null;
 
   const stats = useMemo(() => {
