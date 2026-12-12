@@ -513,7 +513,7 @@ class HospitalRepository:
                 "SELECT payment_mode, deposit_amount_inr, currency FROM hospitals WHERE hospital_id = ?",
                 (hosp,),
             ).fetchone()
-            sql = "SELECT doctor_id, name, department, fee_inr FROM doctors WHERE hospital_id = ?"
+            sql = "SELECT doctor_id, name, department, fee_inr, floor, clinic_days FROM doctors WHERE hospital_id = ?"
             params: list[Any] = [hosp]
             if doctor_name:
                 sql += " AND LOWER(name) LIKE ?"
@@ -524,6 +524,65 @@ class HospitalRepository:
             d["deposit_amount_inr"] = hosp_row["deposit_amount_inr"] if hosp_row else 500
             d["currency"] = hosp_row["currency"] if hosp_row else "INR"
         return docs
+
+    def get_hospital_directory(self, session_id: str) -> dict[str, Any]:
+        """Return hospital hours, departments with floors, services, nurses, doctors, and rules."""
+        self._check_outage("db")
+        session = self.get_session(session_id)
+        hosp = session["hospital_id"]
+        with self._lock:
+            hosp_row = self._conn.execute(
+                "SELECT hospital_id, name, timezone, payment_mode, deposit_amount_inr, currency FROM hospitals WHERE hospital_id = ?",
+                (hosp,),
+            ).fetchone()
+            depts = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT dept_id, name, floor, hours FROM hospital_departments WHERE hospital_id = ? ORDER BY name ASC",
+                    (hosp,),
+                ).fetchall()
+            ]
+            services = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT service_id, name, fee_inr, notes FROM hospital_services WHERE hospital_id = ? ORDER BY name ASC",
+                    (hosp,),
+                ).fetchall()
+            ]
+            nurses = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT nurse_id, name, department, shift, hours FROM nurses WHERE hospital_id = ? ORDER BY nurse_id ASC",
+                    (hosp,),
+                ).fetchall()
+            ]
+            doctors = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT doctor_id, name, department, fee_inr, floor, clinic_days FROM doctors WHERE hospital_id = ? ORDER BY name ASC",
+                    (hosp,),
+                ).fetchall()
+            ]
+        return {
+            "hospital": dict(hosp_row) if hosp_row else {"hospital_id": hosp, "name": "CarePlus Hospital"},
+            "opd_hours": "8:00 AM to 9:00 PM (Monday to Saturday, closed Sunday)",
+            "lunch_hours": "1:00 PM to 2:00 PM",
+            "last_registration": "8:30 PM",
+            "registration_fee_inr": 100,
+            "visiting_hours": "4:00 PM to 6:00 PM daily",
+            "emergency_hours": "24 hours every day (Ground Floor)",
+            "location": "CarePlus Hospital Campus, Sector 18",
+            "rules": [
+                {"key": "opd_schedule", "label": "Doctor schedules", "detail": "OPD clinics run Monday to Saturday; closed Sunday"},
+                {"key": "follow_up", "label": "Booking rules", "detail": "Follow-ups stay with the same doctor"},
+                {"key": "departments", "label": "Departments", "detail": "Cardiology OPD (2nd Floor), Orthopedics (3rd Floor), General & Pediatrics (1st Floor)"},
+                {"key": "escalation", "label": "Escalation paths", "detail": "Chest pain or urgent symptoms go straight to the triage nurse line"},
+            ],
+            "departments": depts,
+            "services": services,
+            "nurses": nurses,
+            "doctors": doctors,
+        }
 
     def query_bed_availability(
         self,
@@ -918,6 +977,43 @@ class HospitalRepository:
                 "status": "link_sent",
             }
 
+    def link_external_payment_order(
+        self,
+        *,
+        session_id: str,
+        hold_id: str,
+        order_id: str,
+        amount_inr: int,
+        currency: str = "INR",
+    ) -> dict[str, Any]:
+        """Attach an external Razorpay order_id to an active hold for verified webhook/checkout commit."""
+        self._check_outage("db")
+        session = self.get_session(session_id)
+        hosp = session["hospital_id"]
+        now_iso = _utc_iso()
+        with self._tx() as conn:
+            hold = conn.execute("SELECT * FROM holds WHERE hold_id = ?", (hold_id,)).fetchone()
+            if hold is None or hold["hospital_id"] != hosp:
+                raise ResourceUnavailableError("Hold not found for session.")
+            existing = conn.execute("SELECT * FROM payments WHERE hold_id = ?", (hold_id,)).fetchone()
+            if existing is not None:
+                if existing["status"] == "paid":
+                    raise PolicyViolationError("Hold is already paid.")
+                conn.execute(
+                    "UPDATE payments SET order_id = ?, amount_inr = ?, currency = ?, updated_at = ? WHERE payment_id = ?",
+                    (order_id, int(amount_inr), currency.upper(), now_iso, existing["payment_id"]),
+                )
+                return {"payment_id": existing["payment_id"], "order_id": order_id, "hold_id": hold_id}
+            payment_id = f"pay_{uuid.uuid4().hex[:10]}"
+            conn.execute(
+                """
+                INSERT INTO payments (payment_id, hospital_id, session_id, hold_id, order_id, amount_inr, currency, status, checkout_url, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'link_sent', ?, ?, ?)
+                """,
+                (payment_id, hosp, session_id, hold_id, order_id, int(amount_inr), currency.upper(), f"{self.config.base_url}/checkout/{order_id}", now_iso, now_iso),
+            )
+            return {"payment_id": payment_id, "order_id": order_id, "hold_id": hold_id}
+
     def process_payment_webhook(
         self,
         *,
@@ -1269,6 +1365,9 @@ class HospitalRepository:
         summary: str,
         queue: str,
         assigned_owner: str,
+        department_queue: str = "triage_nurse_line",
+        board_status: str = "needs_review",
+        note: str = "",
     ) -> dict[str, Any]:
         session = self.get_session(session_id)
         handoff_id = f"hoff_{uuid.uuid4().hex[:10]}"
@@ -1276,13 +1375,36 @@ class HospitalRepository:
         with self._tx() as conn:
             conn.execute(
                 """
-                INSERT INTO handoffs (handoff_id, hospital_id, session_id, reason, urgency, summary, status, queue, assigned_owner, ring_started_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'ringing', ?, ?, ?)
+                INSERT INTO handoffs (
+                    handoff_id, hospital_id, session_id, reason, urgency, summary, status,
+                    queue, assigned_owner, ring_started_at, department_queue, board_status, note
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 'ringing', ?, ?, ?, ?, ?, ?)
                 """,
-                (handoff_id, session["hospital_id"], session_id, reason, urgency, mask_text(summary), queue, assigned_owner, now_iso),
+                (
+                    handoff_id,
+                    session["hospital_id"],
+                    session_id,
+                    reason,
+                    urgency,
+                    mask_text(summary),
+                    queue,
+                    assigned_owner,
+                    now_iso,
+                    department_queue,
+                    board_status,
+                    mask_text(note),
+                ),
             )
-            self._insert_audit(conn, session_id, session["hospital_id"], "handoff", "handoff_ringing", f"id={handoff_id} queue={queue}")
-            return {"handoff_id": handoff_id, "status": "ringing", "queue": queue, "assigned_owner": assigned_owner}
+            self._insert_audit(conn, session_id, session["hospital_id"], "handoff", "handoff_ringing", f"id={handoff_id} queue={queue} dept={department_queue}")
+            return {
+                "handoff_id": handoff_id,
+                "status": "ringing",
+                "queue": queue,
+                "assigned_owner": assigned_owner,
+                "department_queue": department_queue,
+                "board_status": board_status,
+            }
 
     def finalize_handoff(
         self,
@@ -1293,19 +1415,27 @@ class HospitalRepository:
         queue: str,
         assigned_owner: str,
         caller_notified_text: str,
+        department_queue: str | None = None,
+        board_status: str | None = None,
+        note: str | None = None,
     ) -> dict[str, Any]:
         now_iso = _utc_iso()
         with self._tx() as conn:
             row = conn.execute("SELECT * FROM handoffs WHERE handoff_id = ?", (handoff_id,)).fetchone()
             if row is None:
                 raise ResourceUnavailableError("Handoff not found.")
+            dept_q = department_queue or row["department_queue"]
+            b_status = board_status or ("in_progress" if status == "staff_accepted" else row["board_status"])
+            note_val = mask_text(note) if note is not None else row["note"]
             conn.execute(
                 """
                 UPDATE handoffs
-                SET status = ?, staff_id = ?, queue = ?, assigned_owner = ?, caller_notified_text = ?, resolved_at = ?
+                SET status = ?, staff_id = ?, queue = ?, assigned_owner = ?,
+                    caller_notified_text = ?, resolved_at = ?,
+                    department_queue = ?, board_status = ?, note = ?
                 WHERE handoff_id = ?
                 """,
-                (status, staff_id, queue, assigned_owner, caller_notified_text, now_iso, handoff_id),
+                (status, staff_id, queue, assigned_owner, caller_notified_text, now_iso, dept_q, b_status, note_val, handoff_id),
             )
             self._insert_audit(
                 conn,
@@ -1313,7 +1443,7 @@ class HospitalRepository:
                 row["hospital_id"],
                 staff_id or "handoff_router",
                 f"handoff_{status}",
-                f"id={handoff_id} owner={assigned_owner} queue={queue}",
+                f"id={handoff_id} owner={assigned_owner} queue={queue} dept={dept_q}",
             )
             return {
                 "handoff_id": handoff_id,
@@ -1321,8 +1451,387 @@ class HospitalRepository:
                 "staff_id": staff_id,
                 "queue": queue,
                 "assigned_owner": assigned_owner,
+                "department_queue": dept_q,
+                "board_status": b_status,
+                "note": note_val,
                 "caller_notified_text": caller_notified_text,
             }
+
+    def update_handoff_board_status(
+        self,
+        handoff_id: str,
+        *,
+        board_status: str,
+        staff_id: str | None = None,
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        """Allow frontdesk console staff to move a callback/handoff item across board columns."""
+        valid = {"needs_review", "ready_to_call", "in_progress", "resolved"}
+        if board_status not in valid:
+            raise PolicyViolationError(f"Invalid board_status '{board_status}'.")
+        now_iso = _utc_iso()
+        with self._tx() as conn:
+            row = conn.execute("SELECT * FROM handoffs WHERE handoff_id = ?", (handoff_id,)).fetchone()
+            if row is None:
+                raise ResourceUnavailableError("Handoff not found.")
+            new_status = "resolved" if board_status == "resolved" else ("staff_accepted" if board_status == "in_progress" and staff_id else row["status"])
+            new_staff = staff_id or row["staff_id"]
+            new_note = mask_text(note) if note is not None else row["note"]
+            conn.execute(
+                """
+                UPDATE handoffs
+                SET board_status = ?, status = ?, staff_id = ?, note = ?, resolved_at = ?
+                WHERE handoff_id = ?
+                """,
+                (board_status, new_status, new_staff, new_note, now_iso, handoff_id),
+            )
+            self._insert_audit(
+                conn,
+                row["session_id"],
+                row["hospital_id"],
+                new_staff or "frontdesk_console",
+                f"board_{board_status}",
+                f"id={handoff_id} dept={row['department_queue']}",
+            )
+            updated = conn.execute("SELECT * FROM handoffs WHERE handoff_id = ?", (handoff_id,)).fetchone()
+            return dict(updated)
+
+    def get_frontdesk_console(
+        self,
+        *,
+        hospital_id: str | None = None,
+        active_sessions: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Return live Frontdesk console summary: calls, handoffs by queue, callbacks board, and records."""
+        hosp = hospital_id or self.config.default_hospital_id
+        with self._lock:
+            sessions = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT session_id, state, verified, lang, active, updated_at FROM sessions WHERE hospital_id = ? ORDER BY updated_at DESC LIMIT 25",
+                    (hosp,),
+                ).fetchall()
+            ]
+            handoffs = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT * FROM handoffs WHERE hospital_id = ? ORDER BY ring_started_at DESC LIMIT 50",
+                    (hosp,),
+                ).fetchall()
+            ]
+            doctors = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT doctor_id, name, department, fee_inr, floor, clinic_days FROM doctors WHERE hospital_id = ? ORDER BY name ASC",
+                    (hosp,),
+                ).fetchall()
+            ]
+            slots = [
+                dict(r)
+                for r in self._conn.execute(
+                    """
+                    SELECT s.slot_id, d.name AS doctor_name, d.department, d.floor, s.starts_at_iso, s.status, s.fee_inr
+                    FROM slots s JOIN doctors d ON s.doctor_id = d.doctor_id
+                    WHERE s.hospital_id = ? ORDER BY s.starts_at_iso ASC LIMIT 30
+                    """,
+                    (hosp,),
+                ).fetchall()
+            ]
+            beds = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT bed_id, ward_type, bed_label, status, fee_inr FROM beds WHERE hospital_id = ? ORDER BY bed_id ASC",
+                    (hosp,),
+                ).fetchall()
+            ]
+            appointments = [
+                dict(r)
+                for r in self._conn.execute(
+                    """
+                    SELECT a.appointment_id, d.name AS doctor_name, d.department, s.starts_at_iso, a.status, a.amount_inr
+                    FROM appointments a
+                    JOIN doctors d ON a.doctor_id = d.doctor_id
+                    JOIN slots s ON a.slot_id = s.slot_id
+                    WHERE a.hospital_id = ? ORDER BY a.updated_at DESC LIMIT 25
+                    """,
+                    (hosp,),
+                ).fetchall()
+            ]
+            departments = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT dept_id, name, floor, hours FROM hospital_departments WHERE hospital_id = ? ORDER BY name ASC",
+                    (hosp,),
+                ).fetchall()
+            ]
+            services = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT service_id, name, fee_inr, notes FROM hospital_services WHERE hospital_id = ? ORDER BY name ASC",
+                    (hosp,),
+                ).fetchall()
+            ]
+            nurses = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT nurse_id, name, department, shift, hours FROM nurses WHERE hospital_id = ? ORDER BY nurse_id ASC",
+                    (hosp,),
+                ).fetchall()
+            ]
+            audits = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT ts, session_id, actor, action, detail_masked FROM audit_log WHERE hospital_id = ? ORDER BY id DESC LIMIT 40",
+                    (hosp,),
+                ).fetchall()
+            ]
+
+        queues: dict[str, int] = {
+            "triage_nurse_line": 0,
+            "billing_desk": 0,
+            "diagnostics": 0,
+            "opd_front_desk": 0,
+            "on_call_team": 0,
+        }
+        board: dict[str, list[dict[str, Any]]] = {
+            "needs_review": [],
+            "ready_to_call": [],
+            "in_progress": [],
+            "resolved": [],
+        }
+        for h in handoffs:
+            dq = h.get("department_queue") or "triage_nurse_line"
+            queues[dq] = queues.get(dq, 0) + 1
+            bs = h.get("board_status") or "needs_review"
+            board.setdefault(bs, []).append(h)
+
+        live_ids = set(active_sessions or [])
+        hour_buckets: dict[int, int] = {h: 0 for h in range(8, 20)}
+        for row in sessions:
+            ts_str = str(row.get("updated_at") or "")
+            try:
+                dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00")).astimezone()
+                if dt.hour in hour_buckets:
+                    hour_buckets[dt.hour] += 1
+            except Exception:
+                pass
+        for row in audits:
+            ts_str = str(row.get("ts") or "")
+            try:
+                dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00")).astimezone()
+                if dt.hour in hour_buckets:
+                    hour_buckets[dt.hour] += 1
+            except Exception:
+                pass
+        hourly_volume = [
+            {
+                "hour": h,
+                "label": f"{h if h <= 12 else h - 12}{'a' if h < 12 else 'p'}",
+                "count": hour_buckets[h],
+            }
+            for h in range(8, 20)
+        ]
+
+        return {
+            "hospital_id": hosp,
+            "live_calls_count": len(live_ids) or sum(1 for s in sessions if s.get("active")),
+            "calls_today_count": len(sessions),
+            "hourly_volume": hourly_volume,
+            "sessions": [{**s, "live_connected": s["session_id"] in live_ids} for s in sessions],
+            "department_queues": queues,
+            "handoffs": handoffs,
+            "callback_board": board,
+            "records": {
+                "doctors": doctors,
+                "slots": slots,
+                "beds": beds,
+                "appointments": appointments,
+                "departments": departments,
+                "services": services,
+                "nurses": nurses,
+            },
+            "audits": audits,
+        }
+
+    def manual_frontdesk_action(
+        self,
+        *,
+        action: str,
+        payload: dict[str, Any],
+        hospital_id: str | None = None,
+        staff_id: str = "frontdesk_staff",
+    ) -> dict[str, Any]:
+        """Execute a Front Desk console manual administrative action atomically."""
+        self._check_outage("db")
+        hosp = hospital_id or self.config.default_hospital_id
+        now_iso = _utc_iso()
+        desk_session_id = str(payload.get("session_id") or "frontdesk-console")
+        self.get_or_create_session(desk_session_id, hospital_id=hosp)
+
+        with self._tx() as conn:
+            if action == "book_appointment":
+                slot_id = str(payload.get("slot_id") or "").strip()
+                patient_name = str(payload.get("patient_name") or "").strip() or "Walk-in Patient"
+                raw_phone = str(payload.get("phone") or "").strip() or "9990001111"
+                dob = str(payload.get("dob") or "").strip() or "1990-01-01"
+                if not slot_id:
+                    raise PolicyViolationError("Select an available slot to book.")
+                slot = conn.execute(
+                    """
+                    SELECT s.*, d.name AS doctor_name, d.department
+                    FROM slots s JOIN doctors d ON s.doctor_id = d.doctor_id
+                    WHERE s.slot_id = ? AND s.hospital_id = ?
+                    """,
+                    (slot_id, hosp),
+                ).fetchone()
+                if slot is None:
+                    raise ResourceUnavailableError("Slot not found.")
+                cur = conn.execute(
+                    "UPDATE slots SET status = 'booked' WHERE slot_id = ? AND hospital_id = ? AND status = 'available'",
+                    (slot_id, hosp),
+                )
+                if cur.rowcount != 1:
+                    raise ResourceUnavailableError("Selected slot is no longer available.")
+
+                phash = hash_phone(raw_phone, self.config.pii_hash_salt)
+                pmasked = mask_phone(raw_phone)
+                pat = conn.execute(
+                    "SELECT * FROM patients WHERE hospital_id = ? AND phone_hash = ?",
+                    (hosp, phash),
+                ).fetchone()
+                if pat is None:
+                    patient_id = f"pat_{uuid.uuid4().hex[:10]}"
+                    conn.execute(
+                        """
+                        INSERT INTO patients (patient_id, hospital_id, full_name, phone_hash, phone_masked, dob, preferred_lang, verified, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, 'en', 1, ?)
+                        """,
+                        (patient_id, hosp, patient_name, phash, pmasked, dob, now_iso),
+                    )
+                else:
+                    patient_id = pat["patient_id"]
+
+                appt_id = f"apt_{uuid.uuid4().hex[:10]}"
+                conn.execute(
+                    """
+                    INSERT INTO appointments (appointment_id, hospital_id, patient_id, doctor_id, slot_id, hold_id, status, amount_inr, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, NULL, 'confirmed', ?, ?, ?)
+                    """,
+                    (appt_id, hosp, patient_id, slot["doctor_id"], slot_id, slot["fee_inr"], now_iso, now_iso),
+                )
+                self._insert_audit(
+                    conn,
+                    desk_session_id,
+                    hosp,
+                    staff_id,
+                    "manual_book_appointment",
+                    f"appt={appt_id} slot={slot_id} patient={pmasked}",
+                )
+                return {
+                    "action": action,
+                    "appointment_id": appt_id,
+                    "doctor_name": slot["doctor_name"],
+                    "starts_at_iso": slot["starts_at_iso"],
+                    "patient_masked": pmasked,
+                    "status": "confirmed",
+                }
+
+            if action == "cancel_appointment":
+                appt_id = str(payload.get("appointment_id") or "").strip()
+                appt = conn.execute(
+                    "SELECT * FROM appointments WHERE appointment_id = ? AND hospital_id = ?",
+                    (appt_id, hosp),
+                ).fetchone()
+                if appt is None:
+                    raise ResourceUnavailableError("Appointment not found.")
+                if appt["status"] == "cancelled":
+                    raise PolicyViolationError("Appointment is already cancelled.")
+                conn.execute(
+                    "UPDATE appointments SET status = 'cancelled', updated_at = ? WHERE appointment_id = ?",
+                    (now_iso, appt_id),
+                )
+                conn.execute(
+                    "UPDATE slots SET status = 'available' WHERE slot_id = ? AND hospital_id = ?",
+                    (appt["slot_id"], hosp),
+                )
+                self._insert_audit(conn, desk_session_id, hosp, staff_id, "manual_cancel_appointment", f"appt={appt_id}")
+                return {"action": action, "appointment_id": appt_id, "status": "cancelled"}
+
+            if action == "set_bed_status":
+                bed_id = str(payload.get("bed_id") or "").strip()
+                new_status = str(payload.get("status") or "").strip().lower()
+                if new_status not in {"available", "reserved", "occupied", "maintenance"}:
+                    raise PolicyViolationError("Invalid bed status.")
+                cur = conn.execute(
+                    "UPDATE beds SET status = ?, updated_at = ? WHERE bed_id = ? AND hospital_id = ?",
+                    (new_status, now_iso, bed_id, hosp),
+                )
+                if cur.rowcount != 1:
+                    raise ResourceUnavailableError("Bed not found.")
+                self._insert_audit(
+                    conn,
+                    desk_session_id,
+                    hosp,
+                    staff_id,
+                    "manual_set_bed_status",
+                    f"bed={bed_id} status={new_status}",
+                )
+                return {"action": action, "bed_id": bed_id, "status": new_status}
+
+            if action == "update_doctor_fee":
+                doctor_id = str(payload.get("doctor_id") or "").strip()
+                try:
+                    fee_inr = int(payload.get("fee_inr"))
+                except (TypeError, ValueError):
+                    raise PolicyViolationError("Doctor fee must be a positive integer.")
+                if fee_inr < 100:
+                    raise PolicyViolationError("Doctor fee must be at least INR 100.")
+                cur = conn.execute(
+                    "UPDATE doctors SET fee_inr = ? WHERE doctor_id = ? AND hospital_id = ?",
+                    (fee_inr, doctor_id, hosp),
+                )
+                if cur.rowcount != 1:
+                    raise ResourceUnavailableError("Doctor not found.")
+                conn.execute(
+                    "UPDATE slots SET fee_inr = ? WHERE doctor_id = ? AND hospital_id = ? AND status = 'available'",
+                    (fee_inr, doctor_id, hosp),
+                )
+                self._insert_audit(
+                    conn,
+                    desk_session_id,
+                    hosp,
+                    staff_id,
+                    "manual_update_doctor_fee",
+                    f"doctor={doctor_id} fee_inr={fee_inr}",
+                )
+                return {"action": action, "doctor_id": doctor_id, "fee_inr": fee_inr}
+
+            if action == "add_nurse":
+                name = str(payload.get("name") or "").strip()
+                dept = str(payload.get("department") or "").strip() or "General Ward"
+                shift = str(payload.get("shift") or "").strip() or "Day"
+                hours = str(payload.get("hours") or "").strip() or "08:00 AM - 04:00 PM"
+                if not name:
+                    raise PolicyViolationError("Nurse name is required.")
+                nurse_id = f"nurse_{uuid.uuid4().hex[:8]}"
+                conn.execute(
+                    """
+                    INSERT INTO nurses (nurse_id, hospital_id, name, department, shift, hours)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (nurse_id, hosp, name, dept, shift, hours),
+                )
+                self._insert_audit(
+                    conn,
+                    desk_session_id,
+                    hosp,
+                    staff_id,
+                    "manual_add_nurse",
+                    f"nurse={nurse_id} dept={dept}",
+                )
+                return {"action": action, "nurse_id": nurse_id, "name": name, "department": dept}
+
+            raise PolicyViolationError(f"Unsupported manual action: {action}")
 
     def create_handoff(
         self,

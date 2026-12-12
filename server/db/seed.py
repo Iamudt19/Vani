@@ -23,6 +23,7 @@ def seed_database(conn: sqlite3.Connection, config: HospitalConfig) -> None:
     ist_now = now.astimezone(timezone(timedelta(hours=5, minutes=30)))
     tomorrow = ist_now + timedelta(days=1)
     day_after = ist_now + timedelta(days=2)
+    next_mon = _next_weekday(ist_now, 0)  # Monday
     next_thu = _next_weekday(ist_now, 3)  # Thursday
     next_fri = _next_weekday(ist_now, 4)  # Friday
     next_sat = _next_weekday(ist_now, 5)  # Saturday
@@ -46,21 +47,38 @@ def seed_database(conn: sqlite3.Connection, config: HospitalConfig) -> None:
 
         conn.executemany(
             """
-            INSERT OR IGNORE INTO doctors (doctor_id, hospital_id, name, department, fee_inr)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO doctors (doctor_id, hospital_id, name, department, fee_inr, floor, clinic_days)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             [
-                ("doc_sharma", "hosp_main", "Dr. Sharma", "Cardiology", 800),
-                ("doc_patel", "hosp_main", "Dr. Patel", "General Medicine", 600),
-                ("doc_verma", "hosp_main", "Dr. Verma", "Pediatrics", 700),
-                ("doc_rao", "hosp_main", "Dr. Rao", "Orthopedics", 900),
-                ("doc_rao_north", "hosp_north", "Dr. Rao", "Orthopedics", 900),
+                ("doc_sharma", "hosp_main", "Dr. Sharma", "Cardiology", 800, "2nd Floor · Cardiology OPD", "Monday to Saturday"),
+                ("doc_mehta", "hosp_main", "Dr. Mehta", "Cardiology", 850, "2nd Floor · Cardiology OPD", "Monday to Saturday"),
+                ("doc_patel", "hosp_main", "Dr. Patel", "General Medicine", 600, "1st Floor · General OPD", "Monday to Saturday"),
+                ("doc_verma", "hosp_main", "Dr. Verma", "Pediatrics", 700, "1st Floor · Pediatrics", "Monday to Saturday"),
+                ("doc_rao", "hosp_main", "Dr. Rao", "Orthopedics", 900, "3rd Floor · Orthopedics OPD", "Monday to Saturday"),
+                ("doc_rao_north", "hosp_north", "Dr. Rao", "Orthopedics", 900, "2nd Floor · Orthopedics OPD", "Monday to Saturday"),
+            ],
+        )
+
+        # Backfill floor/clinic_days on existing rows migrated from 001/002
+        conn.executemany(
+            "UPDATE doctors SET floor = ?, clinic_days = ? WHERE doctor_id = ?",
+            [
+                ("2nd Floor · Cardiology OPD", "Monday to Saturday", "doc_sharma"),
+                ("2nd Floor · Cardiology OPD", "Monday to Saturday", "doc_mehta"),
+                ("1st Floor · General OPD", "Monday to Saturday", "doc_patel"),
+                ("1st Floor · Pediatrics", "Monday to Saturday", "doc_verma"),
+                ("3rd Floor · Orthopedics OPD", "Monday to Saturday", "doc_rao"),
+                ("2nd Floor · Orthopedics OPD", "Monday to Saturday", "doc_rao_north"),
             ],
         )
 
         thu_10_s, thu_10_e = slot_iso(next_thu, 10, 0)
         fri_10_s, fri_10_e = slot_iso(next_fri, 10, 0)
         fri_16_s, fri_16_e = slot_iso(next_fri, 16, 0)
+        mehta_fri_915_s, mehta_fri_915_e = slot_iso(next_fri, 9, 15)
+        mehta_fri_14_s, mehta_fri_14_e = slot_iso(next_fri, 14, 0)
+        mehta_mon_11_s, mehta_mon_11_e = slot_iso(next_mon, 11, 0)
         rao_fri_17_s, rao_fri_17_e = slot_iso(next_fri, 17, 30)
         rao_sat_11_s, rao_sat_11_e = slot_iso(next_sat, 11, 0)
         rao_sat_17_s, rao_sat_17_e = slot_iso(next_sat, 17, 0)
@@ -79,6 +97,9 @@ def seed_database(conn: sqlite3.Connection, config: HospitalConfig) -> None:
                 ("slot_sharma_10am", "hosp_main", "doc_sharma", thu_10_s, thu_10_e, "available", 800),
                 ("slot_sharma_fri_10am", "hosp_main", "doc_sharma", fri_10_s, fri_10_e, "available", 800),
                 ("slot_sharma_4pm", "hosp_main", "doc_sharma", fri_16_s, fri_16_e, "available", 800),
+                ("slot_mehta_fri_915am", "hosp_main", "doc_mehta", mehta_fri_915_s, mehta_fri_915_e, "available", 850),
+                ("slot_mehta_fri_2pm", "hosp_main", "doc_mehta", mehta_fri_14_s, mehta_fri_14_e, "available", 850),
+                ("slot_mehta_mon_11am", "hosp_main", "doc_mehta", mehta_mon_11_s, mehta_mon_11_e, "available", 850),
                 ("slot_rao_fri_530pm", "hosp_main", "doc_rao", rao_fri_17_s, rao_fri_17_e, "available", 900),
                 ("slot_rao_sat_11am", "hosp_main", "doc_rao", rao_sat_11_s, rao_sat_11_e, "available", 900),
                 ("slot_rao_sat_5pm", "hosp_main", "doc_rao", rao_sat_17_s, rao_sat_17_e, "available", 900),
@@ -87,6 +108,56 @@ def seed_database(conn: sqlite3.Connection, config: HospitalConfig) -> None:
                 ("slot_verma_1030am", "hosp_main", "doc_verma", s4_start, s4_end, "available", 700),
                 ("slot_rao_north_12pm", "hosp_north", "doc_rao_north", s_north_start, s_north_end, "booked", 900),
                 ("slot_rao_north_2pm", "hosp_north", "doc_rao_north", s_north2_start, s_north2_end, "available", 900),
+            ],
+        )
+
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO hospital_departments (dept_id, hospital_id, name, floor, hours)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            [
+                ("dept_cardio", "hosp_main", "Cardiology OPD", "Second Floor", "8:00 AM to 8:00 PM (Mon-Sat)"),
+                ("dept_ortho", "hosp_main", "Orthopedics OPD", "Third Floor", "9:00 AM to 7:00 PM (Mon-Sat)"),
+                ("dept_gen", "hosp_main", "General OPD", "First Floor", "8:00 AM to 9:00 PM (Mon-Sat)"),
+                ("dept_peds", "hosp_main", "Pediatrics", "First Floor", "9:00 AM to 7:00 PM (Mon-Sat)"),
+                ("dept_er", "hosp_main", "Emergency & Trauma", "Ground Floor", "24 hours every day"),
+                ("dept_icu", "hosp_main", "ICU", "Second Floor", "24 hours every day"),
+                ("dept_lab", "hosp_main", "Pathology Lab", "Ground Floor", "7:00 AM to 6:00 PM"),
+                ("dept_rad", "hosp_main", "Radiology & Imaging", "Ground Floor", "9:00 AM to 5:00 PM"),
+                ("dept_pharm", "hosp_main", "Pharmacy", "Ground Floor", "8:00 AM to 10:00 PM"),
+                ("dept_bill", "hosp_main", "Billing Counter", "Ground Floor", "8:00 AM to 9:00 PM"),
+            ],
+        )
+
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO hospital_services (service_id, hospital_id, name, fee_inr, notes)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            [
+                ("srv_blood", "hosp_main", "Blood test", 300, "Pathology Lab · Ground Floor"),
+                ("srv_xray", "hosp_main", "X-ray", 500, "Radiology · Ground Floor"),
+                ("srv_ecg", "hosp_main", "ECG", 400, "Cardiology Diagnostics · 2nd Floor"),
+                ("srv_usg", "hosp_main", "Ultrasound", 1200, "Radiology · Ground Floor"),
+                ("srv_mri", "hosp_main", "MRI", 5000, "Radiology · Pre-approval available via Billing Desk"),
+                ("srv_ct", "hosp_main", "CT scan", 3500, "Radiology · Ground Floor"),
+                ("srv_amb", "hosp_main", "Ambulance", 1000, "Per local trip · 24 hours"),
+            ],
+        )
+
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO nurses (nurse_id, hospital_id, name, department, shift, hours)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("N01", "hosp_main", "Priya", "General", "Morning", "6 AM to 2 PM"),
+                ("N02", "hosp_main", "Neha", "ICU", "Morning", "6 AM to 2 PM"),
+                ("N03", "hosp_main", "Anjali", "General", "Evening", "2 PM to 10 PM"),
+                ("N04", "hosp_main", "Pooja", "Emergency", "Evening", "2 PM to 10 PM"),
+                ("N05", "hosp_main", "Riya", "ICU", "Night", "10 PM to 6 AM"),
+                ("N06", "hosp_main", "Sneha", "Emergency", "Night", "10 PM to 6 AM"),
             ],
         )
 
