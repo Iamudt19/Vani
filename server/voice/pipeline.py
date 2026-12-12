@@ -189,7 +189,6 @@ class VoiceSession:
         self._runner = PipelineRunner(
             handle_sigint=False,
             handle_sigterm=False,
-            check_dangling_tasks=False,
         )
 
     async def start(self) -> None:

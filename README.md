@@ -51,4 +51,4 @@ While in a call, speak over a reply or press Interrupt. Chrome speech-start even
 
 ## Alternate Frontdesk console
 
-The FastAPI and WebSocket console from PR #5 is preserved separately. Its React source lives in web/frontdesk. Build with `(cd web/frontdesk && npm ci && npm run build)`. With the FastAPI stack installed, launch it separately using `VANI_PORT=8772 python server/voice/app.py --frontdesk`. The imported ASGI entry point remains server.voice.app:app. The two consoles use separate databases. Start Vani.command and direct execution of server/voice/app.py continue to run CarePlus.
+The FastAPI and WebSocket console from PR #5 is preserved separately. Its React source lives in web/frontdesk. Build with `(cd web/frontdesk && npm ci && npm run build)`. Install the optional stack in a separate Python 3.12 environment with `python -m pip install -r requirements-frontdesk.txt`. Launch it separately using `VANI_PORT=8772 python server/voice/app.py --frontdesk`. The imported ASGI entry point remains server.voice.app:app. The two consoles use separate databases. Start Vani.command and direct execution of server/voice/app.py continue to run CarePlus.
