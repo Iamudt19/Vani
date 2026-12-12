@@ -1,6 +1,6 @@
 # Vani
 
-The React call client uses the CarePlus SQLite demo, Chrome English recognition, local Kokoro and optional Ollama Qwen3 1.7B lookup routing. Use fictional data only. Chrome may send microphone audio online. This is a single-user demo. Mock OTP does not authenticate callers. There is no real transfer, billing, emergency triage or messaging service.
+The React call client uses the CarePlus SQLite demo, Chrome speech recognition, local Kokoro and optional Ollama Qwen3 1.7B lookup routing. Use fictional data only. Chrome may send microphone audio online. This is a single-user demo. Mock OTP does not authenticate callers. There is no real transfer, billing, emergency triage or messaging service.
 
 ## Local setup
 
@@ -15,8 +15,40 @@ Install Node 22, Python 3.12 and Ollama. From the repo root run
 
 Start Ollama before pulling the model. On macOS open **Start Vani.command** or run `.venv/bin/python server/voice/app.py` and visit http://127.0.0.1:8770. Rebuild after frontend edits. Vite dev proxies /api to port 8770.
 
-Click Start Voice Call. Try “When can I meet a heart specialist?” or “How many ICU beds are vacant?” Expand CarePlus records & voice settings for eight tables, replay, voice and speed. Optimized mode caches recent audio. Naive mode regenerates every reply.
+Click Start Voice Call. Try “When can I meet a heart specialist?” or “How many ICU beds are vacant?” Expand CarePlus records & voice settings for live tables, replay, voice and speed. Optimized mode caches recent audio. Naive mode regenerates every reply.
 
-Direct commands immediately persist to server/voice/careplus.sqlite. The first run seeds it automatically. “Book a bed for me” marks the first vacant bed occupied without creating a patient. “Make bed number 2 vacant” unassigns its patient. “Book an appointment with Dr Sharma” picks the next hourly slot. “Cancel appointment A01”, “Change Dr Sharma's consultation fee to 900” and “Add nurse Maya to ICU on night shift” also update data. The model cannot issue SQL.
+## Bed reservations
+
+Use only fictional details. Say “Book a private bed”, “now” or “tomorrow at 10 AM”, then “two days”. The server assigns a 10-minute exclusive hold for the requested interval. Provide a name, age and fictional 10-digit Indian mobile number. Enter the simulated code from Caller Phone or say it. Confirm after reviewing the estimate. Payment is at reception. ICU and emergency requests await staff approval. No real SMS, payments or clinical workflow are involved.
+
+Cancel a draft by saying “cancel” or ending the call. Say “cancel booking VAN-1001” in the same call to cancel a submitted reservation. Otherwise use Database → Bookings. Future bookings affect their own time interval. The Beds table shows current status. Admissions require the arrival time to have passed. To release an occupied bed use Beds → Discharge, then Cleaned. Staff controls have no authentication. Keep the demo local.
+
+Booking calls and reservations live in server/voice/careplus.sqlite. The first run seeds it automatically. Run `.venv/bin/python tests/test_booking.py` for concurrent holds, verification, approval and admission checks.
 
 Run `.venv/bin/python tests/test_care.py` for isolated checks. Set VANI_DB and VANI_PORT for a disposable server. Original staging documentation, Aman experiments and dashboard are separate from the current call runtime.
+
+## Doctor visits, scheduled transport and changes
+
+Start a browser call and choose Book an appointment or Book an ambulance. Doctor slots last 30 minutes within the sample doctor's working hours. Scheduled local rides use two fictional vehicles, one hour each, at ₹1,000 per trip. This simulation does not dispatch vehicles, deliver SMS or handle emergencies. Use fictional data only.
+
+Provide a name, demo mobile and the code displayed in Caller Phone. Say confirm after reviewing the estimate. Appointments and rides recheck availability on confirmation. Say “Cancel booking” or “Reschedule booking”, supply the reference (A05, TRIP-1001 or VAN-1001), verify the original mobile and confirm. Rescheduling changes the start time and retains the service duration. Say “stop” to abandon a change. Booking IDs are examples.
+
+Open /?dashboard=reception for the combined schedule. Use /?dashboard and choose Bookings, Appointments or Trips for staff actions. The original seed appointments have no mobile and must be managed there. All dates use India time. Run `.venv/bin/python tests/test_services.py` for isolated service tests.
+
+## Languages, reception and lab bookings
+
+Select English, हिन्दी or Hinglish on the call page. Hindi and Hinglish use Chrome hi-IN recognition, Hindi Kokoro voices and a phrase dictionary for common requests. English fallback text can appear for unsupported phrases. Use fictional patient details. Chrome may process microphone audio online.
+
+Try “Book a CBC tomorrow at 10 AM”, “मुझे लैब टेस्ट बुक करना है” or “Mujhe blood test book karna hai”. Slots last 30 minutes with one shared slot per department. Sample tests include CBC, blood sugar, thyroid, blood test, ECG, X-ray, MRI, ultrasound and CT scan. The demo uses the department hours in SQLite. Confirm only after reviewing the test, time and fee. Use a LAB reference to move or cancel a future appointment.
+
+Open /?dashboard=reception to search and manage all four services in one schedule. Run .venv/bin/python tests/test_labs.py for isolated checks.
+
+## Conversation controls
+
+While in a call, speak over a reply or press Interrupt. Chrome speech-start events silence playback while Vani checks for likely echoes. Only final recognition results are sent. Recognition confidence, when reported, can trigger a request to repeat. If your speakers trigger interruptions, use headphones or disable Allow voice interruptions under CarePlus records & voice settings.
+
+“Wait” stops the reply but keeps the microphone listening. “Repeat that”, “speak slower” and “speak faster” replay the last answer locally through the voice endpoint without sending a new booking request. “End call” disconnects. These controls also accept phrases such as “फिर से बोलो”, “dheere bolo”, and “कॉल बंद करो”. Interrupting playback does not reverse a confirmed action or stop a request already being processed.
+
+## Alternate Frontdesk console
+
+The FastAPI and WebSocket console from PR #5 is preserved separately. Its React source lives in web/frontdesk. Build with `(cd web/frontdesk && npm ci && npm run build)`. Install the optional stack in a separate Python 3.12 environment with `python -m pip install -r requirements-frontdesk.txt`. Launch it separately using `VANI_PORT=8772 python server/voice/app.py --frontdesk`. The imported ASGI entry point remains server.voice.app:app. The two consoles use separate databases. Start Vani.command and direct execution of server/voice/app.py continue to run CarePlus.

@@ -87,31 +87,6 @@ def hour(q):
     if m and 1<=int(m[1])<=12 and int(m[2] or 0)<60:
         return int(m[1])%12+(12 if m[3] in ('pm','in the evening','in the afternoon') else 0)+int(m[2] or 0)/60
 
-def appointment(c,doc,q):
-    if not doc: return 'Please specify the doctor.'
-    key,name,_,week,start,end,_=doc
-    date=date_for(q)
-    h=hour(q)
-    if re.search(r'\d{4}-|\bat |\d',q) and h is None:
-        return 'Please give a weekday and time, like Monday at 11 AM.'
-    if h is not None and (not start<=h<end or h%1):
-        return f'Choose an hourly slot from {clock(start)} through {clock(end-1)}.'
-    for i in range(15):
-        day=date or now().date()+dt.timedelta(days=i)
-        if str(day.weekday()) not in week:
-            if date: break
-            continue
-        for slot in range(start,end):
-            if h is not None and slot!=h: continue
-            if (day,slot)<=(now().date(),now().hour): continue
-            args=(key,str(day),f'{slot}:00')
-            if c.execute("SELECT 1 FROM appointments WHERE doctor=? AND date=? AND time=? AND status='Confirmed'",args).fetchone(): continue
-            code="A%02d"%(1+c.execute('SELECT count(*) FROM appointments').fetchone()[0])
-            c.execute("INSERT INTO appointments VALUES(?,'Me',?,?,?,'Confirmed')",(code,*args))
-            return f'Appointment {code} booked with Doctor {name} on {day:%A, %B %d} at {clock(slot)}.'
-        if date: break
-    return 'That slot is unavailable. Please choose another time.'
-
 def answer(question,previous=''):
     q=re.sub(r'[.,!?₹]','',question.lower()).replace('i c u','icu').replace('x-ray','xray').replace('x ray','xray')
     q=re.sub(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b",lambda m:str('zero one two three four five six seven eight nine ten'.split().index(m[0])),q)
@@ -129,26 +104,8 @@ def answer(question,previous=''):
         doc=next((d for d,a in zip(docs,aliases) if re.search(a+'|'+d[1].lower(),q)),None)
         kind=next((k for k in ('ICU','General','Private','Emergency') if k.lower() in q),None)
         if writing:
-            m=re.fullmatch(r'(?:book|reserve) (?:me )?(?:(?:a|an|the|1|available|vacant|hospital|general|private|icu|emergency) )*(?:bed|room)(?: for me)?(?: now)?(?: please)?',q)
-            if m:
-                row=c.execute("SELECT id FROM beds WHERE status='Vacant' AND (? IS NULL OR type=?) ORDER BY id LIMIT 1",(kind,kind)).fetchone()
-                if not row: return say(f'All {kind} beds are full.' if kind else 'All beds are full.')
-                c.execute("UPDATE beds SET status='Occupied' WHERE id=?",row)
-                return say(f'I booked bed number {int(row[0][1:])} for you.','used')
-            m=re.fullmatch(r'(?:make|release) bed (?:number )?b? *(\d+)(?: vacant| free)?',q)
-            if m and (q.startswith('release') or q.endswith((' vacant',' free'))):
-                key='B%02d'%int(m[1])
-                if not c.execute("UPDATE beds SET status='Vacant' WHERE id=? AND status='Occupied'",(key,)).rowcount:
-                    return say('That bed is already vacant or does not exist.')
-                c.execute('UPDATE patients SET bed=NULL WHERE bed=?',(key,))
-                return say(f'{key} is vacant.','free')
-            m=re.fullmatch(r'cancel appointment (?:number )?a? *([0-9 ]+)',q)
-            if m:
-                key='A%02d'%int(m[1].replace(' ',''))
-                changed=c.execute("UPDATE appointments SET status='Cancelled' WHERE id=? AND status='Confirmed'",(key,)).rowcount
-                return say(f'Appointment {key} cancelled.' if changed else 'No matching confirmed appointment.')
-            if re.fullmatch(r'(book|reserve) (?:an? )?appointment with (?:dr |doctor )?[a-z]+(?: (?:for me|on|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|at|[0-9:]+|am|pm|[0-9:]+[ap]m))*',q):
-                return say(appointment(c,doc,q))
+            if 'bed' in q or 'room' in q:
+                return say('Use the call to reserve a bed, or the staff dashboard for discharge and cleaning.')
             m=re.fullmatch(r"(?:change|set|update) (?:dr |doctor )?([a-z]+)(?:'s|’s|s)? (?:consultation )?fee to (\d{1,6})(?: rupees)?",q)
             if m and doc and m[1] in (doc[1].lower(),doc[1].lower()+'s'):
                 c.execute('UPDATE doctors SET fee=? WHERE id=?',(int(m[2]),doc[0]))
@@ -164,6 +121,21 @@ def answer(question,previous=''):
         def has(pattern): return re.search(pattern,q)
         date=date_for(q)
         topic=''
+        if has('upcoming|future') and has('reserv|book'):
+            import booking
+            upcoming=[r for r in booking.schedule(c) if r['arrival']>booking.stamp() and r['status']=='Reserved'
+                      and (not kind or kind==r['type'])]
+            if not upcoming: return say('No upcoming confirmed reservations.')
+            first=upcoming[0]
+            return say(f"{len(upcoming)} upcoming confirmed reservation{'s' if len(upcoming)!=1 else ''}. Next is {first['bed']} from {booking.display(first['arrival'])} to {booking.display(first['departure'])}.")
+        import labs
+        test=labs.identify(q)
+        if test and has('cost|price|fee|charge|how much') and not has(' and |combined'):
+            fee=c.execute('SELECT rupees FROM services WHERE name=?',(test,)).fetchone()[0]
+            return say(f'{test} costs {fee} rupees.')
+        if has('lab bookings|lab appointments|lab tests booked'):
+            total=c.execute("SELECT count(*) FROM labs WHERE status='Confirmed'").fetchone()[0]
+            return say(f'{total} lab bookings.')
         if 'nurs' in q: topic='nurses'
         elif 'appointment' in q: topic='appointments'
         elif has('visitor|visiting|visit hours|visit a patient'): topic='hospital'
@@ -179,7 +151,23 @@ def answer(question,previous=''):
             topic=lookup(q)
             source='qwen3:1.7b'
         if topic in ('beds','free','used'):
-            rows=c.execute('SELECT * FROM beds WHERE ? IS NULL OR type=?',(kind,kind)).fetchall()
+            import booking
+            date=date_for(q)
+            if date:
+                h=hour(q)
+                at=dt.datetime.combine(date,dt.time(),now().tzinfo)+dt.timedelta(minutes=round((12 if h is None else h)*60))
+                if h is None and date==now().date(): at=now()
+                rows=booking.beds(c,kind,int(at.timestamp()))
+            elif has('vacan|physically|empty|unoccupied'):
+                physical=list(booking.overview(c,kind))
+                n=sum(r[5]=='Vacant' and r[4]!='Vacant' for r in physical)
+                vacant=sum(r[5]=='Vacant' for r in physical)
+                return say(f'{vacant} beds are vacant right now.'+(f' {n} with reservations or holds. Ask about a specific arrival time.' if n else ''),'free')
+            else:
+                rows=booking.beds(c,kind)
+            if has('reserved|on hold|cleaning|booked'):
+                status='On Hold' if 'on hold' in q else 'Cleaning' if 'cleaning' in q else 'Reserved'
+                return say(f'{sum(row[4]==status for row in rows)} beds {status.lower()}.')
             if kind and has('cost|price|charge|afford|rupee|per day'):
                 n=has(r'(\d+) (days?|nights?)')
                 total=rows[0][3]*(int(n[1]) if n else 1)

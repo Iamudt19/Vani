@@ -1,0 +1,39 @@
+.db{max-width:1180px;margin:auto;padding:28px 4%;color:#152e3b;font-size:14px}
+.db header,.db-title,.db nav button{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}
+.db a,.db header span{color:#0f766e;text-decoration:none;font-weight:600}
+.db header{border-bottom:1px solid #dae3e8;padding-bottom:20px}
+.db h1,.db h2{margin:0 0 4px;letter-spacing:-.035em}
+.db small,.db footer,.db h3{font-size:13px;color:#526577}
+.db-title{padding:22px 0}
+.db button,.db input{background:white;color:inherit;font:inherit;border:1px solid #dae3e8;border-radius:9px;padding:10px 14px;max-width:100%}
+.db button{cursor:pointer;font-weight:600}
+.db button:hover{background:#e9f5f2}
+.db section,.db-grid{display:grid;gap:14px;grid-template-columns:repeat(4,1fr);margin-bottom:20px}
+.db section div,.db article,.db nav{background:white;border:1px solid #dae3e8;border-radius:14px;min-width:0}
+.db section div{padding:18px;color:#526577}
+.db strong{display:block;font-size:28px;color:#112d3b;margin-top:8px}
+.db section div:first-child strong{color:#0f766e}
+.db-grid{grid-template-columns:210px minmax(0,1fr);align-items:start}
+.db nav{padding:10px}
+.db h3{margin:10px 14px;text-transform:uppercase;letter-spacing:.1em}
+.db nav button{width:100%;border:0;text-transform:capitalize}
+.db nav button[aria-pressed=true]{background:#0f766e;color:white}
+.db h2,.db th{text-transform:capitalize}
+.db article .db-title,.db footer{padding:18px}
+.db-scroll{overflow:auto}
+.db table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left}
+.db td,.db th{padding:13px 18px;border-bottom:1px solid #edf1f4}
+.db th{background:#f1f5f9;color:#43576a}
+.db .tag{background:#fff2dc;color:#87410b;border-radius:20px;padding:4px 10px;font-size:12px;font-weight:600}
+.db .Vacant,.db .Confirmed{background:#dcf7ed;color:#085f50}
+@media(max-width:740px){.db-grid{grid-template-columns:100%}.db section,.db nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.db h3{grid-column:span 2}.db nav button{font-size:12px;padding:9px 5px;gap:2px}}
+.db td button{padding:5px 9px;margin-right:4px;color:#0f766e}
+.db .Reserved,.db .Admitted{background:#dbeafe;color:#1e40af}
+.db .Cancelled,.db .Expired,.db .Discharged{background:#edf1f4;color:#526577}
+.reception .filters{display:flex;gap:10px;flex-wrap:wrap;align-items:end;padding:16px 18px 0}
+.reception .filters:nth-child(2){padding-bottom:18px}
+.reception button[aria-pressed=true]{background:#0f766e;color:white}
+.reception label{display:grid;gap:6px;color:#526577;font-size:13px;min-width:0}
+.reception select{background:white;border:1px solid #dae3e8;border-radius:9px;padding:10px;font:inherit}
+.reception td small{display:block;margin-top:5px}
+.reception p{padding:12px 18px}

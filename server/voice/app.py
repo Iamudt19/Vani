@@ -2,6 +2,16 @@
 
 from __future__ import annotations
 
+# The macOS demo runs this file directly. Module imports retain the FastAPI app.
+if __name__ == "__main__" and not __package__:
+    import runpy
+    import sys
+    from pathlib import Path
+
+    if "--frontdesk" not in sys.argv:
+        runpy.run_path(str(Path(__file__).with_name("careplus_app.py")), run_name="__main__")
+        raise SystemExit
+
 import asyncio
 import json
 import mimetypes
@@ -894,7 +904,7 @@ async def _handle_client_control(
         )
 
 
-_DIST_DIR = Path(__file__).resolve().parents[2] / "web" / "call" / "dist"
+_DIST_DIR = Path(__file__).resolve().parents[2] / "web" / "frontdesk" / "dist"
 
 
 @app.get("/{full_path:path}")

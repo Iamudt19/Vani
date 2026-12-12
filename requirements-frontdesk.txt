@@ -1,0 +1,10 @@
+# Optional alternate server and its mock tests. Install into a separate Python 3.12 environment.
+fastapi==0.168.0
+httpx==0.29.0
+python-dotenv==1.2.4
+pipecat-ai==0.0.108
+razorpay==2.0.1
+uvicorn==0.56.0
+websockets==17.4
+pytest==9.2.0
+pytest-asyncio==1.5.0
