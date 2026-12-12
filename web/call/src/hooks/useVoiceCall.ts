@@ -1,3 +1,4 @@
+import {command, resemblesPlayback} from "./conversation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type VoiceMode = "optimized" | "naive";
@@ -71,7 +72,7 @@ interface SpeechRecognitionEventLike {
   resultIndex: number;
   results: ArrayLike<{
     isFinal: boolean;
-    0: { transcript: string };
+    0: { transcript: string; confidence?:number };
   }>;
 }
 
@@ -88,8 +89,8 @@ function makeSessionId(): string {
 }
 
 type RecordsData = Record<string, (string|number|null)[][]>;
-async function post(route:string, body:object) {
-  const response=await fetch('/api/'+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+async function post(route:string, body:object, signal?:AbortSignal) {
+  const response=await fetch('/api/'+route,{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!response.ok) throw Error(route);
   return response;
 }
@@ -105,6 +106,8 @@ export function useVoiceCall(){
   const [transcripts,setLog]=useState<TranscriptItem[]>([]);
   const [errorMsg,error]=useState('');
   const [lastLatency,latency]=useState<LastLatencySample|null>(null);
+  const [lang,setLang]=useState('en');
+  const language=useRef('en');
   const [voice,setVoice]=useState('af_heart');
   const [speed,setSpeed]=useState(.9);
   const [records,setRecords]=useState<RecordsData>({});
@@ -112,112 +115,229 @@ export function useVoiceCall(){
   const [smsList,setSms]=useState<SmsMessage[]>([]);
   const [verifiedName,verify]=useState('');
   const [verifyError,otpError]=useState('');
-  const pin=useRef('');
+  const session=useRef('');
+  const [service,setService]=useState('Bed');
+  const [step,setStep]=useState('');
+  const [holdUntil,setHold]=useState(0);
+  function release(){
+    if(!session.current)return;
+    void fetch('/api/end',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({session:session.current})}).catch(()=>{});
+    session.current='';
+  }
   const topic=useRef('');
   const live=useRef(false), muted=useRef(false), silent=useRef(false), busy=useRef(false);
   const turn=useRef(0);
+  const submitting=useRef(false);
+  const [waiting,setWaiting]=useState(false);
   const ctx=useRef<AudioContext|null>(null);
   const source=useRef<AudioBufferSourceNode|null>(null);
   const mic=useRef<BrowserSpeechRecognition|null>(null);
+  const [playing,setPlaying]=useState(false);
+  const [hint,setHint]=useState('');
+  const [barge,setBarge]=useState(true);
+  const allowInterrupt=useRef(true);
+  const output=useRef<GainNode|null>(null);
+  const lastReply=useRef('');
+  const echoUntil=useRef(0);
+  const pendingVoice=useRef<AbortController|null>(null);
   const Recognition=getSpeechRecognitionCtor();
   const refreshJudgeProof=useCallback(async()=>{
     try {const res=await fetch('/api/records'); if(res.ok)setRecords(await res.json());}
     catch {error('Unable to load the CarePlus records.');}
   },[]);
+  function volume(value:number){
+    if(output.current)output.current.gain.value=value;
+  }
   function pause(){
-    const r=mic.current; mic.current=null;
-    if(r){r.onresult=r.onend=r.onerror=null;r.stop();}
-    setSpeaking(false);setActive(false);
+    const r=mic.current;mic.current=null;
+    if(r){r.onresult=r.onend=r.onerror=null;r.stop()}
+    volume(1);setSpeaking(false);setActive(false);
   }
   function quiet(){
-    if(source.current){source.current.onended=null;source.current.stop();source.current=null;}
+    pendingVoice.current?.abort();pendingVoice.current=null;
+    if(source.current){
+      source.current.onended=null;source.current.stop();source.current.disconnect();
+      source.current=null;echoUntil.current=performance.now()+450;
+    }
+    output.current?.disconnect();output.current=null;setPlaying(false);
+  }
+  function interrupt(){
+    if(submitting.current||!busy.current)return;
+    turn.current++;quiet();busy.current=false;listen();
   }
   function listen(){
-    if(!live.current||busy.current||muted.current||mic.current||!Recognition)return;
+    if(!live.current||submitting.current||muted.current||mic.current||!Recognition)return;
+    if(busy.current&&!allowInterrupt.current)return;
     const r=new Recognition();
-    mic.current=r;r.lang='en-IN';r.continuous=false;r.interimResults=false;
-    r.addEventListener('speechstart',()=>{if(mic.current===r)setSpeaking(true)});
-    r.onresult=e=>{if(mic.current===r)void latest.current(e.results[e.resultIndex][0].transcript)};
+    mic.current=r;r.lang=language.current==='en'?'en-IN':'hi-IN';
+    r.continuous=false;r.interimResults=true;
+    let overlapped=false;
+    let started=false;
+    function speechStarted(){
+      if(mic.current!==r)return;
+      setHint('');setSpeaking(true);
+      if(!started){started=true;overlapped=!!source.current||performance.now()<echoUntil.current}
+      if(source.current){
+        overlapped=true;
+        // Silence playback immediately while waiting for words to distinguish echo.
+        volume(0);
+      }else if(busy.current)interrupt();
+    }
+    r.addEventListener('speechstart',speechStarted);
+    r.onresult=e=>{
+      if(mic.current!==r)return;
+      const result=e.results[e.resultIndex];
+      if(!result)return;
+      const text=result[0].transcript.trim();
+      if(!text)return;
+      const echo=(overlapped||source.current||(!started&&performance.now()<echoUntil.current))
+        && resemblesPlayback(text,lastReply.current);
+      if(echo){
+        volume(1);
+        if(result.isFinal){
+          setHint('That sounded like part of my reply. Please repeat after playback or click Interrupt.');
+          setSpeaking(false);started=false;overlapped=false;
+        }
+        return;
+      }
+      speechStarted();
+      if(result.isFinal===false)return;
+      interrupt();
+      const confidence=result[0].confidence;
+      if(confidence && confidence<.45){
+        setSpeaking(false);started=false;overlapped=false;
+        setHint('I missed that. Please say it again or type your answer.');
+        return;
+      }
+      void latest.current(text);
+    };
     r.onerror=e=>{
-      if(e.error==='no-speech')return;
+      if(e.error==='no-speech'){
+        if(!busy.current)setHint('Still listening. Say “repeat that” to hear the last answer.');
+        return;
+      }
       pause();muted.current=true;setMuted(true);
       error('Mic unavailable ('+e.error+'). Use text or unmute to retry.');
     };
-    r.onend=()=>{mic.current=null;setActive(false);setSpeaking(false);setTimeout(listen,250)};
+    r.onend=()=>{
+      if(mic.current!==r)return;
+      volume(1);mic.current=null;setActive(false);setSpeaking(false);setTimeout(listen,250);
+    };
     try{r.start();setActive(true)}catch{pause();error('Use text or retry the microphone.')}
   }
   function message(role:TranscriptItem['role'],text:string){
     setLog(items=>[...items,{id:crypto.randomUUID(),role,text,ts:Date.now()}]);
   }
   function finish(){
-    source.current=null;busy.current=false;listen();
+    quiet();busy.current=false;listen();
   }
   async function sendTextTurn(question:string,_lang?:string,replay=false){
     if(!live.current||!question.trim())return;
-    if(busy.current&&!source.current)return;
+    if(submitting.current){error('Please wait for the previous response.');return;}
+    setHint('');
+    let rate=speed;
+    if(!replay){
+      const action=command(question);
+      if(action==='end'){endCall();return}
+      if(action==='pause'){interrupt();setHint('Listening. Say “repeat that” to hear the reply again.');return}
+      if(action){
+        if(action!=='repeat'){
+          rate=Math.max(.8,Math.min(1,Math.round((speed+(action==='slower'?-.1:.1))*10)/10));
+          setSpeed(rate);setHint('Voice speed '+rate+'×');
+        }
+        if(!lastReply.current){if(action==='repeat')setHint('There is no answer to repeat yet.');return}
+        if(silent.current){setHint('Unmute Audio to hear the last answer.');return}
+        question=lastReply.current;replay=true;
+      }
+    }
     pause();quiet();busy.current=true;error('');
     const id=++turn.current, start=performance.now();
     let text=question;
     try{
       if(!replay){
-        message('user',question);
-        const result=await (await post('ask',{question,topic:topic.current})).json();
+        submitting.current=true;setWaiting(true);
+        message('user',step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
+        const result=await (await post('ask',{question,lang,session:session.current,topic:topic.current})).json();
         if(id!==turn.current)return;
+        submitting.current=false;setWaiting(false);
+        setService(result.service??'Bed');
+        if(!step && result.step){verify('');setSms([])}
+        setStep(result.step??'');setHold(result.holdUntil??0);
+        if(result.step==='type'||result.step==='arrival'){verify('');setSms([])}
+        if(result.otp)setSms([{id:'demo',sender:'CarePlus · Demo',message:'Mock verification code '+result.otp,ts:Date.now()}]);
+        if(result.verified){verify('Demo caller');otpError('');setSms([])}
+        if(result.booking)setSms([{id:result.booking,sender:'CarePlus · Booking',message:result.reply,ts:Date.now()}]);
+        if(!result.step && step==='otp')setSms([]);
         topic.current=result.topic;text=result.reply;
-        message('assistant',text);
+        lastReply.current=text;message('assistant',text);
         void refreshJudgeProof();
         const ms=Math.round(performance.now()-start);
-        proof(p=>({...p,scheduling_adapter:'CarePlus SQLite',booking_ref:text.match(/A\d+|bed number \d+ for you/i)?.[0]??p.booking_ref,
+        proof(p=>({...p,scheduling_adapter:'CarePlus SQLite',booking_ref:result.booking??text.match(/A\d+|bed number \d+ for you/i)?.[0]??p.booking_ref,
           latest_turn:{ms_to_first_audio:0,time_to_useful_result_ms:ms},
           timeline:[...(p.timeline??[]),{stage:result.source,ts:new Date().toISOString(),detail:{answer:text}}]}));
       }
       if(silent.current)return finish();
-      const audio=await (await post('voice',{voice,speed,text,mode})).arrayBuffer();
+      listen();
+      const controller=new AbortController();pendingVoice.current=controller;
+      const audio=await (await post('voice',{voice:lang==='en'?voice:voice==='af_heart'?'hf_alpha':'hm_omega',speed:rate,text,mode},controller.signal)).arrayBuffer();
       if(id!==turn.current)return;
       const context=ctx.current!;
       const buffer=await context.decodeAudioData(audio);
       if(id!==turn.current)return;
       if(silent.current)return finish();
       const player=context.createBufferSource();
-      player.buffer=buffer;player.connect(context.destination);source.current=player;
-      player.onended=finish;player.start();
+      output.current=context.createGain();output.current.connect(context.destination);
+      player.buffer=buffer;player.connect(output.current);source.current=player;setPlaying(true);
+      player.onended=()=>{if(source.current===player)finish()};player.start();
       const ms=Math.round(performance.now()-start);
       latency({turnId:String(id),clientDeltaMs:ms,mode});
       proof(p=>({...p,latest_turn:{...p.latest_turn,ms_to_first_audio:ms}}));
     }catch{
-      if(id===turn.current){error('Could not complete the turn. Check the records before retrying a booking.');finish();}
+      if(id===turn.current){submitting.current=false;setWaiting(false);error('Could not complete the turn. Check the records before retrying a booking.');finish();}
     }
   }
   const latest=useRef(sendTextTurn);
   latest.current=sendTextTurn;
   function endCall(){
-    live.current=false;turn.current++;busy.current=false;pause();quiet();
+    setHint('');lastReply.current='';release();submitting.current=false;setWaiting(false);setStep('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
     void ctx.current?.close();ctx.current=null;setStatus('ended');
   }
   useEffect(()=>{
     void refreshJudgeProof();
+    window.addEventListener("pagehide",release);
     const timer=setInterval(refreshJudgeProof,5000);
-    return ()=>{clearInterval(timer);if(live.current)endCall()};
+    return ()=>{window.removeEventListener("pagehide",release);clearInterval(timer);if(live.current)endCall()};
   },[refreshJudgeProof]);
   function startCall(){
     ctx.current=new AudioContext();void ctx.current.resume();
-    setId(makeSessionId());setLog([]);proof({});latency(null);topic.current='';
+    session.current=crypto.randomUUID();setId(session.current.slice(0,8));setLog([]);proof({});latency(null);topic.current='';
     muted.current=silent.current=false;setMuted(false);setSilent(false);
-    verify('');otpError('');pin.current=String(100000+Math.floor(Math.random()*900000));
-    setSms([{id:'demo',sender:'CarePlus · Demo',message:'Mock verification code '+pin.current,ts:Date.now()}]);
+    verify('');otpError('');setSms([]);
     live.current=true;setStatus('active');error(Recognition?'':'Use Chrome for voice input. Text is available.');
     listen();
   }
-  return {sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
+  function changeLanguage(value:string){
+    language.current=value;setLang(value);
+    if(mic.current){pause();setTimeout(listen,250)}
+  }
+  function interruptPlayback(){
+    pause();interrupt();echoUntil.current=0;
+    if(!muted.current)setHint('Listening. Say “repeat that” to replay the answer.');
+  }
+  function toggleBarge(){
+    allowInterrupt.current=!allowInterrupt.current;setBarge(allowInterrupt.current);
+    if(busy.current&&!allowInterrupt.current)pause();else listen();
+  }
+  return {playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
     transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,
     providerInfo:{stt:'browser-speech',tts:'Kokoro'},speechRecognitionSupported:!!Recognition,
     startCall,endCall,toggleMode,sendTextTurn,voice,setVoice,speed,setSpeed,records,
     toggleMicMute(){muted.current=!muted.current;setMuted(muted.current);if(muted.current)pause();else listen()},
-    toggleSpeakerMute(){silent.current=!silent.current;setSilent(silent.current);if(source.current){quiet();finish()}},
+    toggleSpeakerMute(){silent.current=!silent.current;setSilent(silent.current);if(silent.current)interrupt()},
     talkToPerson(){message('system','Local demo only. No live receptionist is connected.')},
     submitKeypadOtp(value:string){
-      if(value===pin.current&&pin.current){verify('Demo caller');pin.current='';otpError('')}
-      else otpError('Invalid demo code.');
+      if(step==='otp')void sendTextTurn(value);
+      else otpError('Wait for the verification prompt.');
     }
   };
 }

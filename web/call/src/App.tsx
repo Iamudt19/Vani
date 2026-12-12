@@ -10,7 +10,7 @@ const DEMO_UTTERANCES = [
 
 export function App() {
   const {
-    records, voice, setVoice, speed, setSpeed, sessionId,
+    playing,barge,toggleBarge,hint,interrupt,lang, changeLanguage, service, waiting, step, holdUntil, records, voice, setVoice, speed, setSpeed, sessionId,
     status,
     mode,
     micActive,
@@ -41,7 +41,7 @@ export function App() {
   const [draft, setDraft] = useState("");
   const [otpInput, setOtpInput] = useState("");
   const [showJudgeProof, setShowJudgeProof] = useState(true);
-  const [lang, setLang] = useState<"en" | "hi">("en");
+
   const transcriptRef=React.useRef<HTMLDivElement>(null);
   React.useEffect(()=>{
     const el=transcriptRef.current;
@@ -51,7 +51,7 @@ export function App() {
 
   const handleOtpSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!otpInput.trim() || !isLive) return;
+    if (waiting || !otpInput.trim() || !isLive) return;
     submitKeypadOtp(otpInput.trim());
     setOtpInput("");
   };
@@ -70,7 +70,7 @@ export function App() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!draft.trim() || !isLive) return;
+    if (waiting || !draft.trim() || !isLive) return;
     sendTextTurn(draft.trim(), lang);
     setDraft("");
   };
@@ -87,6 +87,8 @@ export function App() {
           </p>
         </div>
         <div className="topbar-actions">
+          <a className="btn-pill active" style={{textDecoration:"none"}} href="/?dashboard=reception" target="_blank" rel="noopener">Reception ↗</a>
+          <a className="btn-pill active" style={{textDecoration:"none"}} href="/?dashboard" target="_blank" rel="noopener">Database ↗</a>
           <div className="mode-toggle" role="group" aria-label="Pipeline mode">
             <button
               type="button"
@@ -158,6 +160,7 @@ export function App() {
             >
               {speakerMuted ? "Unmute Audio" : "Mute Audio"}
             </button>
+            {playing&&<button type="button" className="btn-secondary" onClick={interrupt}>Interrupt</button>}
             <div className="vad-meter" title="Browser VAD speech activity">
               <span className={`vad-dot ${speaking ? "speaking" : micActive && !micMuted ? "ready" : ""}`} />
               <span>
@@ -165,8 +168,8 @@ export function App() {
                   ? "Mic muted"
                   : speaking
                     ? "Caller speaking"
-                    : micActive
-                      ? "Mic + VAD active"
+                    : playing ? "Vani speaking" : waiting ? "Checking…" : micActive
+                      ? "Listening"
                       : "Mic idle"}
               </span>
               <div className="level-bar">
@@ -175,12 +178,18 @@ export function App() {
             </div>
           </div>
 
+          {step && <div role="status" style={{background:"#e6f6f3",padding:12,borderRadius:10}}>
+            <strong>{service} booking · {step==="otp"?"Verify mobile":step}</strong>
+            {holdUntil>0 && <> · Hold ends at {new Date(holdUntil*1000).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"})} IST</>}
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Cancel")}>Stop this request</button>
+          </div>}
+          {hint&&<small role="status">{hint}</small>}
           {errorMsg && <div className="alert">{errorMsg}</div>}
 
           <div ref={transcriptRef} className="transcript-box">
             {transcripts.length === 0 ? (
               <p className="placeholder">
-                Click <strong>Start Voice Call</strong> and speak into your mic, type below, or click a Journey button.
+                Demo only. No real ambulance dispatch or SMS. Use fictional details only. Click <strong>Start Voice Call</strong> and speak into your mic, type below, or click a Journey button.
               </p>
             ) : (
               transcripts.map((t) => (
@@ -199,9 +208,9 @@ export function App() {
           </div>
 
           <form className="text-turn-form" onSubmit={handleSubmit}>
-            <select value={lang} onChange={(e) => setLang(e.target.value as "en" | "hi")} aria-label="Language">
-              <option value="en">EN</option>
-              <option value="hi" disabled>HI / Hinglish</option>
+            <select value={lang} onChange={(e) => changeLanguage(e.target.value)} aria-label="Language">
+              <option value="en">English</option>
+              <option value="hi">हिन्दी</option><option value="hinglish">Hinglish</option>
             </select>
             <input
               type="text"
@@ -210,12 +219,15 @@ export function App() {
               placeholder={isLive ? "Type a test utterance (measures t0 -> t_audio)..." : "Start call first..."}
               disabled={!isLive}
             />
-            <button type="submit" disabled={!isLive || !draft.trim()}>
+            <button type="submit" disabled={waiting || !isLive || !draft.trim()}>
               Send Turn
             </button>
           </form>
 
           <div className="quick-demos">
+            <button className="btn-chip" disabled={!isLive||!!step} onClick={()=>sendTextTurn("Book a bed")}>Book a bed</button>
+            {["Book an appointment","Book an ambulance","Book a lab test","Reschedule booking","Cancel booking"].map(label=>
+              <button key={label} className="btn-chip" disabled={!isLive||!!step||waiting} onClick={()=>sendTextTurn(label)}>{label}</button>)}
             {DEMO_UTTERANCES.map((item) => (
               <button
                 key={item.label}
@@ -231,17 +243,19 @@ export function App() {
 
           <details>
             <summary style={{cursor:"pointer"}}>CarePlus records &amp; voice settings</summary>
-            <p>Fictional data · Bookings update immediately · Chrome may process microphone audio online.</p>
+            <p>Fictional data · Confirm to reserve · Payment at reception · Chrome may process microphone audio online.</p>
+            <label><input type="checkbox" checked={barge} onChange={toggleBarge}/> Allow voice interruptions</label>
+            <p>Try “repeat that”, “speak slower”, “wait” or “end call”. Use headphones if your microphone picks up replies.</p>
             <div className="text-turn-form">
               <select aria-label="Voice" value={voice} onChange={e=>setVoice(e.target.value)}>
-                <option value="af_heart">Heart · Female</option><option value="am_michael">Michael · Male</option>
+                <option value="af_heart">{lang==="en"?"Heart":"Alpha"} · Female</option><option value="am_michael">{lang==="en"?"Michael":"Omega"} · Male</option>
               </select>
               <select aria-label="Speed" value={speed} onChange={e=>setSpeed(Number(e.target.value))}>
                 {[.8,.9,1].map(n=><option key={n} value={n}>{n}×</option>)}
               </select>
               <button disabled={!isLive} onClick={()=>void sendTextTurn([...transcripts].reverse().find(t=>t.role==="assistant")?.text??"Welcome to CarePlus Hospital.","en",true)}>Replay</button>
             </div>
-            <p>{records.beds?.filter(row=>row[4]==="Vacant").length} beds vacant · {records.beds?.filter(row=>row[4]==="Occupied").length} occupied · Times in India · Prices in rupees</p>
+            <p>{records.beds?.filter(row=>row[5]==="Vacant").length} physically vacant · {records.beds?.filter(row=>row[4]==="Reserved").length} reserved · {records.beds?.filter(row=>row[4]==="Occupied").length} occupied · Times in India · Prices in rupees</p>
             {Object.entries(records).map(([key,rows])=> <details key={key}>
               <summary style={{cursor:"pointer",textTransform:"capitalize"}}>{key} · {rows.length-1}</summary>
               <div style={{overflowX:"auto"}}><table style={{textAlign:"left",width:"100%",fontSize:"0.85rem"}}>
@@ -342,7 +356,7 @@ export function App() {
                   fontSize: "0.82rem",
                 }}
               />
-              <button type="submit" className="btn-mini" disabled={!isLive || !otpInput.trim()}>
+              <button type="submit" className="btn-mini" disabled={waiting || !isLive || step!=="otp" || !otpInput.trim()}>
                 Verify
               </button>
             </form>
