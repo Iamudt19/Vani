@@ -1,6 +1,6 @@
 # Vani
 
-The React call client uses the CarePlus SQLite demo, Chrome English recognition, local Kokoro and optional Ollama Qwen3 1.7B lookup routing. Use fictional data only. Chrome may send microphone audio online. This is a single-user demo. Mock OTP does not authenticate callers. There is no real transfer, billing, emergency triage or messaging service.
+The React call client uses the CarePlus SQLite demo, Chrome speech recognition, local Kokoro and optional Ollama Qwen3 1.7B lookup routing. Use fictional data only. Chrome may send microphone audio online. This is a single-user demo. Mock OTP does not authenticate callers. There is no real transfer, billing, emergency triage or messaging service.
 
 ## Local setup
 
@@ -15,7 +15,7 @@ Install Node 22, Python 3.12 and Ollama. From the repo root run
 
 Start Ollama before pulling the model. On macOS open **Start Vani.command** or run `.venv/bin/python server/voice/app.py` and visit http://127.0.0.1:8770. Rebuild after frontend edits. Vite dev proxies /api to port 8770.
 
-Click Start Voice Call. Try “When can I meet a heart specialist?” or “How many ICU beds are vacant?” Expand CarePlus records & voice settings for eight tables, replay, voice and speed. Optimized mode caches recent audio. Naive mode regenerates every reply.
+Click Start Voice Call. Try “When can I meet a heart specialist?” or “How many ICU beds are vacant?” Expand CarePlus records & voice settings for live tables, replay, voice and speed. Optimized mode caches recent audio. Naive mode regenerates every reply.
 
 ## Bed reservations
 
@@ -48,3 +48,7 @@ Open /?dashboard=reception to search and manage all four services in one schedul
 While in a call, speak over a reply or press Interrupt. Chrome speech-start events silence playback while Vani checks for likely echoes. Only final recognition results are sent. Recognition confidence, when reported, can trigger a request to repeat. If your speakers trigger interruptions, use headphones or disable Allow voice interruptions under CarePlus records & voice settings.
 
 “Wait” stops the reply but keeps the microphone listening. “Repeat that”, “speak slower” and “speak faster” replay the last answer locally through the voice endpoint without sending a new booking request. “End call” disconnects. These controls also accept phrases such as “फिर से बोलो”, “dheere bolo”, and “कॉल बंद करो”. Interrupting playback does not reverse a confirmed action or stop a request already being processed.
+
+## Alternate Frontdesk console
+
+The FastAPI and WebSocket console from PR #5 is preserved separately. Its React source lives in web/frontdesk. Build with `(cd web/frontdesk && npm ci && npm run build)`. With the FastAPI stack installed, launch it separately using `VANI_PORT=8772 python server/voice/app.py --frontdesk`. The imported ASGI entry point remains server.voice.app:app. The two consoles use separate databases. Start Vani.command and direct execution of server/voice/app.py continue to run CarePlus.
