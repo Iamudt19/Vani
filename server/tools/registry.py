@@ -33,6 +33,7 @@ OobSender = Callable[[str, str, str], Awaitable[None]]
 ALLOWED_MODEL_TOOLS = frozenset(
     {
         "search_hospital_faq",
+        "get_hospital_directory",
         "check_doctor_availability",
         "get_consultation_fees",
         "check_bed_availability",
@@ -123,6 +124,10 @@ class ScopedToolRegistry:
             if res is None:
                 return {"ok": True, "found": False, "answer": ""}
             return {"ok": True, "found": True, "answer": res.answer, "source_id": res.source_id, "confidence": res.confidence}
+
+        if tool_name == "get_hospital_directory":
+            directory = self.repo.get_hospital_directory(session_id)
+            return {"ok": True, **directory}
 
         if tool_name == "check_doctor_availability":
             slots = self.repo.query_doctor_availability(
@@ -267,6 +272,12 @@ class ScopedToolRegistry:
             new_slot_id = str(params["new_slot_id"])
             self._assert_confirmed(session_id, "reschedule_appointment", new_slot_id, str(params.get("confirmation_token", "")))
             res = self.repo.reschedule_appointment(session_id, appt_id, new_slot_id)
+            if self._oob_sender is not None:
+                await self._oob_sender(
+                    session_id,
+                    "VANI-HOSP",
+                    f"Rescheduled appointment {appt_id}: {res.get('doctor_name', 'Doctor')} at {res.get('starts_at_iso', '')}.",
+                )
             return {"ok": True, **res}
 
         if tool_name == "cancel_appointment":

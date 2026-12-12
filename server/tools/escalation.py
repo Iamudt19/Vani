@@ -12,6 +12,45 @@ from server.safety import build_handoff_packet
 StaffConnectProbe = Callable[[dict[str, Any]], Awaitable[str | None]]
 
 
+DEPARTMENT_ROUTING: dict[str, tuple[str, str]] = {
+    "triage_nurse_line": ("urgent_triage_escalation", "triage_charge_nurse"),
+    "billing_desk": ("billing_desk", "billing_preapproval_desk"),
+    "diagnostics": ("diagnostics", "diagnostics_coordinator"),
+    "opd_front_desk": ("opd_front_desk", "opd_frontdesk_lead"),
+    "on_call_team": ("on_call_team", "on_call_resident"),
+}
+
+
+def classify_handoff_destination(
+    reason: str,
+    urgency: str,
+    summary: str,
+    collected_fields: dict[str, Any],
+) -> tuple[str, str, str]:
+    """Map handoff intent & urgency to (department_queue, queue_label, default_owner)."""
+    explicit = str(collected_fields.get("department_queue") or "").strip().lower()
+    if explicit in DEPARTMENT_ROUTING:
+        q, owner = DEPARTMENT_ROUTING[explicit]
+        return explicit, q, owner
+
+    blob = f"{reason} {summary}".lower()
+    if urgency in {"emergency", "urgent"} and any(
+        w in blob for w in ("red_flag", "chest", "breath", "bleed", "stroke", "faint", "emergency", "triage")
+    ):
+        return "triage_nurse_line", "urgent_triage_escalation", "triage_charge_nurse"
+    if any(w in blob for w in ("billing", "pre-approval", "preapproval", "insurance", "policy", "refund", "claim")):
+        return "billing_desk", "billing_desk", "billing_preapproval_desk"
+    if any(w in blob for w in ("diagnostic", "report", "lab", "pathology", "radiology", "scan", "mri", "x-ray", "xray")):
+        return "diagnostics", "diagnostics", "diagnostics_coordinator"
+    if any(w in blob for w in ("post-discharge", "discharge", "on-call", "on_call", "2:10 am", "after hours")):
+        return "on_call_team", "on_call_team", "on_call_resident"
+    if any(w in blob for w in ("second opinion", "change of doctor", "opd", "doctor change", "schedule")):
+        return "opd_front_desk", "opd_front_desk", "opd_frontdesk_lead"
+    if urgency in {"emergency", "urgent"}:
+        return "triage_nurse_line", "urgent_triage_escalation", "triage_charge_nurse"
+    return "opd_front_desk", "front_desk_routine_queue", "front_desk_supervisor"
+
+
 class StaffEscalationService:
     """Separates ringing, verified staff_accepted, and no_answer with accountable routing."""
 
@@ -52,8 +91,11 @@ class StaffEscalationService:
         )
 
         is_urgent = safe_urgency in {"emergency", "urgent"}
-        default_queue = "urgent_triage_escalation" if is_urgent else "front_desk_routine_queue"
-        default_owner = "triage_charge_nurse" if is_urgent else "front_desk_supervisor"
+        dept_queue, default_queue, default_owner = classify_handoff_destination(
+            reason, safe_urgency, summary, collected_fields
+        )
+        initial_board = "ready_to_call" if dept_queue in {"billing_desk", "diagnostics", "opd_front_desk"} and not is_urgent else "needs_review"
+        note_text = str(collected_fields.get("handoff_note") or summary)
 
         ring_rec = self._repo.create_handoff_ringing(
             session_id=session_id,
@@ -62,6 +104,9 @@ class StaffEscalationService:
             summary=base_pkt.summary,
             queue=default_queue,
             assigned_owner=default_owner,
+            department_queue=dept_queue,
+            board_status=initial_board,
+            note=note_text,
         )
         handoff_id = ring_rec["handoff_id"]
 
@@ -74,6 +119,8 @@ class StaffEscalationService:
                 "urgency": base_pkt.urgency,
                 "status": "ringing",
                 "queue": default_queue,
+                "department_queue": dept_queue,
+                "board_status": initial_board,
                 "assigned_owner": default_owner,
                 "summary": base_pkt.summary,
                 "collected_fields": base_pkt.collected_fields,
@@ -86,7 +133,7 @@ class StaffEscalationService:
         if self._probe is not None:
             try:
                 connected_staff_id = await asyncio.wait_for(
-                    self._probe({"handoff_id": handoff_id, "session_id": session_id, "reason": reason, "urgency": safe_urgency}),
+                    self._probe({"handoff_id": handoff_id, "session_id": session_id, "reason": reason, "urgency": safe_urgency, "department_queue": dept_queue}),
                     timeout=self._timeout,
                 )
                 if connected_staff_id and str(connected_staff_id).strip():
@@ -99,20 +146,24 @@ class StaffEscalationService:
         if final_status == "staff_accepted" and connected_staff_id:
             queue = "live_staff_connected"
             owner = connected_staff_id
-            caller_text = f"Connected you to staff member {connected_staff_id}. Please go ahead."
-        elif is_urgent:
+            board_status = "in_progress"
+            caller_text = f"Connected you to {connected_staff_id} ({dept_queue.replace('_', ' ')}). Please go ahead."
+        elif is_urgent or dept_queue == "triage_nurse_line":
             queue = "urgent_triage_escalation"
             owner = "triage_charge_nurse"
+            board_status = "needs_review"
             # Never promise a routine callback for urgent cases
             caller_text = (
                 "No staff member picked up right now. Your urgent case is escalated to the on-duty triage charge nurse; "
                 "if this is a medical emergency please call 108 or go to the nearest emergency room immediately."
             )
         else:
-            queue = "front_desk_routine_queue"
-            owner = "front_desk_supervisor"
+            queue = default_queue
+            owner = default_owner
+            board_status = initial_board
+            dept_label = dept_queue.replace("_", " ")
             caller_text = (
-                "No staff member answered right now. I have logged a tracked request with the front desk supervisor."
+                f"No staff member answered right now. I have logged a tracked handoff summary with our {dept_label} team ({owner})."
             )
 
         self._repo.finalize_handoff(
@@ -122,6 +173,9 @@ class StaffEscalationService:
             queue=queue,
             assigned_owner=owner,
             caller_notified_text=caller_text,
+            department_queue=dept_queue,
+            board_status=board_status,
+            note=note_text,
         )
 
         packet = HandoffPacket(

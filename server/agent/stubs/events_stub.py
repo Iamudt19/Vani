@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+import asyncio
+from collections import defaultdict
+import time
+from typing import Any
+
+from .contracts import EventEnvelope, EventType
+
+
+class MockEventBus:
+    """In-process stub for dashboard WebSocket events with per-session monotonic seq."""
+
+    def __init__(self) -> None:
+        self._seq: dict[str, int] = defaultdict(int)
+        self._events: list[EventEnvelope] = []
+        self._lock = asyncio.Lock()
+
+    async def emit(
+        self,
+        session_id: str,
+        event_type: EventType,
+        payload: dict[str, Any],
+    ) -> EventEnvelope:
+        async with self._lock:
+            self._seq[session_id] += 1
+            envelope = EventEnvelope(
+                type=event_type,
+                session_id=session_id,
+                ts=time.time(),
+                seq=self._seq[session_id],
+                payload=dict(payload),
+            )
+            self._events.append(envelope)
+            return envelope
+
+    def list_events(self, session_id: str | None = None) -> list[EventEnvelope]:
+        if session_id is None:
+            return list(self._events)
+        return [ev for ev in self._events if ev.session_id == session_id]
+
+    def clear(self) -> None:
+        self._seq.clear()
+        self._events.clear()

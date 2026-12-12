@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { MicVadStreamer } from "../audio/micVad";
+import { InstantFlushAudioPlayer } from "../audio/playbackBuffer";
 
 export type VoiceMode = "optimized" | "naive";
 export type CallStatus = "idle" | "connecting" | "active" | "escalated" | "ended";
+
+export interface TranscriptActionCard {
+  kind: "confirmed" | "handoff" | "hold";
+  title: string;
+  subtitle: string;
+}
 
 export interface TranscriptItem {
   id: string;
@@ -11,6 +19,7 @@ export interface TranscriptItem {
   safety?: boolean;
   filler?: boolean;
   proactive?: boolean;
+  actionCard?: TranscriptActionCard;
   ts: number;
 }
 
@@ -56,6 +65,67 @@ export interface LastLatencySample {
   mode: VoiceMode;
 }
 
+export interface RuleCheckItem {
+  label: string;
+  detail: string;
+  passed: boolean;
+}
+
+export interface FrontdeskHandoff {
+  handoff_id: string;
+  session_id: string;
+  reason: string;
+  urgency: string;
+  summary: string;
+  status: string;
+  queue: string;
+  department_queue: string;
+  board_status: string;
+  assigned_owner: string;
+  staff_id?: string | null;
+  note?: string;
+  caller_notified_text: string;
+  ring_started_at: string;
+}
+
+export interface FrontdeskConsoleData {
+  hospital_id: string;
+  live_calls_count: number;
+  calls_today_count: number;
+  hourly_volume?: Array<{ hour: number; label: string; count: number }>;
+  sessions: Array<{
+    session_id: string;
+    state: string;
+    verified: number;
+    lang: string;
+    active: number;
+    live_connected: boolean;
+    updated_at: string;
+  }>;
+  department_queues: Record<string, number>;
+  handoffs: FrontdeskHandoff[];
+  callback_board: Record<string, FrontdeskHandoff[]>;
+  records: {
+    doctors: Array<Record<string, unknown>>;
+    slots: Array<Record<string, unknown>>;
+    beds: Array<Record<string, unknown>>;
+    appointments: Array<Record<string, unknown>>;
+    departments: Array<Record<string, unknown>>;
+    services: Array<Record<string, unknown>>;
+    nurses: Array<Record<string, unknown>>;
+  };
+  reviews: Array<{
+    session_id: string;
+    turns_count: number;
+    last_intent: string | null;
+    context_chips: string[];
+    rules_checked: RuleCheckItem[];
+    tools_ok: boolean;
+    last_reply_masked: string;
+  }>;
+  metrics_summary?: { p50_ms?: number; p95_ms?: number; count?: number };
+}
+
 interface BrowserSpeechRecognition extends EventTarget {
   continuous: boolean;
   interimResults: boolean;
@@ -87,137 +157,599 @@ function makeSessionId(): string {
   return `call-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-type RecordsData = Record<string, (string|number|null)[][]>;
-async function post(route:string, body:object) {
-  const response=await fetch('/api/'+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  if(!response.ok) throw Error(route);
-  return response;
+function pickSoftVoice(voices: SpeechSynthesisVoice[], isHindi: boolean): SpeechSynthesisVoice | null {
+  if (!voices.length) return null;
+  const preferred = isHindi
+    ? [/swara/i, /kalpana/i, /hemant/i, /hindi/i, /hi-IN/i]
+    : [/aria/i, /jenny/i, /neerja/i, /samantha/i, /natural/i, /google uk english female/i, /zira/i, /female/i];
+  for (const rx of preferred) {
+    const match = voices.find((v) => rx.test(v.name) || rx.test(v.lang));
+    if (match) return match;
+  }
+  return voices.find((v) => (isHindi ? v.lang.startsWith("hi") : v.lang.startsWith("en"))) ?? voices[0];
 }
 
-export function useVoiceCall(){
-  const [sessionId,setId]=useState(makeSessionId);
-  const [status,setStatus]=useState<CallStatus>('idle');
-  const [mode,toggleMode]=useState<VoiceMode>('optimized');
-  const [micActive,setActive]=useState(false);
-  const [micMuted,setMuted]=useState(false);
-  const [speakerMuted,setSilent]=useState(false);
-  const [speaking,setSpeaking]=useState(false);
-  const [transcripts,setLog]=useState<TranscriptItem[]>([]);
-  const [errorMsg,error]=useState('');
-  const [lastLatency,latency]=useState<LastLatencySample|null>(null);
-  const [voice,setVoice]=useState('af_heart');
-  const [speed,setSpeed]=useState(.9);
-  const [records,setRecords]=useState<RecordsData>({});
-  const [judgeProof,proof]=useState<Partial<JudgeProof>>({});
-  const [smsList,setSms]=useState<SmsMessage[]>([]);
-  const [verifiedName,verify]=useState('');
-  const [verifyError,otpError]=useState('');
-  const pin=useRef('');
-  const topic=useRef('');
-  const live=useRef(false), muted=useRef(false), silent=useRef(false), busy=useRef(false);
-  const turn=useRef(0);
-  const ctx=useRef<AudioContext|null>(null);
-  const source=useRef<AudioBufferSourceNode|null>(null);
-  const mic=useRef<BrowserSpeechRecognition|null>(null);
-  const Recognition=getSpeechRecognitionCtor();
-  const refreshJudgeProof=useCallback(async()=>{
-    try {const res=await fetch('/api/records'); if(res.ok)setRecords(await res.json());}
-    catch {error('Unable to load the CarePlus records.');}
-  },[]);
-  function pause(){
-    const r=mic.current; mic.current=null;
-    if(r){r.onresult=r.onend=r.onerror=null;r.stop();}
-    setSpeaking(false);setActive(false);
-  }
-  function quiet(){
-    if(source.current){source.current.onended=null;source.current.stop();source.current=null;}
-  }
-  function listen(){
-    if(!live.current||busy.current||muted.current||mic.current||!Recognition)return;
-    const r=new Recognition();
-    mic.current=r;r.lang='en-IN';r.continuous=false;r.interimResults=false;
-    r.addEventListener('speechstart',()=>{if(mic.current===r)setSpeaking(true)});
-    r.onresult=e=>{if(mic.current===r)void latest.current(e.results[e.resultIndex][0].transcript)};
-    r.onerror=e=>{
-      if(e.error==='no-speech')return;
-      pause();muted.current=true;setMuted(true);
-      error('Mic unavailable ('+e.error+'). Use text or unmute to retry.');
-    };
-    r.onend=()=>{mic.current=null;setActive(false);setSpeaking(false);setTimeout(listen,250)};
-    try{r.start();setActive(true)}catch{pause();error('Use text or retry the microphone.')}
-  }
-  function message(role:TranscriptItem['role'],text:string){
-    setLog(items=>[...items,{id:crypto.randomUUID(),role,text,ts:Date.now()}]);
-  }
-  function finish(){
-    source.current=null;busy.current=false;listen();
-  }
-  async function sendTextTurn(question:string,_lang?:string,replay=false){
-    if(!live.current||!question.trim())return;
-    if(busy.current&&!source.current)return;
-    pause();quiet();busy.current=true;error('');
-    const id=++turn.current, start=performance.now();
-    let text=question;
-    try{
-      if(!replay){
-        message('user',question);
-        const result=await (await post('ask',{question,topic:topic.current})).json();
-        if(id!==turn.current)return;
-        topic.current=result.topic;text=result.reply;
-        message('assistant',text);
-        void refreshJudgeProof();
-        const ms=Math.round(performance.now()-start);
-        proof(p=>({...p,scheduling_adapter:'CarePlus SQLite',booking_ref:text.match(/A\d+|bed number \d+ for you/i)?.[0]??p.booking_ref,
-          latest_turn:{ms_to_first_audio:0,time_to_useful_result_ms:ms},
-          timeline:[...(p.timeline??[]),{stage:result.source,ts:new Date().toISOString(),detail:{answer:text}}]}));
+function speakViaBrowserTts(text: string, isHindiHint = false): void {
+  if (!("speechSynthesis" in window) || !text.trim()) return;
+  const utter = new SpeechSynthesisUtterance(text);
+  utter.rate = 0.92;
+  utter.pitch = 0.95;
+  utter.volume = 0.76;
+  const looksHindi =
+    isHindiHint ||
+    /\b(namaste|ji|aap|kal|aaj|subah|shaam|karni|hain|hoon|kripya|rahega|madad)\b/i.test(text);
+  utter.lang = looksHindi ? "hi-IN" : "en-IN";
+  const soft = pickSoftVoice(window.speechSynthesis.getVoices(), looksHindi);
+  if (soft) utter.voice = soft;
+  window.speechSynthesis.speak(utter);
+}
+
+export function useVoiceCall() {
+  const [sessionId, setSessionId] = useState<string>(makeSessionId);
+  const [status, setStatus] = useState<CallStatus>("idle");
+  const [mode, setModeState] = useState<VoiceMode>("optimized");
+  const [micActive, setMicActive] = useState(false);
+  const [micMuted, setMicMuted] = useState(false);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [transcripts, setTranscripts] = useState<TranscriptItem[]>([]);
+  const [smsList, setSmsList] = useState<SmsMessage[]>([]);
+  const [lastLatency, setLastLatency] = useState<LastLatencySample | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [verifiedName, setVerifiedName] = useState<string | null>(null);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [judgeProof, setJudgeProof] = useState<JudgeProof | null>(null);
+  const [contextChips, setContextChips] = useState<string[]>([]);
+  const [rulesChecked, setRulesChecked] = useState<RuleCheckItem[]>([]);
+  const [voice, setVoiceState] = useState<string>("soft_warm");
+  const [speed, setSpeedState] = useState<number>(0.9);
+  const [consoleData, setConsoleData] = useState<FrontdeskConsoleData | null>(null);
+  const [providerInfo, setProviderInfo] = useState<{ stt: string; tts: string }>({
+    stt: "mock",
+    tts: "kokoro",
+  });
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const playerRef = useRef<InstantFlushAudioPlayer | null>(null);
+  const micRef = useRef<MicVadStreamer | null>(null);
+  const recogRef = useRef<BrowserSpeechRecognition | null>(null);
+  const callActiveRef = useRef(false);
+  const lastT0Ref = useRef<number | null>(null);
+  const modeRef = useRef<VoiceMode>(mode);
+  const micMutedRef = useRef(false);
+  const speakerMutedRef = useRef(false);
+  const ttsProviderRef = useRef("mock");
+
+  modeRef.current = mode;
+  micMutedRef.current = micMuted;
+  speakerMutedRef.current = speakerMuted;
+
+  const speakerTimerRef = useRef<number | null>(null);
+
+  const markSpeakerBusy = useCallback((ms = 650) => {
+    micRef.current?.setSpeakerActive(true);
+    if (speakerTimerRef.current !== null) {
+      window.clearTimeout(speakerTimerRef.current);
+    }
+    speakerTimerRef.current = window.setTimeout(() => {
+      micRef.current?.setSpeakerActive(false);
+      speakerTimerRef.current = null;
+    }, ms);
+  }, []);
+
+  const appendTranscript = useCallback((item: Omit<TranscriptItem, "id" | "ts">) => {
+    setTranscripts((prev) => {
+      const nextItem: TranscriptItem = {
+        ...item,
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        ts: Date.now(),
+      };
+      if (prev.length > 0 && prev[prev.length - 1].partial) {
+        if (item.role === "user") {
+          return [...prev.slice(0, -1), nextItem];
+        }
+        return [...prev.filter((p) => !p.partial), nextItem];
       }
-      if(silent.current)return finish();
-      const audio=await (await post('voice',{voice,speed,text,mode})).arrayBuffer();
-      if(id!==turn.current)return;
-      const context=ctx.current!;
-      const buffer=await context.decodeAudioData(audio);
-      if(id!==turn.current)return;
-      if(silent.current)return finish();
-      const player=context.createBufferSource();
-      player.buffer=buffer;player.connect(context.destination);source.current=player;
-      player.onended=finish;player.start();
-      const ms=Math.round(performance.now()-start);
-      latency({turnId:String(id),clientDeltaMs:ms,mode});
-      proof(p=>({...p,latest_turn:{...p.latest_turn,ms_to_first_audio:ms}}));
-    }catch{
-      if(id===turn.current){error('Could not complete the turn. Check the records before retrying a booking.');finish();}
+      return [...prev, nextItem];
+    });
+  }, []);
+
+  const sendJson = useCallback((payload: Record<string, unknown>) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
     }
-  }
-  const latest=useRef(sendTextTurn);
-  latest.current=sendTextTurn;
-  function endCall(){
-    live.current=false;turn.current++;busy.current=false;pause();quiet();
-    void ctx.current?.close();ctx.current=null;setStatus('ended');
-  }
-  useEffect(()=>{
-    void refreshJudgeProof();
-    const timer=setInterval(refreshJudgeProof,5000);
-    return ()=>{clearInterval(timer);if(live.current)endCall()};
-  },[refreshJudgeProof]);
-  function startCall(){
-    ctx.current=new AudioContext();void ctx.current.resume();
-    setId(makeSessionId());setLog([]);proof({});latency(null);topic.current='';
-    muted.current=silent.current=false;setMuted(false);setSilent(false);
-    verify('');otpError('');pin.current=String(100000+Math.floor(Math.random()*900000));
-    setSms([{id:'demo',sender:'CarePlus · Demo',message:'Mock verification code '+pin.current,ts:Date.now()}]);
-    live.current=true;setStatus('active');error(Recognition?'':'Use Chrome for voice input. Text is available.');
-    listen();
-  }
-  return {sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
-    transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,
-    providerInfo:{stt:'browser-speech',tts:'Kokoro'},speechRecognitionSupported:!!Recognition,
-    startCall,endCall,toggleMode,sendTextTurn,voice,setVoice,speed,setSpeed,records,
-    toggleMicMute(){muted.current=!muted.current;setMuted(muted.current);if(muted.current)pause();else listen()},
-    toggleSpeakerMute(){silent.current=!silent.current;setSilent(silent.current);if(source.current){quiet();finish()}},
-    talkToPerson(){message('system','Local demo only. No live receptionist is connected.')},
-    submitKeypadOtp(value:string){
-      if(value===pin.current&&pin.current){verify('Demo caller');pin.current='';otpError('')}
-      else otpError('Invalid demo code.');
+  }, []);
+
+  const refreshConsole = useCallback(async () => {
+    try {
+      const res = await fetch("/api/frontdesk/console");
+      if (res.ok) {
+        setConsoleData((await res.json()) as FrontdeskConsoleData);
+      }
+    } catch {
+      // ignore background poll errors
     }
+  }, []);
+
+  const updateHandoffBoard = useCallback(
+    async (handoffId: string, boardStatus: string, staffId?: string, note?: string) => {
+      try {
+        const res = await fetch(`/api/frontdesk/handoffs/${encodeURIComponent(handoffId)}/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ board_status: boardStatus, staff_id: staffId, note }),
+        });
+        if (res.ok) {
+          await refreshConsole();
+        }
+      } catch {
+        // ignore transient UI error
+      }
+    },
+    [refreshConsole]
+  );
+
+  const runManualAction = useCallback(
+    async (action: string, payload: Record<string, unknown>) => {
+      try {
+        const res = await fetch("/api/frontdesk/manual-action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action, payload: { ...payload, session_id: sessionId } }),
+        });
+        const data = (await res.json()) as { ok?: boolean; result?: Record<string, unknown>; error?: string };
+        if (res.ok && data.ok) {
+          await refreshConsole();
+          return { ok: true, result: data.result };
+        }
+        return { ok: false, error: data.error || "Manual action failed." };
+      } catch {
+        return { ok: false, error: "Network error performing manual action." };
+      }
+    },
+    [refreshConsole, sessionId]
+  );
+
+  const setVoiceProfile = useCallback(
+    (nextVoice: string, nextSpeed: number) => {
+      setVoiceState(nextVoice);
+      setSpeedState(nextSpeed);
+      sendJson({ type: "set_voice_settings", voice: nextVoice, speed: nextSpeed });
+    },
+    [sendJson]
+  );
+
+  const refreshJudgeProof = useCallback(async (sid?: string) => {
+    const targetId = sid || sessionId;
+    if (!targetId) return;
+    try {
+      const res = await fetch(`/api/judge/proof/${encodeURIComponent(targetId)}`);
+      if (res.ok) {
+        const data = (await res.json()) as JudgeProof;
+        setJudgeProof(data);
+      }
+    } catch {
+      // Non-fatal in UI
+    }
+  }, [sessionId]);
+
+  const stopSpeechRecognition = useCallback(() => {
+    if (recogRef.current) {
+      try {
+        recogRef.current.onend = null;
+        recogRef.current.stop();
+      } catch {
+        // Ignore
+      }
+      recogRef.current = null;
+    }
+  }, []);
+
+  const startBrowserSpeechRecognition = useCallback(() => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor || recogRef.current) return;
+    const recog = new Ctor();
+    recog.continuous = true;
+    recog.interimResults = true;
+    recog.lang = "en-IN";
+
+    recog.onresult = (event) => {
+      if (micMutedRef.current) return;
+
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const res = event.results[i];
+        const spoken = res[0]?.transcript?.trim();
+        if (!spoken || spoken.length < 2) continue;
+        if (!res.isFinal) {
+          appendTranscript({ role: "user", text: spoken, partial: true });
+        } else {
+          if ("speechSynthesis" in window && window.speechSynthesis.speaking) {
+            window.speechSynthesis.cancel();
+          }
+          const t0 = lastT0Ref.current ?? performance.now();
+          lastT0Ref.current = t0;
+          const isHindi = /\b(namaste|kal|aaj|subah|shaam|karni|chahiye|hai|haan|seene|saans|mujhe|kitna|unhi|papa)\b/i.test(
+            spoken
+          );
+          sendJson({
+            type: "text_turn",
+            text: spoken,
+            lang: isHindi ? "hi" : "en",
+            t0_ms: t0,
+          });
+        }
+      }
+    };
+
+    recog.onerror = () => {
+      // Non-fatal in environments without cloud speech service
+    };
+
+    recog.onend = () => {
+      recogRef.current = null;
+      if (callActiveRef.current && ttsProviderRef.current !== undefined && !micMutedRef.current) {
+        setTimeout(() => {
+          if (callActiveRef.current && !recogRef.current) {
+            startBrowserSpeechRecognition();
+          }
+        }, 250);
+      }
+    };
+
+    try {
+      recog.start();
+      recogRef.current = recog;
+    } catch {
+      // Ignore duplicate start
+    }
+  }, [sendJson]);
+
+  const startCall = useCallback(async () => {
+    setErrorMsg(null);
+    const newId = makeSessionId();
+    setSessionId(newId);
+    setTranscripts([]);
+    setLastLatency(null);
+    setVerifiedName(null);
+    setVerifyError(null);
+    setContextChips([]);
+    setRulesChecked([]);
+    setStatus("connecting");
+    callActiveRef.current = true;
+
+    const player = new InstantFlushAudioPlayer(16000, (turnId, tAudioMs) => {
+      sendJson({ type: "audio_played", turn_id: turnId, t_audio_ms: tAudioMs });
+      if (lastT0Ref.current !== null) {
+        setLastLatency({
+          turnId,
+          clientDeltaMs: Math.round(tAudioMs - lastT0Ref.current),
+          mode: modeRef.current,
+        });
+      }
+    });
+    await player.ensureContext();
+    playerRef.current = player;
+
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${proto}//${window.location.host}/ws/call/${newId}`;
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = "arraybuffer";
+    wsRef.current = ws;
+
+    ws.onopen = async () => {
+      setStatus("active");
+      sendJson({ type: "set_mode", mode: modeRef.current });
+      try {
+        const mic = new MicVadStreamer({
+          onAudioFrame: (pcm) => {
+            if (ws.readyState === WebSocket.OPEN && !micMutedRef.current) {
+              ws.send(pcm);
+            }
+          },
+          onSpeechStart: () => {
+            micRef.current?.setSpeakerActive(false);
+            player.flush();
+            if ("speechSynthesis" in window) {
+              window.speechSynthesis.cancel();
+            }
+            sendJson({ type: "vad_start", t_ms: performance.now() });
+          },
+          onSpeechEnd: (t0Ms) => {
+            lastT0Ref.current = t0Ms;
+            sendJson({ type: "vad_end", t0_ms: t0Ms });
+          },
+          onLevel: (rms, isSpeaking) => {
+            setAudioLevel(Math.min(1, rms * 10));
+            setSpeaking(isSpeaking);
+          },
+        });
+        await mic.start();
+        mic.setMuted(micMutedRef.current);
+        micRef.current = mic;
+        setMicActive(true);
+      } catch {
+        setMicActive(false);
+        setErrorMsg("Microphone unavailable — use the text input or Journey buttons below.");
+      }
+    };
+
+    ws.onmessage = async (event) => {
+      if (event.data instanceof ArrayBuffer) {
+        markSpeakerBusy(750);
+        await player.enqueuePcm16(event.data);
+        return;
+      }
+      const msg = JSON.parse(String(event.data));
+      if (msg.type === "session_ready") {
+        const stt = String(msg.stt_provider || "mock");
+        const tts = String(msg.tts_provider || "mock");
+        ttsProviderRef.current = tts;
+        setProviderInfo({ stt, tts });
+        if (tts === "mock" && "speechSynthesis" in window) {
+          player.setVolume(0);
+        } else {
+          player.setVolume(speakerMutedRef.current ? 0 : 1);
+        }
+        if (stt === "mock") {
+          startBrowserSpeechRecognition();
+        }
+      } else if (msg.type === "response_start" && msg.response_id) {
+        player.markResponseStart(String(msg.response_id), msg.turn_id ? String(msg.turn_id) : null);
+      } else if (msg.type === "turn_audio_start" && msg.turn_id) {
+        player.markTurnAudioStart(String(msg.turn_id));
+      } else if (msg.type === "flush_audio") {
+        player.flush(msg.cancelled_response_id ? String(msg.cancelled_response_id) : null);
+        if ("speechSynthesis" in window) {
+          window.speechSynthesis.cancel();
+        }
+        void refreshJudgeProof(newId);
+      } else if (msg.type === "transcript") {
+        appendTranscript({
+          role: msg.role || "user",
+          text: msg.text,
+          partial: Boolean(msg.partial),
+        });
+      } else if (msg.type === "assistant_text") {
+        const replyText = String(msg.text || "");
+        const lower = replyText.toLowerCase();
+        let actionCard: TranscriptActionCard | undefined;
+        if (!msg.filler) {
+          if (msg.safety || /transferring you|connecting you to (our )?(triage|billing|diagnostics|on-call|staff)|summary attached/i.test(lower)) {
+            const target = /billing/i.test(lower)
+              ? "Billing desk"
+              : /diagnostics/i.test(lower)
+                ? "Diagnostics"
+                : /on-call/i.test(lower)
+                  ? "On-call team"
+                  : /opd/i.test(lower)
+                    ? "OPD front desk"
+                    : "Triage nurse line";
+            actionCard = {
+              kind: "handoff",
+              title: `Transferred to ${target}`,
+              subtitle: "Summary of the call attached",
+            };
+          } else if (/(booking|appointment|reschedul|cancelled).*confirmed|confirmed.*booking|rescheduled to/i.test(lower)) {
+            actionCard = {
+              kind: "confirmed",
+              title: /reschedul/i.test(lower) ? "Reschedule Confirmed" : "Booking Confirmed",
+              subtitle: "Confirmation queued via SMS",
+            };
+          } else if (/payment link|reserved .*hold|held your/i.test(lower)) {
+            actionCard = {
+              kind: "hold",
+              title: "Expiring Hold Reserved",
+              subtitle: "Complete payment on Phone Panel to commit",
+            };
+          }
+        }
+        appendTranscript({
+          role: "assistant",
+          text: replyText,
+          safety: Boolean(msg.safety),
+          filler: Boolean(msg.filler),
+          proactive: Boolean(msg.proactive),
+          actionCard,
+        });
+        if (!speakerMutedRef.current && ttsProviderRef.current === "mock") {
+          speakViaBrowserTts(String(msg.text));
+        }
+        if (msg.safety) {
+          setStatus("escalated");
+        }
+        void refreshJudgeProof(newId);
+      } else if (msg.type === "mock_sms") {
+        setSmsList((prev) => [
+          {
+            id: `${Date.now()}-${Math.random()}`,
+            sender: msg.sender || "VANI-HOSP",
+            message: msg.message,
+            ts: Date.now(),
+          },
+          ...prev,
+        ]);
+        void refreshJudgeProof(newId);
+      } else if (msg.type === "session_verified") {
+        setVerifiedName(String(msg.patient_name || "Verified"));
+        setVerifyError(null);
+        void refreshJudgeProof(newId);
+      } else if (msg.type === "verification_error") {
+        setVerifyError(String(msg.error || "Verification failed"));
+      } else if (msg.type === "context_update") {
+        if (Array.isArray(msg.chips)) {
+          setContextChips(msg.chips.map((c: unknown) => String(c)));
+        }
+        if (Array.isArray(msg.rules_checked)) {
+          setRulesChecked(msg.rules_checked as RuleCheckItem[]);
+        }
+        void refreshConsole();
+      } else if (msg.type === "mode_changed" && (msg.mode === "optimized" || msg.mode === "naive")) {
+        setModeState(msg.mode);
+      } else if (msg.type === "voice_profile_changed") {
+        if (msg.voice) setVoiceState(String(msg.voice));
+        if (typeof msg.speed === "number") setSpeedState(msg.speed);
+      }
+    };
+
+    ws.onerror = () => {
+      setErrorMsg("WebSocket connection error. Make sure /server/voice is running.");
+    };
+
+    ws.onclose = () => {
+      callActiveRef.current = false;
+      stopSpeechRecognition();
+      setStatus((prev) => (prev === "idle" ? "idle" : "ended"));
+      setMicActive(false);
+      setSpeaking(false);
+    };
+  }, [appendTranscript, sendJson, startBrowserSpeechRecognition, stopSpeechRecognition]);
+
+  const endCall = useCallback(async () => {
+    callActiveRef.current = false;
+    stopSpeechRecognition();
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    await micRef.current?.stop();
+    micRef.current = null;
+    await playerRef.current?.close();
+    playerRef.current = null;
+    wsRef.current?.close();
+    wsRef.current = null;
+    setMicActive(false);
+    setSpeaking(false);
+    setStatus("ended");
+  }, [stopSpeechRecognition]);
+
+  const toggleMicMute = useCallback(() => {
+    setMicMuted((prev) => {
+      const next = !prev;
+      micRef.current?.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  const toggleSpeakerMute = useCallback(() => {
+    setSpeakerMuted((prev) => {
+      const next = !prev;
+      if (next && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      if (ttsProviderRef.current !== "mock") {
+        playerRef.current?.setVolume(next ? 0 : 1);
+      }
+      return next;
+    });
+  }, []);
+
+  const talkToPerson = useCallback(() => {
+    playerRef.current?.flush();
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    sendJson({ type: "talk_to_person" });
+    setStatus("escalated");
+    appendTranscript({
+      role: "system",
+      text: "Requested transfer to human hospital staff.",
+    });
+  }, [appendTranscript, sendJson]);
+
+  const toggleMode = useCallback(
+    (nextMode: VoiceMode) => {
+      setModeState(nextMode);
+      sendJson({ type: "set_mode", mode: nextMode });
+    },
+    [sendJson]
+  );
+
+  const sendTextTurn = useCallback(
+    (text: string, lang = "en") => {
+      const t0 = performance.now();
+      lastT0Ref.current = t0;
+      markSpeakerBusy(900);
+      playerRef.current?.flush();
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      setTranscripts((prev) => prev.filter((p) => !p.partial));
+      sendJson({ type: "text_turn", text, lang, t0_ms: t0 });
+    },
+    [markSpeakerBusy, sendJson]
+  );
+
+  const submitKeypadOtp = useCallback(
+    (code: string) => {
+      setVerifyError(null);
+      sendJson({ type: "keypad_otp", code });
+    },
+    [sendJson]
+  );
+
+  const requestMockOtp = useCallback(() => {
+    sendJson({ type: "request_mock_otp" });
+  }, [sendJson]);
+
+  useEffect(() => {
+    void refreshConsole();
+    const timer = setInterval(() => {
+      void refreshConsole();
+    }, 5000);
+    return () => {
+      clearInterval(timer);
+      callActiveRef.current = false;
+      stopSpeechRecognition();
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      void micRef.current?.stop();
+      void playerRef.current?.close();
+      wsRef.current?.close();
+    };
+  }, [refreshConsole, stopSpeechRecognition]);
+
+  return {
+    sessionId,
+    status,
+    mode,
+    micActive,
+    micMuted,
+    speakerMuted,
+    speaking,
+    audioLevel,
+    transcripts,
+    smsList,
+    lastLatency,
+    errorMsg,
+    verifiedName,
+    verifyError,
+    judgeProof,
+    refreshJudgeProof,
+    contextChips,
+    rulesChecked,
+    voice,
+    speed,
+    setVoiceProfile,
+    consoleData,
+    refreshConsole,
+    updateHandoffBoard,
+    runManualAction,
+    providerInfo,
+    speechRecognitionSupported: getSpeechRecognitionCtor() !== null,
+    startCall,
+    endCall,
+    toggleMicMute,
+    toggleSpeakerMute,
+    talkToPerson,
+    toggleMode,
+    sendTextTurn,
+    submitKeypadOtp,
+    requestMockOtp,
   };
 }
