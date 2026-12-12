@@ -24,3 +24,8 @@ dist/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+*.sqlite*
+*.onnx
+voices.bin
+*.tsbuildinfo

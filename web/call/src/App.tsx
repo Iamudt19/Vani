@@ -2,31 +2,15 @@ import React, { useState } from "react";
 import { useVoiceCall } from "./hooks/useVoiceCall";
 
 const DEMO_UTTERANCES = [
-  {
-    label: "Journey 1: Book Appointment",
-    lang: "en",
-    text: "Hi, I want to register as a new patient and book an appointment for tomorrow.",
-  },
-  {
-    label: "Journey 1b: Bed Hold",
-    lang: "en",
-    text: "Do you have a general ward bed available for admission today?",
-  },
-  {
-    label: "Journey 2: Hinglish Reschedule",
-    lang: "hi",
-    text: "Namaste, mujhe Dr. Sharma ke saath kal ki appointment reschedule karni hai.",
-  },
-  {
-    label: "Journey 3: Urgent Safety (EN)",
-    lang: "en",
-    text: "I am having severe chest pain and difficulty breathing right now.",
-  },
+  {label:"Journey 1: Doctors",lang:"en",text:"When can I meet a heart specialist?"},
+  {label:"Journey 2: Bed Availability",lang:"en",text:"How many ICU beds are vacant?"},
+  {label:"Journey 3: Nurses",lang:"en",text:"How many nurses work at night?"},
+  {label:"Journey 4: Hospital Hours",lang:"en",text:"When does the hospital close?"},
 ];
 
 export function App() {
   const {
-    sessionId,
+    records, voice, setVoice, speed, setSpeed, sessionId,
     status,
     mode,
     micActive,
@@ -58,6 +42,11 @@ export function App() {
   const [otpInput, setOtpInput] = useState("");
   const [showJudgeProof, setShowJudgeProof] = useState(true);
   const [lang, setLang] = useState<"en" | "hi">("en");
+  const transcriptRef=React.useRef<HTMLDivElement>(null);
+  React.useEffect(()=>{
+    const el=transcriptRef.current;
+    if(el)el.scrollTop=el.scrollHeight;
+  },[transcripts]);
   const isLive = status === "active" || status === "connecting" || status === "escalated";
 
   const handleOtpSubmit = (e: React.FormEvent) => {
@@ -188,7 +177,7 @@ export function App() {
 
           {errorMsg && <div className="alert">{errorMsg}</div>}
 
-          <div className="transcript-box">
+          <div ref={transcriptRef} className="transcript-box">
             {transcripts.length === 0 ? (
               <p className="placeholder">
                 Click <strong>Start Voice Call</strong> and speak into your mic, type below, or click a Journey button.
@@ -212,7 +201,7 @@ export function App() {
           <form className="text-turn-form" onSubmit={handleSubmit}>
             <select value={lang} onChange={(e) => setLang(e.target.value as "en" | "hi")} aria-label="Language">
               <option value="en">EN</option>
-              <option value="hi">HI / Hinglish</option>
+              <option value="hi" disabled>HI / Hinglish</option>
             </select>
             <input
               type="text"
@@ -239,6 +228,27 @@ export function App() {
               </button>
             ))}
           </div>
+
+          <details>
+            <summary style={{cursor:"pointer"}}>CarePlus records &amp; voice settings</summary>
+            <p>Fictional data · Bookings update immediately · Chrome may process microphone audio online.</p>
+            <div className="text-turn-form">
+              <select aria-label="Voice" value={voice} onChange={e=>setVoice(e.target.value)}>
+                <option value="af_heart">Heart · Female</option><option value="am_michael">Michael · Male</option>
+              </select>
+              <select aria-label="Speed" value={speed} onChange={e=>setSpeed(Number(e.target.value))}>
+                {[.8,.9,1].map(n=><option key={n} value={n}>{n}×</option>)}
+              </select>
+              <button disabled={!isLive} onClick={()=>void sendTextTurn([...transcripts].reverse().find(t=>t.role==="assistant")?.text??"Welcome to CarePlus Hospital.","en",true)}>Replay</button>
+            </div>
+            <p>{records.beds?.filter(row=>row[4]==="Vacant").length} beds vacant · {records.beds?.filter(row=>row[4]==="Occupied").length} occupied · Times in India · Prices in rupees</p>
+            {Object.entries(records).map(([key,rows])=> <details key={key}>
+              <summary style={{cursor:"pointer",textTransform:"capitalize"}}>{key} · {rows.length-1}</summary>
+              <div style={{overflowX:"auto"}}><table style={{textAlign:"left",width:"100%",fontSize:"0.85rem"}}>
+                <tbody>{rows.map((row,i)=><tr key={i}>{row.map((v,j)=>i?<td key={j}>{v??"Unassigned"}</td>:<th key={j}>{v}</th>)}</tr>)}</tbody>
+              </table></div>
+            </details>)}
+          </details>
 
           {showJudgeProof && (
             <div
@@ -292,7 +302,7 @@ export function App() {
                 {(judgeProof?.timeline ?? []).length === 0 ? (
                   <li style={{ color: "#64748b" }}>No booking state transitions yet.</li>
                 ) : (
-                  judgeProof!.timeline.map((ev, i) => (
+                  judgeProof.timeline!.map((ev, i) => (
                     <li key={`${ev.ts}-${i}`}>
                       <strong>{ev.stage}</strong>: <code>{JSON.stringify(ev.detail)}</code>
                     </li>
