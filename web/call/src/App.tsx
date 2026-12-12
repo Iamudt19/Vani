@@ -172,19 +172,22 @@ export function App() {
   const transcriptRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (introStage !== "entering") return;
-    const tExit = window.setTimeout(() => setIntroStage("exiting"), 1300);
-    const tDone = window.setTimeout(() => setIntroStage("done"), 1650);
-    return () => {
-      window.clearTimeout(tExit);
-      window.clearTimeout(tDone);
-    };
+    if (introStage === "entering") {
+      const tExit = window.setTimeout(() => setIntroStage("exiting"), 1350);
+      return () => window.clearTimeout(tExit);
+    }
+    if (introStage === "exiting") {
+      const tDone = window.setTimeout(() => setIntroStage("done"), 360);
+      return () => window.clearTimeout(tDone);
+    }
   }, [introStage]);
 
   const dismissIntro = () => {
-    if (introStage === "done") return;
-    setIntroStage("exiting");
-    window.setTimeout(() => setIntroStage("done"), 300);
+    if (introStage === "entering") {
+      setIntroStage("exiting");
+    } else if (introStage === "exiting") {
+      setIntroStage("done");
+    }
   };
 
   useEffect(() => {
@@ -350,7 +353,7 @@ export function App() {
         </div>
       )}
 
-      <div className={`page ${introStage === "done" ? "page-ready" : "page-under-intro"}`}>
+      <div className={`page ${introStage === "entering" ? "page-under-intro" : "page-ready"}`}>
         <header className="topbar">
           <div className="brand-block">
             <VaniLogo
