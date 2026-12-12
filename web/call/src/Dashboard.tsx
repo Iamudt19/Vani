@@ -1,13 +1,14 @@
 import {useEffect, useState} from "react";
 import "./dashboard.css";
+import {Console,type Summary} from "./Console";
 import Reception, {type Stay} from "./Reception";
 
 type Tables = Record<string, (string | number | null)[][]>;
 const labels: Record<string,string> = {daily:"Daily rate (₹)",fee:"Fee (₹)",rupees:"Price (₹)",id:"ID"};
 
-export default function Dashboard(){
+export default function Dashboard({view}:{view:string}){
   const [tables,setTables]=useState<Tables>({});
-  const view=new URLSearchParams(location.search).get("dashboard");
+  const [summary,setSummary]=useState<Summary>();
   const reception=view==="reception";
   const [current,select]=useState(view==="bookings"?"bookings":"beds");
   const [schedule,setSchedule]=useState<Stay[]>([]);
@@ -26,7 +27,7 @@ export default function Dashboard(){
         if(!res.ok)throw Error();
         const data=await res.json();
         if(!data.tables?.beds)throw Error();
-        setTables(data.tables);setSchedule(data.schedule);setNow(data.now);
+        setSummary(data.console);setTables(data.tables);setSchedule(data.schedule);setNow(data.now);
         setUpdated(new Date().toLocaleTimeString());
         setOffline(false);
       }catch{
@@ -64,8 +65,8 @@ export default function Dashboard(){
   const metrics={"Physically vacant":vacant,"Occupied now":count("Occupied"),
     "Upcoming bookings":reserved.filter(s=>s.arrival>now).length,
     "Due now":reserved.filter(s=>s.arrival<=now).length};
+  if(view==="review"||view==="console")return summary?<>{offline&&<p role="alert">Offline · showing last update</p>}<Console data={summary} tables={tables} review={view==="review"} refresh={()=>refresh(n=>n+1)}/></>:<p>{offline?"Connection unavailable":"Loading front desk…"}</p>;
   return <main className="db">
-    <header><a href="/">← Vani voice desk</a><a href={reception?"/?dashboard":"/?dashboard=reception"}>{reception?"Database →":"Reception schedule →"}</a></header>
     <div className="db-title"><div><h1>{reception?"Unified reception":"CarePlus database"}</h1>
       <small role="status">{offline?"Disconnected · Updates paused":updated?"Updated "+updated+" · Refreshes every 5 seconds":"Connecting…"}</small></div>
       <button onClick={()=>refresh(n=>n+1)}>↻ Refresh</button></div>

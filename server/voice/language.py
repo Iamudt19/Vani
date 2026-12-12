@@ -117,6 +117,8 @@ def translate(r,lang):
                 msg=re.sub(r'\b'+eng+r'\b',hi,msg)
         r['reply']=msg
         return r
+    if text.startswith("You're speaking with "):
+        return say('आप '+text.split(' with ')[1].split('. How')[0].replace(' in ', ', ')+' से बात कर रहे हैं। मैं आपकी कैसे मदद करूँ?')
     if step in PROMPTS:
         prompt=PROMPTS[step][mixed]
         if step=='mobile' and 'used for' in text:prompt='बुकिंग के समय दिया गया मोबाइल नंबर बताइए।'
@@ -128,8 +130,11 @@ def translate(r,lang):
             prompt=text.split('. What is')[0].replace(' is on hold for ten minutes',' दस मिनट के लिए रोका गया है').replace(' at ', ' · ')+'. '+prompt
         if step=='arrival' and 'rupees' in text:
             prompt=text.split('rupees')[0].replace(' costs ',' ')+'रुपये प्रति दिन। '+prompt
-        if 'full' in text and 'beds are full' in text:prompt='इस समय कोई बेड उपलब्ध नहीं है। '+prompt
+        if 'full for that period' in text:prompt='पूरे समय के लिए बेड खाली नहीं है। दूसरा प्रकार चुनें। '+prompt
+        elif 'full' in text and 'beds are full' in text:prompt='इस समय कोई बेड उपलब्ध नहीं है। '+prompt
         if text.startswith(('Invalid','Wrong','Number not','Unavailable','Please repeat','Please give a valid')):prompt='कृपया फिर कोशिश करें। '+prompt
+        if text.startswith('You can type'):return say('आप जवाब टाइप कर सकते हैं, कोई सवाल पूछ सकते हैं या रद्द बोल सकते हैं।')
+        if text.startswith("I didn't catch"):prompt='मुझे समझ नहीं आया। '+prompt
         return say(prompt)
     if step=='confirm':
         summary=text.split(' Say ')[0].replace('Estimated charge','अनुमानित शुल्क').replace('Estimated bed charges','अनुमानित शुल्क').replace('rupees','रुपये').replace('Cancel ','रद्द करें? ').replace('payable at reception','भुगतान रिसेप्शन पर').replace('Staff approval required','स्टाफ की अनुमति ज़रूरी है')

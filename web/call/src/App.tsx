@@ -1,3 +1,7 @@
+import Dashboard from './Dashboard';
+import {VaniLogo} from './components/VaniLogo';
+import {Intro,Payment} from './Workspace';
+const route=()=>new URLSearchParams(location.search).get('dashboard')??'call';
 import React, { useState } from "react";
 import { useVoiceCall } from "./hooks/useVoiceCall";
 
@@ -10,6 +14,7 @@ const DEMO_UTTERANCES = [
 
 export function App() {
   const {
+    activeVoice,context,deposit,paymentNote,pay,
     playing,barge,toggleBarge,hint,interrupt,lang, changeLanguage, service, waiting, step, holdUntil, records, voice, setVoice, speed, setSpeed, sessionId,
     status,
     mode,
@@ -40,7 +45,7 @@ export function App() {
 
   const [draft, setDraft] = useState("");
   const [otpInput, setOtpInput] = useState("");
-  const [showJudgeProof, setShowJudgeProof] = useState(true);
+  const [showJudgeProof, setShowJudgeProof] = useState(false);
 
   const transcriptRef=React.useRef<HTMLDivElement>(null);
   React.useEffect(()=>{
@@ -56,18 +61,38 @@ export function App() {
     setOtpInput("");
   };
 
-  const triggerCheckoutPay = async (msg: string) => {
-    const m = msg.match(/\/checkout\/(order_[a-zA-Z0-9]+)/);
-    if (!m) return;
-    await fetch(`/checkout/${m[1]}/pay`, { method: "POST" });
-  };
 
-  const triggerVerifyLink = async (msg: string) => {
-    const m = msg.match(/\/verify\/([^\s?]+\?session_id=[^\s)]+)/);
-    if (!m) return;
-    await fetch(`/verify/${m[1]}`);
-  };
-
+  const [tab,setTab]=useState(route);
+  const [intro,showIntro]=useState(()=>route()==='call'&&!matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const closeIntro=React.useCallback(()=>showIntro(false),[]);
+  const [pending,setPending]=useState(0);
+  const [preview,setPreview]=useState('');
+  const player=React.useRef<HTMLAudioElement|null>(null);
+  function stopPreview(){
+    if(player.current){player.current.pause();URL.revokeObjectURL(player.current.src);player.current=null}
+    setPreview('');
+  }
+  async function previewVoice(){
+    if(preview){stopPreview();return}
+    const greeting=lang==='en'?'Welcome to CarePlus Hospital.':'केयर प्लस अस्पताल में आपका स्वागत है।';
+    if(isLive){void sendTextTurn([...transcripts].reverse().find(t=>t.role==='assistant')?.text??greeting,lang,true);return}
+    const audio=new Audio();player.current=audio;setPreview('Synthesizing…');
+    try{
+      const r=await fetch('/api/voice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({voice:activeVoice,speed,text:greeting})});
+      if(!r.ok)throw Error();
+      const blob=await r.blob();if(audio!==player.current)return;
+      audio.src=URL.createObjectURL(blob);audio.onended=stopPreview;setPreview('Stop preview');await audio.play();
+    }catch{if(audio===player.current)setPreview('Preview unavailable · Reset')}
+  }
+  React.useEffect(()=>{
+    const change=()=>setTab(route());window.addEventListener('popstate',change);
+    const count=async()=>{try{const r=await fetch('/api/queue-count');if(r.ok)setPending((await r.json()).count)}catch{}};
+    void count();const id=setInterval(count,5000);
+    return ()=>{clearInterval(id);window.removeEventListener('popstate',change)};
+  },[]);
+  function navigate(next:string){
+    stopPreview();history.pushState({},'',next==='call'?'/':'/?dashboard='+next);setTab(next);
+  }
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (waiting || !draft.trim() || !isLive) return;
@@ -76,26 +101,36 @@ export function App() {
   };
 
   return (
-    <div className="page">
+
+    <>
+    {intro&&<Intro close={closeIntro}/>}
+    <div className={"page "+(intro?"page-under-intro":"page-ready")}>
       <header className="topbar">
-        <div>
-          <h1>Vani — Hospital Voice Receptionist</h1>
-          <p className="subtitle">
-            Session: <code>{sessionId}</code> · Status: <strong>{status}</strong> · STT:{" "}
-            <code>{providerInfo.stt === "mock" && speechRecognitionSupported ? "browser-speech" : providerInfo.stt}</code>{" "}
-            · TTS: <code>{providerInfo.tts === "mock" ? "browser-voice" : providerInfo.tts}</code>
-          </p>
+        <div className="brand-block">
+          <VaniLogo variant="header" isLive={isLive} speaking={playing||speaking} onClick={()=>showIntro(true)} title="Replay Vani intro"/>
+          <p className="subtitle">CarePlus Hospital · <strong>{status}</strong> · {sessionId} · {providerInfo.tts} ({activeVoice})</p>
         </div>
+        <div className="mode-toggle workspace" aria-label="Workspace">
+           {[["call",isLive?"Voice Call · Live":"Voice Call"],["console","Front Desk Console ("+pending+")"],["reception","Reception"],["review","Quality Review"],["","Database"]].map(([key,title])=>
+             <button key={key} className={"btn-pill "+(tab===key?"active":"")} aria-pressed={tab===key} onClick={()=>navigate(key)}>{title}</button>)}
+        </div>
+      </header>
+      {tab!=="call"&&isLive&&<div className="live-strip" role="status">Voice call active · {micMuted?"Mic muted":"Mic enabled"}
+         <button className="btn-chip" onClick={toggleMicMute}>{micMuted?"Unmute":"Mute"}</button>
+         <button className="btn-chip" onClick={()=>navigate("call")}>Return to call</button>
+         <button className="btn-chip" onClick={endCall}>End call</button>
+      </div>}
+      {tab!=="call"&&<Dashboard view={tab} key={tab}/>}
+      <main className="layout" style={{display:tab==="call"?"grid":"none"}}>
+        <section className="call-panel">
         <div className="topbar-actions">
-          <a className="btn-pill active" style={{textDecoration:"none"}} href="/?dashboard=reception" target="_blank" rel="noopener">Reception ↗</a>
-          <a className="btn-pill active" style={{textDecoration:"none"}} href="/?dashboard" target="_blank" rel="noopener">Database ↗</a>
           <div className="mode-toggle" role="group" aria-label="Pipeline mode">
             <button
               type="button"
               className={mode === "optimized" ? "btn-pill active" : "btn-pill"}
               onClick={() => toggleMode("optimized")}
             >
-              Optimized (&le;1.2s)
+              Optimized
             </button>
             <button
               type="button"
@@ -119,16 +154,12 @@ export function App() {
               void refreshJudgeProof();
             }}
           >
-            {showJudgeProof ? "Hide Judge Proof" : "Show Judge Proof"}
+            {showJudgeProof ? "Hide Call Details" : "Show Call Details"}
           </button>
         </div>
-      </header>
-
-      <main className="layout">
-        <section className="call-panel">
           <div className="call-controls">
             {!isLive ? (
-              <button type="button" className="btn-primary" onClick={() => void startCall()}>
+              <button type="button" className="btn-primary" onClick={() => {stopPreview();startCall()}}>
                 Start Voice Call
               </button>
             ) : (
@@ -178,6 +209,25 @@ export function App() {
             </div>
           </div>
 
+
+          <div className="voice-bar">
+            <label className="voice-field">Voice
+             <select aria-label="Voice" value={lang==="en"?voice:voice==="am_michael"?voice:"af_heart"} onChange={e=>setVoice(e.target.value)}>
+              <option value="af_heart">{lang==="en"?"Heart · Female":"Ananya · Hindi"}</option>
+              <option value="am_michael">{lang==="en"?"Michael · Male":"Omega · Hindi"}</option>
+              {lang==="en"&&<><option value="soft_warm">Vani · Soft Warm</option><option value="af_nicole">Nicole · Whisper Soft</option><option value="af_bella">Bella · Gentle</option><option value="af_sarah">Sarah · Calm</option></>}
+             </select>
+            </label>
+            <label className="voice-field">Pace<select aria-label="Speed" value={speed} onChange={e=>setSpeed(Number(e.target.value))}>
+              {[.8,.85,.9,1].map(n=><option key={n} value={n}>{n}×</option>)}</select></label>
+            <button className="btn-chip" disabled={waiting} onClick={previewVoice}>{preview||(isLive?"Replay":"Preview voice")}</button>
+            <label><input type="checkbox" checked={barge} onChange={toggleBarge}/> Voice interruptions</label>
+          </div>
+          {context.length>0&&<div className="context-strip">{context.map((c,i)=><span className="context-chip" key={i}>{c}</span>)}</div>}
+          <details className="rules-card">
+            <summary>Hospital context · Live records</summary>
+            {records.hospital?.slice(1).map(([k,v])=><div className="rule-row" key={String(k)}><span className="rule-label">{k}</span><span className="rule-detail">{v}</span></div>)}
+          </details>
           {step && <div role="status" style={{background:"#e6f6f3",padding:12,borderRadius:10}}>
             <strong>{service} booking · {step==="otp"?"Verify mobile":step}</strong>
             {holdUntil>0 && <> · Hold ends at {new Date(holdUntil*1000).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"})} IST</>}
@@ -202,6 +252,8 @@ export function App() {
                     {t.safety ? " · SAFETY" : t.filler ? " · FILLER" : t.proactive ? " · PROACTIVE" : ""}
                   </span>
                   <p>{t.text}</p>
+
+                  {t.card&&<div className={"action-card action-"+t.card.kind}><span className="action-dot">•</span><div><strong>{t.card.title}</strong><div className="action-sub">{t.card.detail}</div></div></div>}
                 </div>
               ))
             )}
@@ -244,17 +296,7 @@ export function App() {
           <details>
             <summary style={{cursor:"pointer"}}>CarePlus records &amp; voice settings</summary>
             <p>Fictional data · Confirm to reserve · Payment at reception · Chrome may process microphone audio online.</p>
-            <label><input type="checkbox" checked={barge} onChange={toggleBarge}/> Allow voice interruptions</label>
             <p>Try “repeat that”, “speak slower”, “wait” or “end call”. Use headphones if your microphone picks up replies.</p>
-            <div className="text-turn-form">
-              <select aria-label="Voice" value={voice} onChange={e=>setVoice(e.target.value)}>
-                <option value="af_heart">{lang==="en"?"Heart":"Alpha"} · Female</option><option value="am_michael">{lang==="en"?"Michael":"Omega"} · Male</option>
-              </select>
-              <select aria-label="Speed" value={speed} onChange={e=>setSpeed(Number(e.target.value))}>
-                {[.8,.9,1].map(n=><option key={n} value={n}>{n}×</option>)}
-              </select>
-              <button disabled={!isLive} onClick={()=>void sendTextTurn([...transcripts].reverse().find(t=>t.role==="assistant")?.text??"Welcome to CarePlus Hospital.","en",true)}>Replay</button>
-            </div>
             <p>{records.beds?.filter(row=>row[5]==="Vacant").length} physically vacant · {records.beds?.filter(row=>row[4]==="Reserved").length} reserved · {records.beds?.filter(row=>row[4]==="Occupied").length} occupied · Times in India · Prices in rupees</p>
             {Object.entries(records).map(([key,rows])=> <details key={key}>
               <summary style={{cursor:"pointer",textTransform:"capitalize"}}>{key} · {rows.length-1}</summary>
@@ -275,7 +317,7 @@ export function App() {
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <strong>Staging Judge Proof Timeline</strong>
+                <strong>Call Timeline</strong>
                 <span style={{ background: "#fef3c7", color: "#92400e", padding: "2px 8px", borderRadius: "999px", fontWeight: 700, fontSize: "0.7rem" }}>
                   STAGING ONLY · SCHEDULING ADAPTER: {judgeProof?.scheduling_adapter ?? "SIMULATED (Local SQLite Sandbox)"}
                 </span>
@@ -286,19 +328,16 @@ export function App() {
                   Booking Ref: <code>{judgeProof?.booking_ref ?? "pending"}</code>
                 </span>
                 <span>
-                  Patient: <code>{judgeProof?.patient_masked?.full_name ?? "—"}</code> (<code>{judgeProof?.patient_masked?.phone_masked ?? "***"}</code>)
+                  Voice <code>{activeVoice}</code>
                 </span>
                 <span>
-                  Payment: <code>{judgeProof?.payments?.[0]?.status ?? "none"}</code>
+                  Deposit <code>{paymentNote || "No payment reported"}</code>
                 </span>
                 <span>
-                  Audio Cutoff: <strong>{judgeProof?.timings_summary?.interruption_stop_p50_ms ?? 0} ms</strong>
+                  First Audio: <strong>{judgeProof?.latest_turn?.ms_to_first_audio ? judgeProof.latest_turn.ms_to_first_audio + " ms" : "—"}</strong>
                 </span>
                 <span>
-                  First Audio: <strong>{judgeProof?.latest_turn?.ms_to_first_audio ?? 0} ms</strong>
-                </span>
-                <span>
-                  Useful Result: <strong>{judgeProof?.latest_turn?.time_to_useful_result_ms ?? 0} ms</strong>
+                  Useful Result: <strong>{judgeProof?.latest_turn?.time_to_useful_result_ms ? judgeProof.latest_turn.time_to_useful_result_ms + " ms" : "—"}</strong>
                 </span>
               </div>
 
@@ -364,40 +403,24 @@ export function App() {
 
             <div className="sms-list">
               {smsList.length === 0 ? (
-                <p className="sms-empty">Verification codes, secure links, and payment links appear here (never in transcript).</p>
+                <p className="sms-empty">Your demo code and booking receipts appear here.</p>
               ) : (
                 smsList.map((sms) => (
                   <div key={sms.id} className="sms-bubble">
                     <div className="sms-sender">{sms.sender}</div>
                     <div>{sms.message}</div>
-                    {sms.message.includes("/verify/") && (
-                      <button
-                        type="button"
-                        className="btn-mini"
-                        style={{ marginTop: "6px", background: "#0f766e", borderColor: "#14b8a6" }}
-                        onClick={() => void triggerVerifyLink(sms.message)}
-                      >
-                        Tap Secure Verify Link
-                      </button>
-                    )}
-                    {sms.message.includes("/checkout/") && (
-                      <button
-                        type="button"
-                        className="btn-mini"
-                        style={{ marginTop: "6px", background: "#0f766e", borderColor: "#14b8a6" }}
-                        onClick={() => void triggerCheckoutPay(sms.message)}
-                      >
-                        Pay Sandbox Checkout
-                      </button>
-                    )}
                   </div>
                 ))
               )}
             </div>
+
+            {deposit&&<Payment {...deposit} pay={pay}/>}
+            {paymentNote&&<div role="status">{paymentNote}</div>}
           </div>
         </aside>
       </main>
     </div>
+    </>
   );
 }
 export default App;

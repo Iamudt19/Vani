@@ -164,6 +164,7 @@ def route(c,sid,d,q):
         return booking.result(text,**extra)
     def ask(step,text,**extra):
         d['step']=step
+        text=booking.conversation.remember(d,text)
         c.execute('INSERT OR REPLACE INTO booking_calls VALUES(?,?,?)',(sid,json.dumps(d),now+booking.TTL))
         return booking.result(text,step=step,service=d['service'],**extra)
     def verify():
@@ -182,7 +183,7 @@ def route(c,sid,d,q):
                 return ask('time',prefix+f"Next opening with {d['label']} is {when(candidate)}. Say yes or give another day and time.")
         return ask('time',prefix+'Give a future date and time in India, like tomorrow at 10 AM.')
     step=d['step']
-    if d['service']=='Ambulance' and re.search(r'\b(emergency|urgent|immediately|now|asap)\b',q) and not re.search(r'non[ -]?emergency|not an emergency',q):
+    if d['service']=='Ambulance' and re.search(r'\b(emergency|urgent|immediately|asap)\b',q) and not re.search(r'non[ -]?emergency|not an emergency',q):
         return finish('This demo cannot send an ambulance. Contact local emergency services immediately.')
     if step=='reference':
         key=reference(q)
@@ -194,8 +195,11 @@ def route(c,sid,d,q):
         d.update(old,key=key)
         return ask('mobile','Please provide the mobile number used for the booking.')
     if step=='purpose':
-        if not re.search('scheduled|non[ -]?emergency|not an emergency|later|tomorrow',q):
-            return ask(step,'Is this a scheduled pickup or an emergency? This demo cannot dispatch real vehicles.')
+        if not care.date_for(q) and not re.search('scheduled|non[ -]?emergency|not an emergency|later|routine',q):
+            return ask(step,'Is this a scheduled pickup or an emergency? This demo cannot dispatch vehicles. For emergencies, contact local emergency services immediately.')
+        if care.date_for(q):
+            d['pickup_day']=str(care.date_for(q))
+            d['requested_time']=booking.parse_arrival(q)
         return ask('pickup','What is the pickup address? Use a fictional local address.')
     if step=='pickup':
         if len(q)<3:return ask(step,'Please repeat the pickup address.')
@@ -204,7 +208,10 @@ def route(c,sid,d,q):
     if step=='destination':
         if len(q)<3 or q.title()==d['pickup']:return ask(step,'Please give a different destination.')
         d['destination']=q[:80].title()
-        return times('Standard trips reserve one hour and cost 1000 rupees. ')
+        if not d.get('requested_time'):
+            return times('Standard trips reserve one hour and cost 1000 rupees. ')
+        step='time'
+        q='requested'
     if step=='test':
         test=labs.identify(q)
         if not test:return ask('test','Which test? Blood test, CBC, blood sugar, thyroid, MRI, CT scan, X-ray, ultrasound or ECG?')
@@ -218,7 +225,9 @@ def route(c,sid,d,q):
         if not booking.parse_arrival(q) and not care.date_for(q):return times()
         step='time'
     if step=='time':
-        t=d.get('offer') if q in ('yes','yes please','ok','okay','next available') else booking.parse_arrival(q)
+        if d.get('pickup_day') and not care.date_for(q) and care.hour(q)!=None and not re.search(r'\d{4}-\d{2}-\d{2}',q):
+            q=d['pickup_day']+' '+q
+        t=d.pop('requested_time',None) if q=='requested' else d.get('offer') if q in ('yes','yes please','ok','okay','next available') else booking.parse_arrival(q)
         if not t and d['service'] in ('Doctor','Lab') and care.date_for(q) and care.hour(q) is None:
             day=care.date_for(q)
             first=next_slot(c,d,max(now,epoch(str(day),'00:00')-1))

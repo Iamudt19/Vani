@@ -5,6 +5,7 @@ export type VoiceMode = "optimized" | "naive";
 export type CallStatus = "idle" | "connecting" | "active" | "escalated" | "ended";
 
 export interface TranscriptItem {
+  card?:{title:string;detail:string;kind:string};
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
@@ -109,6 +110,16 @@ export function useVoiceCall(){
   const [lang,setLang]=useState('en');
   const language=useRef('en');
   const [voice,setVoice]=useState('af_heart');
+  const activeVoice=lang==='en'?voice:voice==='am_michael'?'hm_omega':'hf_alpha';
+  const [context,setContext]=useState<string[]>([]);
+  const [deposit,setDeposit]=useState<{reference:string;amount:number;razorpay:boolean}|null>(null);
+  const [paymentNote,setPaymentNote]=useState('');
+  async function pay(action:string,extra:object={}){
+    if(!deposit)return;
+    const result=await (await post('payment',{session:session.current,reference:deposit.reference,action,...extra})).json();
+    if(result.message){setPaymentNote(result.message);setDeposit(null)}
+    return result;
+  }
   const [speed,setSpeed]=useState(.9);
   const [records,setRecords]=useState<RecordsData>({});
   const [judgeProof,proof]=useState<Partial<JudgeProof>>({});
@@ -202,13 +213,19 @@ export function useVoiceCall(){
       }
       speechStarted();
       if(result.isFinal===false)return;
-      interrupt();
       const confidence=result[0].confidence;
-      if(confidence && confidence<.45){
+      // Chrome can use zero when it has no score. Avoid sending uncertain
+      // snippets to the booking flow, especially during overlapping playback.
+      if(confidence && confidence<(overlapped ? .65 : .55)){
+        volume(1);
         setSpeaking(false);started=false;overlapped=false;
         setHint('I missed that. Please say it again or type your answer.');
+        if(!source.current && !silent.current && !busy.current){
+          void latest.current(language.current==='en'?'Sorry, I missed that. Could you repeat it?':'मुझे सुनाई नहीं दिया। कृपया फिर से बोलें।',undefined,true);
+        }
         return;
       }
+      interrupt();
       void latest.current(text);
     };
     r.onerror=e=>{
@@ -225,8 +242,8 @@ export function useVoiceCall(){
     };
     try{r.start();setActive(true)}catch{pause();error('Use text or retry the microphone.')}
   }
-  function message(role:TranscriptItem['role'],text:string){
-    setLog(items=>[...items,{id:crypto.randomUUID(),role,text,ts:Date.now()}]);
+  function message(role:TranscriptItem['role'],text:string,card?:TranscriptItem['card'],safety=false){
+    setLog(items=>[...items,{id:crypto.randomUUID(),role,text,card,safety,ts:Date.now()}]);
   }
   function finish(){
     quiet();busy.current=false;listen();
@@ -234,10 +251,10 @@ export function useVoiceCall(){
   async function sendTextTurn(question:string,_lang?:string,replay=false){
     if(!live.current||!question.trim())return;
     if(submitting.current){error('Please wait for the previous response.');return;}
-    setHint('');
+    if(!replay)setHint('');
     let rate=speed;
     if(!replay){
-      const action=command(question);
+      const action=step && /^(pause|hold on|wait|रुकिए)$/i.test(question.trim()) ? undefined : command(question);
       if(action==='end'){endCall();return}
       if(action==='pause'){interrupt();setHint('Listening. Say “repeat that” to hear the reply again.');return}
       if(action){
@@ -252,7 +269,7 @@ export function useVoiceCall(){
     }
     pause();quiet();busy.current=true;error('');
     const id=++turn.current, start=performance.now();
-    let text=question;
+    let text=question;let event:number|undefined;
     try{
       if(!replay){
         submitting.current=true;setWaiting(true);
@@ -261,15 +278,23 @@ export function useVoiceCall(){
         if(id!==turn.current)return;
         submitting.current=false;setWaiting(false);
         setService(result.service??'Bed');
-        if(!step && result.step){verify('');setSms([])}
+        if((!step || service!==(result.service??'Bed')) && result.step){verify('');setSms([])}
         setStep(result.step??'');setHold(result.holdUntil??0);
         if(result.step==='type'||result.step==='arrival'){verify('');setSms([])}
         if(result.otp)setSms([{id:'demo',sender:'CarePlus · Demo',message:'Mock verification code '+result.otp,ts:Date.now()}]);
         if(result.verified){verify('Demo caller');otpError('');setSms([])}
         if(result.booking)setSms([{id:result.booking,sender:'CarePlus · Booking',message:result.reply,ts:Date.now()}]);
-        if(!result.step && step==='otp')setSms([]);
+        if(result.step!=='otp' && step==='otp' && !result.booking)setSms([]);
         topic.current=result.topic;text=result.reply;
-        lastReply.current=text;message('assistant',text);
+        event=result.event;setContext(result.context??[]);
+        if(result.booking){
+          setPaymentNote('');
+          setDeposit(result.deposit?{reference:result.booking,amount:result.deposit,razorpay:result.razorpay}:null);
+        }
+        const card=result.booking?{title:result.booking,detail:result.state,kind:'confirmed'}:
+          result.handoff?{title:result.handoff,detail:result.department,kind:'handoff'}:
+          result.holdUntil?{title:'Temporary hold',detail:'Expires '+new Date(result.holdUntil*1000).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})+' IST',kind:'hold'}:undefined;
+        lastReply.current=text;message('assistant',text,card,result.safety);
         void refreshJudgeProof();
         const ms=Math.round(performance.now()-start);
         proof(p=>({...p,scheduling_adapter:'CarePlus SQLite',booking_ref:result.booking??text.match(/A\d+|bed number \d+ for you/i)?.[0]??p.booking_ref,
@@ -279,7 +304,7 @@ export function useVoiceCall(){
       if(silent.current)return finish();
       listen();
       const controller=new AbortController();pendingVoice.current=controller;
-      const audio=await (await post('voice',{voice:lang==='en'?voice:voice==='af_heart'?'hf_alpha':'hm_omega',speed:rate,text,mode},controller.signal)).arrayBuffer();
+      const audio=await (await post('voice',{voice:activeVoice,speed:rate,text,mode},controller.signal)).arrayBuffer();
       if(id!==turn.current)return;
       const context=ctx.current!;
       const buffer=await context.decodeAudioData(audio);
@@ -290,6 +315,7 @@ export function useVoiceCall(){
       player.buffer=buffer;player.connect(output.current);source.current=player;setPlaying(true);
       player.onended=()=>{if(source.current===player)finish()};player.start();
       const ms=Math.round(performance.now()-start);
+      if(event)void post('timing',{event,session:session.current,ms}).catch(()=>{});
       latency({turnId:String(id),clientDeltaMs:ms,mode});
       proof(p=>({...p,latest_turn:{...p.latest_turn,ms_to_first_audio:ms}}));
     }catch{
@@ -299,18 +325,24 @@ export function useVoiceCall(){
   const latest=useRef(sendTextTurn);
   latest.current=sendTextTurn;
   function endCall(){
-    setHint('');lastReply.current='';release();submitting.current=false;setWaiting(false);setStep('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
+    setHint('');lastReply.current='';setDeposit(null);release();submitting.current=false;setWaiting(false);setStep('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
     void ctx.current?.close();ctx.current=null;setStatus('ended');
   }
   useEffect(()=>{
     void refreshJudgeProof();
     window.addEventListener("pagehide",release);
     const timer=setInterval(refreshJudgeProof,5000);
-    return ()=>{window.removeEventListener("pagehide",release);clearInterval(timer);if(live.current)endCall()};
+    const beat=setInterval(()=>{if(session.current)void post('call',{session:session.current}).catch(()=>{})},30000);
+    return ()=>{window.removeEventListener("pagehide",release);clearInterval(timer);clearInterval(beat);if(live.current)endCall()};
   },[refreshJudgeProof]);
   function startCall(){
     ctx.current=new AudioContext();void ctx.current.resume();
     session.current=crypto.randomUUID();setId(session.current.slice(0,8));setLog([]);proof({});latency(null);topic.current='';
+    setContext([]);setDeposit(null);setPaymentNote('');
+    const startedSession=session.current;
+    void post('call',{session:startedSession}).then(r=>r.json()).then(data=>{
+      if(session.current===startedSession && data.session)setId(data.session);
+    }).catch(()=>{});
     muted.current=silent.current=false;setMuted(false);setSilent(false);
     verify('');otpError('');setSms([]);
     live.current=true;setStatus('active');error(Recognition?'':'Use Chrome for voice input. Text is available.');
@@ -328,13 +360,13 @@ export function useVoiceCall(){
     allowInterrupt.current=!allowInterrupt.current;setBarge(allowInterrupt.current);
     if(busy.current&&!allowInterrupt.current)pause();else listen();
   }
-  return {playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
+  return {activeVoice,context,deposit,pay,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
     transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,
     providerInfo:{stt:'browser-speech',tts:'Kokoro'},speechRecognitionSupported:!!Recognition,
     startCall,endCall,toggleMode,sendTextTurn,voice,setVoice,speed,setSpeed,records,
     toggleMicMute(){muted.current=!muted.current;setMuted(muted.current);if(muted.current)pause();else listen()},
     toggleSpeakerMute(){silent.current=!silent.current;setSilent(silent.current);if(silent.current)interrupt()},
-    talkToPerson(){message('system','Local demo only. No live receptionist is connected.')},
+    talkToPerson(){void sendTextTurn('Talk to a person')},
     submitKeypadOtp(value:string){
       if(step==='otp')void sendTextTurn(value);
       else otpError('Wait for the verification prompt.');

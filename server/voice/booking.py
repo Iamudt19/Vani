@@ -3,7 +3,7 @@ import datetime as dt
 import json
 import re
 import secrets
-import care, services
+import care, services, conversation
 
 TTL = 600
 KINDS = ('General','Private','ICU','Emergency')
@@ -196,13 +196,43 @@ def parse_arrival(q):
 
 def turn(sid,question,previous,lang='en'):
     import language
-    if lang in ('hi','hinglish'):
-        with care.connect() as c:
-            row=c.execute('SELECT state FROM booking_calls WHERE session=?',(sid,)).fetchone()
-        question=language.normalize(question,json.loads(row[0])['step'] if row else '')
-    return language.translate(process_turn(sid,question,previous),lang)
+    with care.connect() as c:
+        row=c.execute('SELECT state FROM booking_calls WHERE session=?',(sid,)).fetchone()
+    state=json.loads(row[0]) if row else {}
+    step=state.get('step','')
+    normalized=language.normalize(question,'') if lang!='en' else question
+    clean=' '.join(normalized.lower().translate(str.maketrans('','','.,!?')).split())
+    clean=re.sub(r'^(?:okay |ok |wait |please |forget that |forget it |and |actually (?=forget |book |i want|can i))+(?=.+)','',clean)
+    if not step and re.match(r'^(how many|how much|what|which|when|where|is there|are there|do you have) ',clean):
+        return language.translate(care.answer(clean,previous,readonly=True),lang)
+    if clean in ('can i book','i want to book','book','can i make a booking') and not step:
+        return result('Yes. Would you like a bed, a doctor appointment, a lab test or a scheduled ambulance?' if lang=='en' else 'बेड, डॉक्टर, जाँच या एम्बुलेंस में से क्या बुक करना है?')
+    info=None
+    # Resolve lookups before taking a write lock, including local model fallback.
+    lookup=(conversation.INFO.search(clean) or clean in ('hello','hi','who are you','what about tomorrow')
+            or (state.get('paused') and re.match(r'^(what about |and |tomorrow$|today$)',clean) and step not in ('time','arrival')))
+    if step and not lookup and not conversation.target(clean) and re.search(r'^(is |does |do |could |would |i wonder |tell |have |may i |can i |can we |how |why |anywhere )',clean):
+        lookup=True
+    if clean in ('what','what was that') or re.search(r'\b(change|correct|make it|i meant)\b',clean):lookup=False
+    if step and lookup and not conversation.target(clean) and clean not in ('next available','next available slot','can i book','can i reserve','may i book'):
+        if re.search('cost|fee|price|how much',clean) and not re.search('bed|doctor|test|lab|ambulance',clean):
+            if state.get('kind'):clean+=' '+state['kind'].lower()+' bed'
+            elif state.get('fee'):info=result(f"The charge is {state['fee']} rupees.")
+        if not info:
+            info=care.answer(clean,previous,readonly=True)
+            if info['topic']=='' and info['reply'].startswith('I could not'):
+                info['reply']='I can help with hospital information and bookings. Could you rephrase that?'
+    if conversation.target(clean)=='Ambulance':
+        clean=re.sub(r'non[ -]?emergency|not an emergency','scheduled',clean)
+    if lang!='en' and step in ('name','pickup','destination') and not info and not conversation.target(clean) and clean not in conversation.RESUME+conversation.PAUSE+('cancel','stop','yes','resume','continue'):
+        clean=language.normalize(question,step)
+    elif lang!='en' and step in ('age','mobile','otp') and not info:
+        clean=language.normalize(question,step)
+    r=process_turn(sid,clean,previous,lang,info)
+    if r.pop('localized',False):return r
+    return language.translate(r,lang)
 
-def process_turn(sid,question,previous):
+def process_turn(sid,question,previous,lang='en',info=None):
     q=' '.join(question.lower().translate(str.maketrans('','','.,!?')).split()).replace('i c u','icu')
     words='zero one two three four five six seven eight nine ten eleven twelve'.split()
     q=re.sub(r'\b('+'|'.join(words)+r')\b',lambda m:str(words.index(m[0])),q)
@@ -212,6 +242,12 @@ def process_turn(sid,question,previous):
         expire(c)
         if row and row[1]<=stamp(): return result('Your session expired. Please start a new booking.')
         d=json.loads(row[0]) if row else None
+        if d:
+            decision=conversation.control(c,sid,d,q,lang,info)
+            if isinstance(decision,dict):return decision
+            d,q=decision
+        if not d and conversation.target(q) and re.search(r'\b(get|make|arrange|schedule)\b',q) and not re.search(r'\b(cancel|reschedule|book)\b',q):
+            q='book '+q
         if not d or 'service' in d:
             reply=services.route(c,sid,d,q)
             if reply:return reply
@@ -222,14 +258,13 @@ def process_turn(sid,question,previous):
 
 def advance(c,sid,d,q):
     def ask(prefix='',**extra):
+        text=conversation.remember(d,prefix+prompt(d))
         c.execute('INSERT OR REPLACE INTO booking_calls VALUES(?,?,?)',(sid,json.dumps(d),d.get('expires',stamp()+TTL)))
-        return result(prefix+prompt(d),step=d['step'],holdUntil=d.get('expires'),**extra)
+        return result(text,step=d['step'],holdUntil=d.get('expires'),**extra)
     step=d['step']
     if re.fullmatch(r'(please )?(cancel|stop|never mind|nevermind|no|no thanks)( (my |the |this )?(reservation|booking|it|please))?',q):
         cancel(c,sid)
         return result('Booking cancelled. No bed is held.')
-    if re.match(r'^(?:how much|how many|what (?:is|are|does)|when |who |where )',q):
-        return ask(care.answer(q)['reply']+' ')
     kind=next((k for k in KINDS if re.search(r'\b'+k.lower()+r'\b',q)),None)
     if step=='type' or (kind and re.search('switch|change|instead|bed|room',q)):
         if not kind:
@@ -244,7 +279,7 @@ def advance(c,sid,d,q):
         d.update(kind=kind,step='arrival')
         rate=c.execute('SELECT daily FROM beds WHERE type=?',(kind,)).fetchone()[0]
         available=sum(r[4]=='Vacant' for r in beds(c,kind))
-        availability=f'{available} available now.' if available else f'All {kind} beds are full right now. You can check a future date.'
+        availability=f'{available} available now. I’ll check your full stay once I have the dates.' if available else f'All {kind} beds are full right now. You can check a future date.'
         return ask(f'{kind} costs {rate} rupees per day. {availability} ')
     if step=='arrival':
         start=parse_arrival(q)
@@ -256,7 +291,8 @@ def advance(c,sid,d,q):
         d['days']=int(m[1])
         if not allocate(c,sid,d):
             d['step']='type'
-            return ask(f"All {d['kind']} beds are full for that period. Try another type or say cancel. ")
+            reason='The beds free now have overlapping reservations or holds.' if any(r[4]=='Vacant' for r in beds(c,d['kind'])) else 'No bed is free for the entire stay.'
+            return ask(f"All {d['kind']} beds are full for that period. {reason} Try another type or say cancel. ")
         d['step']='name'
         return ask(f"Bed {d['bed']} is on hold for ten minutes. ")
     elif step=='name':

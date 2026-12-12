@@ -2,6 +2,12 @@
 
 The React call client uses the CarePlus SQLite demo, Chrome speech recognition, local Kokoro and optional Ollama Qwen3 1.7B lookup routing. Use fictional data only. Chrome may send microphone audio online. This is a single-user demo. Mock OTP does not authenticate callers. There is no real transfer, billing, emergency triage or messaging service.
 
+## Unified workspace
+
+Open [Vani](http://127.0.0.1:8770/) in Chrome. You can switch to Reception, the staff console, call reviews or the database during a call. The default client in `web/call` uses `server/voice/careplus.sqlite`. Future reservations appear in Reception and count toward occupancy during their scheduled stay. The console and reviews use activity recorded since the unified workspace was installed.
+
+Handovers create local queue entries. Deposits simulate payment by default. Optional Razorpay test checkout requires the Python SDK and test credentials in `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`. Keep this demo on localhost and use fictional records.
+
 ## Local setup
 
 Install Node 22, Python 3.12 and Ollama. From the repo root run

@@ -62,14 +62,15 @@ def records(c):
     return data
 
 def lookup(q):
-    choices=['beds','free','used','doctors','hospital','nurses','patients','appointments','departments','services','unknown']
+    choices=['identity','beds','free','used','doctors','hospital','nurses','patients','appointments','departments','services','unknown']
     body=dict(model='qwen3:1.7b',think=False,stream=False,options={'temperature':0,'num_ctx':2048},
-              prompt='Choose a hospital lookup. free means vacant beds, used means occupied beds. For unrelated questions choose unknown. Question: '+q,
+              prompt='Classify only the caller’s request. identity means which hospital they reached. free means space for a patient or vacant beds. used means occupied beds. For unrelated speech or unclear requests choose unknown. Question: '+q,
               format={'type':'string','enum':choices})
     try:
         req=urllib.request.Request('http://127.0.0.1:11434/api/generate',json.dumps(body).encode())
-        with urllib.request.urlopen(req,timeout=20) as r:
-            return json.loads(json.load(r)['response'])
+        with urllib.request.urlopen(req,timeout=4) as r:
+            choice=json.loads(json.load(r)['response'])
+            return choice if choice in choices else 'unknown'
     except (ValueError,OSError,KeyError):
         return 'unknown'
 
@@ -87,7 +88,7 @@ def hour(q):
     if m and 1<=int(m[1])<=12 and int(m[2] or 0)<60:
         return int(m[1])%12+(12 if m[3] in ('pm','in the evening','in the afternoon') else 0)+int(m[2] or 0)/60
 
-def answer(question,previous=''):
+def answer(question,previous='',readonly=False):
     q=re.sub(r'[.,!?₹]','',question.lower()).replace('i c u','icu').replace('x-ray','xray').replace('x ray','xray')
     q=re.sub(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b",lambda m:str('zero one two three four five six seven eight nine ten'.split().index(m[0])),q)
     q=' '.join(q.split()).replace('i c u','icu').replace('m r i','mri')
@@ -98,6 +99,13 @@ def answer(question,previous=''):
         return dict(reply=msg,topic=topic,source=source)
     with connect() as c:
         writing=re.match(r'^(book|reserve|cancel|make|release|change|set|update|add)\b',q)
+        if readonly and writing:
+            return say('Please ask a hospital information question.')
+        def identity():
+            info=dict(c.execute('SELECT * FROM hospital'))
+            return say(f"You're speaking with {info['Hospital']} in {info['Location']}. How can I help?",'hospital')
+        if re.search(r'(?:what|which) hospital (?:is this|am i|are you|i am|have i)|^(?:hello )?(?:what|which) hospital$|hospital.{0,18}name|name of (?:this |the |your )?hospital|who am i (?:speaking|talking)|where have i called|who (?:did|have) i (?:just )?(?:call|called|reach|reached)|who is this|whom am i talking|hospital.*(?:naam|नाम)|(?:कौन|किस|kaun|kis|kon).*hospital',q) or q in ('hello','hi','hey','namaste','नमस्ते','who are you'):
+            return identity()
         if writing: c.execute('BEGIN IMMEDIATE')
         docs=c.execute('SELECT * FROM doctors').fetchall()
         aliases=['heart|cardio','neuro|brain','physician|general doctor','pediatric|paediatric|child','ortho|bone']
@@ -136,20 +144,22 @@ def answer(question,previous=''):
         if has('lab bookings|lab appointments|lab tests booked'):
             total=c.execute("SELECT count(*) FROM labs WHERE status='Confirmed'").fetchone()[0]
             return say(f'{total} lab bookings.')
-        if 'nurs' in q: topic='nurses'
+        if has(r'capacity for|space for|room for|can you accommodate|take another patient'): topic='free'
+        elif 'nurs' in q: topic='nurses'
         elif 'appointment' in q: topic='appointments'
         elif has('visitor|visiting|visit hours|visit a patient'): topic='hospital'
         elif doc or has('doctor|specialist|who works|who is working'): topic='doctors'
         elif has('bed|room|vacan|occupied|occupancy|filled|empty|free|taken|up for grabs') or (previous in ('beds','used','free') and 'available' in q): topic='beds'
-        elif 'patient' in q: topic='patients'
+        elif has(r'\bpatients?\b|how many inpatients'): topic='patients'
         elif has('department|pharmacy|pathology|lab|radiology|billing|icu|emergency') or ('blood test' in q and (hour(q)!=None or has('when|time'))): topic='departments'
         elif has('blood test|xray|ecg|ultrasound|mri|ct scan|ambulance'): topic='services'
         elif has('hospital|open|close|closing|lunch|visit|registration|located|opd|address|timing|when should i come'): topic='hospital'
-        elif previous and (date or has('which|available|how many|what about')): topic=previous
+        elif previous and (date or has(r'^(which ones?|available|how many|what about (now|today|tomorrow))$')): topic=previous
         elif date: topic='doctors'
         else:
             topic=lookup(q)
             source='qwen3:1.7b'
+        if topic=='identity':return identity()
         if topic in ('beds','free','used'):
             import booking
             date=date_for(q)
@@ -175,7 +185,7 @@ def answer(question,previous=''):
                 return say(('That exceeds your budget. ' if budget and int(budget[1])<total else '')+f'The {kind} bed charge is {total} rupees.')
             if has('percent|occupancy'):
                 return say(f'Bed occupancy is {100*sum(b[4]=="Occupied" for b in rows)/len(rows):g} percent.')
-            if has('vacan|unoccupied|empty|free|available|up for grabs|nobody|no patients|without patients'): topic='free'
+            if has('vacan|unoccupied|empty|free|available|up for grabs|nobody|no patients|without patients|space for|room for|beds? left'): topic='free'
             elif has('occupied|filled|taken|in use|booked'): topic='used'
             if topic=='beds': return say(f'There are {len(rows)} beds.','beds')
             status='Vacant' if topic=='free' else 'Occupied'
