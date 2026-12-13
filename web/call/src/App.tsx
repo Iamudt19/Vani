@@ -1,3 +1,4 @@
+import Architecture from './Architecture';
 import Dashboard from './Dashboard';
 import {VaniLogo} from './components/VaniLogo';
 import {Intro,Payment} from './Workspace';
@@ -111,8 +112,8 @@ export function App() {
           <p className="subtitle">CarePlus Hospital · <strong>{status}</strong> · {sessionId} · {providerInfo.tts} ({activeVoice})</p>
         </div>
         <div className="mode-toggle workspace" aria-label="Workspace">
-           {[["call",isLive?"Voice Call · Live":"Voice Call"],["console","Front Desk Console ("+pending+")"],["reception","Reception"],["review","Quality Review"],["","Database"]].map(([key,title])=>
-             <button key={key} className={"btn-pill "+(tab===key?"active":"")} aria-pressed={tab===key} onClick={()=>navigate(key)}>{title}</button>)}
+           {[["call",isLive?"Voice Call · Live":"Voice Call"],["console","Front Desk Console ("+pending+")"],["reception","Reception"],["review","Quality Review"],["","Database"],["architecture","Architecture & Tech Stack"]].map(([key,title])=>
+             <button key={key} className={"btn-pill "+(key==="architecture"?"arch-tab ":"")+(tab===key?"active":"")} aria-pressed={tab===key} onClick={()=>navigate(key)}>{title}</button>)}
         </div>
       </header>
       {tab!=="call"&&isLive&&<div className="live-strip" role="status">Voice call active · {micMuted?"Mic muted":"Mic enabled"}
@@ -120,7 +121,7 @@ export function App() {
          <button className="btn-chip" onClick={()=>navigate("call")}>Return to call</button>
          <button className="btn-chip" onClick={endCall}>End call</button>
       </div>}
-      {tab!=="call"&&<Dashboard view={tab} key={tab}/>}
+      {tab==="architecture"?<Architecture/>:tab!=="call"&&<Dashboard view={tab} key={tab}/>}
       <main className="layout" style={{display:tab==="call"?"grid":"none"}}>
         <section className="call-panel">
         <div className="topbar-actions">

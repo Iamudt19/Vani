@@ -1,0 +1,50 @@
+.workspace .arch-tab {background:#123f40;color:white;font-weight:700}
+.workspace .arch-tab:hover,.workspace .arch-tab.active {background:#086861;color:white}
+.workspace .arch-tab.active {box-shadow:0 0 0 2px #7dd9c3}
+@media(max-width:600px){.workspace .arch-tab{flex-basis:100%;min-height:40px}}
+.arch {color:#172428;line-height:1.6;overflow-wrap:anywhere}
+.arch h1,.arch h2,.arch h3,.arch p,.arch dl,.arch dd,.arch ol {margin:0}
+.arch-intro {padding:clamp(26px,5vw,60px) 0 28px}
+.arch-kicker,.arch-flow li span {font:600 .78rem "JetBrains Mono",monospace;letter-spacing:.09em;text-transform:uppercase;color:#12635d}
+.arch h1 {font-size:clamp(2rem,4.7vw,3.7rem);letter-spacing:-.055em;line-height:1.13;margin:10px 0 16px;outline:none}
+.arch p {color:#42545a;font-size:.96rem;max-width:78ch}
+.arch .arch-intro p {font-size:1.08rem;max-width:70ch}
+.arch h2 {font-size:clamp(1.32rem,2.6vw,1.85rem);letter-spacing:-.035em;line-height:1.3}
+.arch h3 {font-size:1.06rem;margin:20px 0 5px}
+.arch-panel,.arch-flow {padding:clamp(18px,3.2vw,36px);border-radius:24px;margin:0 0 20px;border:1px solid #132d3820;background:#ffffffdb;box-shadow:0 8px 30px #1b383b08}
+.arch-flow {background:linear-gradient(120deg,#10282d,#173e42);color:white}
+.arch-flow p {color:#d0e2e3;font-size:.9rem}
+.arch-switch {display:flex;gap:8px;flex-wrap:wrap;margin-bottom:24px}
+.arch-switch button {border:1px solid #bce2df61;color:white;background:transparent;border-radius:30px;padding:10px 15px;font:inherit;font-size:.86rem;font-weight:600;cursor:pointer}
+.arch-switch button[aria-pressed=true] {background:#bdf6dc;color:#0d3436;border-color:#bdf6dc}
+.arch-switch button:focus-visible {outline:3px solid white;outline-offset:2px}
+.arch-flow ol {list-style:none;display:grid;grid-template-columns:repeat(4,1fr);gap:28px;padding:26px 0 0}
+.arch-flow li {position:relative;border-top:1px solid #aee6cc60;padding-top:12px}
+.arch-flow li span {color:#bdf6dc}
+.arch-flow li:not(:last-child)::after {content:'→';position:absolute;right:0;top:7px;color:#bdf6dc;font-size:1.25rem}
+.arch-flow h3 {margin-top:6px}
+.arch .arch-rows {margin-top:15px}
+.arch-rows>div {display:grid;grid-template-columns:22% 1fr;gap:12px;border-top:1px solid #192e301a;padding:15px 0}
+.arch-rows dt,.arch summary {font-weight:700}
+.arch-rows code {color:#0b635e;font-size:.88rem}
+.arch-rows p {margin-top:4px}
+.arch details {border-top:1px solid #192e301a}
+.arch details:first-of-type {margin-top:20px}
+.arch summary {padding:15px 0;cursor:pointer}
+.arch summary:hover {color:#0b635e}
+@media(max-width:840px){
+ .arch-flow ol {grid-template-columns:1fr 1fr}
+}
+@media(max-width:580px){
+ .arch-flow ol,.arch-rows>div {grid-template-columns:1fr;gap:5px}
+ .arch-flow li {padding-bottom:10px}
+ .arch-flow li:not(:last-child)::after {content:'↓'}
+ .arch-switch button {padding:9px 10px;font-size:.78rem}
+}
+.arch-map{margin:0 0 22px;border:1px solid #cbdcda;border-radius:22px;overflow:hidden;background:#fff}
+.arch-map>div{overflow-x:auto}
+.arch-map img{display:block;width:100%;min-width:840px;height:auto}
+.arch-map figcaption{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:14px 24px;font-size:.86rem;color:#435960}
+.arch-map a{color:#105950;font-weight:700;text-underline-offset:3px}
+.map-hint{display:none}
+@media(max-width:890px){.map-hint{display:inline}}
