@@ -3,9 +3,11 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from functools import lru_cache
 from kokoro_onnx import Kokoro
-import care, booking, services, desk
+import care, booking, services, desk, checkout, delivery
+from dotenv import load_dotenv
 
 root = Path(__file__).resolve().parent
+load_dotenv(root.parents[1]/".env")
 web = root.parents[1] / "web/call/dist"
 if os.getenv('VANI_DB'):
     care.db = Path(os.environ['VANI_DB'])
@@ -30,16 +32,16 @@ def speech(text, voice, speed):
 
 cached_speech = lru_cache(maxsize=32)(speech)
 class Handler(BaseHTTPRequestHandler):
-    def send(self,data,mime):
-        self.send_response(200)
+    def send(self,data,mime,status=200):
+        self.send_response(status)
         self.send_header('Content-Type',mime)
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','no-store')
         self.end_headers()
         self.wfile.write(data)
 
-    def payload(self,obj):
-        self.send(json.dumps(obj).encode(),'application/json')
+    def payload(self,obj,status=200):
+        self.send(json.dumps(obj).encode(),'application/json',status)
 
     def do_GET(self):
         path=self.path.split('?')[0]
@@ -69,13 +71,20 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<size<=8192:
                 return self.send_error(400)
             data=json.loads(self.rfile.read(size))
+            if not isinstance(data,dict):return self.send_error(400)
             sid=data.get('session','')
             if not isinstance(sid,str) or len(sid)>80:return self.send_error(400)
             if self.path=='/api/manual':
                 return self.payload(dict(message=desk.manual(data)))
-            if self.path=='/api/payment':
+            actions={'/api/create-order':'order','/api/verify-payment':'verify','/api/payment-status':'status'}
+            if self.path in actions or self.path=='/api/payment':
+                if self.path in actions:data['action']=actions[self.path]
                 try:return self.payload(desk.payment(sid,data))
-                except Exception:return self.send_error(400)
+                except checkout.RazorpayAuthError:return self.payload(dict(error='Payment authentication failed.'),401)
+                except (KeyError,TypeError,ValueError):return self.payload(dict(error='Invalid payment details or signature.'),400)
+                except Exception as exc:
+                    auth=any(x in str(exc).lower() for x in ('authentication','unauthorized','401'))
+                    return self.payload(dict(error='Payment provider unavailable.'),401 if auth else 500)
             if self.path=='/api/call':
                 desk.call(sid,'start')
                 return self.payload(dict(session=desk.token(sid)[:8]))
@@ -97,7 +106,27 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_error(400)
                 lang=data.get('lang','en')
                 if lang not in ('en','hi','hinglish'):return self.send_error(400)
-                r=desk.route(sid,q,lang) or booking.turn(sid,q,topic,lang)
+                # An already-open demo tab can opt in without losing its hold.
+                upgrade=q.strip().lower().rstrip('.!')=='send real sms' and bool(sid)
+                if upgrade:
+                    with care.connect() as c:
+                        row=c.execute("SELECT state FROM booking_calls WHERE session=? AND expires>?",(sid,booking.stamp())).fetchone()
+                    if not row or json.loads(row[0])['step']!='otp':
+                        return self.payload(booking.result('Use this command at the verification code step.'))
+                    q='resend code'
+                sms=delivery.bind(sid,upgrade or data.get('sms') is True)
+                if sms and not all(os.getenv('TWILIO_'+key) for key in ('ACCOUNT_SID','AUTH_TOKEN','PHONE_NUMBER')):
+                    return self.payload(booking.result('SMS is unavailable. Start a new demo call.'))
+                r=desk.route(sid,q,lang)
+                if not r:
+                    r=booking.turn(sid,q,topic,lang)
+                    if sms:delivery.notify(sid,r,lang)
+                if sms:r.pop('otp',None)
+                if r.get('step')=='otp':
+                    with care.connect() as c:
+                        row=c.execute('SELECT state FROM booking_calls WHERE session=?',(sid,)).fetchone()
+                    if row:r['mobileSuffix']=json.loads(row[0]).get('mobile','')[-4:]
+                r['smsEnabled']=sms
                 return self.payload(desk.record(sid,lang,r))
             if self.path=='/api/voice':
                 text,voice,speed=data['text'],data['voice'],data['speed']
@@ -110,4 +139,5 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400)
 
 if __name__=='__main__':
+    if checkout.enabled():threading.Thread(target=checkout.watch,daemon=True).start()
     ThreadingHTTPServer(('127.0.0.1',int(os.getenv('VANI_PORT','8770'))),Handler).serve_forever()

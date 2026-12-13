@@ -92,7 +92,7 @@ function makeSessionId(): string {
 type RecordsData = Record<string, (string|number|null)[][]>;
 async function post(route:string, body:object, signal?:AbortSignal) {
   const response=await fetch('/api/'+route,{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  if(!response.ok) throw Error(route);
+  if(!response.ok) throw Error((await response.json().catch(()=>null))?.error || 'Request failed.');
   return response;
 }
 
@@ -112,12 +112,19 @@ export function useVoiceCall(){
   const [voice,setVoice]=useState('af_heart');
   const activeVoice=lang==='en'?voice:voice==='am_michael'?'hm_omega':'hf_alpha';
   const [context,setContext]=useState<string[]>([]);
-  const [deposit,setDeposit]=useState<{reference:string;amount:number;razorpay:boolean}|null>(null);
+  const [mobileSuffix,setMobileSuffix]=useState('');
+  const [smsEnabled,setSmsEnabled]=useState(false);
+  const [deposit,setDeposit]=useState<{reference:string;amount:number;razorpay:boolean;link?:string}|null>(null);
   const [paymentNote,setPaymentNote]=useState('');
   async function pay(action:string,extra:object={}){
     if(!deposit)return;
-    const result=await (await post('payment',{session:session.current,reference:deposit.reference,action,...extra})).json();
-    if(result.message){setPaymentNote(result.message);setDeposit(null)}
+    const route=action==='order'?'create-order':action==='verify'?'verify-payment':'payment';
+    const sid=session.current;
+    const result=await (await post(route,{...extra,session:sid,reference:deposit.reference,action})).json();
+    if(result.message && sid===session.current){
+      setPaymentNote(result.message);
+      if(result.state!=='Pending')setDeposit(current=>current?.reference===deposit.reference?null:current)
+    }
     return result;
   }
   const [speed,setSpeed]=useState(.9);
@@ -248,7 +255,7 @@ export function useVoiceCall(){
   function finish(){
     quiet();busy.current=false;listen();
   }
-  async function sendTextTurn(question:string,_lang?:string,replay=false){
+  async function sendTextTurn(question:string,_lang?:string,replay=false,requestSms=false){
     if(!live.current||!question.trim())return;
     if(submitting.current){error('Please wait for the previous response.');return;}
     if(!replay)setHint('');
@@ -273,23 +280,30 @@ export function useVoiceCall(){
     try{
       if(!replay){
         submitting.current=true;setWaiting(true);
-        message('user',step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
-        const result=await (await post('ask',{question,lang,session:session.current,topic:topic.current})).json();
+        message('user',requestSms?'Send code by SMS':step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
+        const result=await (await post('ask',{question,lang,sms:smsEnabled||requestSms,session:session.current,topic:topic.current})).json();
         if(id!==turn.current)return;
         submitting.current=false;setWaiting(false);
+        if(result.smsEnabled || requestSms){setSmsEnabled(true);setSms([])}
+        setMobileSuffix(result.mobileSuffix??'');
         setService(result.service??'Bed');
         if((!step || service!==(result.service??'Bed')) && result.step){verify('');setSms([])}
         setStep(result.step??'');setHold(result.holdUntil??0);
         if(result.step==='type'||result.step==='arrival'){verify('');setSms([])}
         if(result.otp)setSms([{id:'demo',sender:'CarePlus · Demo',message:'Mock verification code '+result.otp,ts:Date.now()}]);
-        if(result.verified){verify('Demo caller');otpError('');setSms([])}
+        if(result.verified){verify(smsEnabled?'SMS verified':'Demo caller');otpError('');setSms([])}
         if(result.booking)setSms([{id:result.booking,sender:'CarePlus · Booking',message:result.reply,ts:Date.now()}]);
         if(result.step!=='otp' && step==='otp' && !result.booking)setSms([]);
         topic.current=result.topic;text=result.reply;
         event=result.event;setContext(result.context??[]);
+        if(result.paidReference){
+          setDeposit(current=>current?.reference===result.paidReference?null:current);
+          setPaymentNote(result.reply);
+        }
+        if(result.link && !result.booking)setDeposit(current=>current?{...current,link:result.link}:null);
         if(result.booking){
           setPaymentNote('');
-          setDeposit(result.deposit?{reference:result.booking,amount:result.deposit,razorpay:result.razorpay}:null);
+          setDeposit(result.deposit?{reference:result.booking,amount:result.deposit,razorpay:result.razorpay,link:result.link}:null);
         }
         const card=result.booking?{title:result.booking,detail:result.state,kind:'confirmed'}:
           result.handoff?{title:result.handoff,detail:result.department,kind:'handoff'}:
@@ -325,7 +339,7 @@ export function useVoiceCall(){
   const latest=useRef(sendTextTurn);
   latest.current=sendTextTurn;
   function endCall(){
-    setHint('');lastReply.current='';setDeposit(null);release();submitting.current=false;setWaiting(false);setStep('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
+    setSmsEnabled(false);setHint('');lastReply.current='';setDeposit(null);release();submitting.current=false;setWaiting(false);setStep('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
     void ctx.current?.close();ctx.current=null;setStatus('ended');
   }
   useEffect(()=>{
@@ -360,13 +374,14 @@ export function useVoiceCall(){
     allowInterrupt.current=!allowInterrupt.current;setBarge(allowInterrupt.current);
     if(busy.current&&!allowInterrupt.current)pause();else listen();
   }
-  return {activeVoice,context,deposit,pay,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
+  return {activeVoice,context,deposit,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
     transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,
     providerInfo:{stt:'browser-speech',tts:'Kokoro'},speechRecognitionSupported:!!Recognition,
     startCall,endCall,toggleMode,sendTextTurn,voice,setVoice,speed,setSpeed,records,
     toggleMicMute(){muted.current=!muted.current;setMuted(muted.current);if(muted.current)pause();else listen()},
     toggleSpeakerMute(){silent.current=!silent.current;setSilent(silent.current);if(silent.current)interrupt()},
     talkToPerson(){void sendTextTurn('Talk to a person')},
+    mobileSuffix,requestSmsCode:()=>sendTextTurn('resend code',undefined,false,true),
     submitKeypadOtp(value:string){
       if(step==='otp')void sendTextTurn(value);
       else otpError('Wait for the verification prompt.');

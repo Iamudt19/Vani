@@ -1180,3 +1180,4 @@ button:disabled {
  .hourly-chart{overflow-x:auto}
 }
 @media(prefers-reduced-motion:reduce){.vani-logo *,.page,.vani-intro-overlay{animation:none!important;transition:none!important;opacity:1!important}}
+.sms-consent{display:flex;align-items:flex-start;gap:8px;font-size:.84rem;line-height:1.45;color:#34556a;margin:8px 0}.sms-consent input{flex:none;width:16px;height:16px;accent-color:#087c72}

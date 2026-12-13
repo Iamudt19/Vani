@@ -46,7 +46,7 @@ export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables
    <section className="console-section"><h2>Connections</h2><div className="systems-grid">
     {[...sections,data.razorpay?"Razorpay · test mode":"Payments · simulation only"].map(s=><div className="system-tile" key={s}>{s}</div>)}
    </div></section>
-   <section className="console-section"><h2>Consultation deposits</h2>
+   <section className="console-section"><h2>Booking deposits</h2>
     {data.payments.length===0?"No demo deposits yet.":data.payments.map(p=><p key={p.reference}>{p.reference} · ₹{p.amount} · {p.state}</p>)}</section>
  </div>;
  return <div className="console-page">

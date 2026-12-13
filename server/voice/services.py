@@ -2,7 +2,7 @@
 import datetime as dt
 import re
 import json
-import secrets
+import delivery
 import care, labs
 
 def setup(c):
@@ -168,8 +168,9 @@ def route(c,sid,d,q):
         c.execute('INSERT OR REPLACE INTO booking_calls VALUES(?,?,?)',(sid,json.dumps(d),now+booking.TTL))
         return booking.result(text,step=step,service=d['service'],**extra)
     def verify():
-        d['code']=str(secrets.randbelow(900000)+100000)
-        return ask('otp','Enter the simulated six digit code shown on the caller phone.',otp=d['code'])
+        code=delivery.issue(c,sid,d)
+        if not code:return ask('mobile','Wait before retrying.',limited=True)
+        return ask('otp','Enter the simulated six digit code shown on the caller phone.',otp=code)
     def review():
         if d['action']=='cancel':text=f"Cancel {d['key']} for {when(d['original'])}?"
         else:
@@ -188,6 +189,8 @@ def route(c,sid,d,q):
     if step=='reference':
         key=reference(q)
         if not key:return ask(step,'What is your booking ID? For example, A zero five, VAN 1001, LAB 1001 or TRIP 1001.')
+        if c.execute('SELECT 1 FROM sms_bookings WHERE reference=?',(key,)).fetchone() and not delivery.real(c,sid):
+            return finish('Start a new call with real SMS enabled to manage this booking.')
         old=existing(c,key)
         if not old:return finish('No active reservation found for that ID.')
         if not old['mobile']:return finish('This older appointment has no verified mobile. Please use the reception dashboard.')
@@ -245,12 +248,17 @@ def route(c,sid,d,q):
         return ask('mobile','What is the 10 digit mobile number? Use fictional details.')
     if step=='mobile':
         number=re.sub(r'\D','',q)
-        if not re.fullmatch(r'(?:91)?[6-9]\d{9}',number) or number[-10:]!=d.get('mobile',number[-10:]):
+        if not re.fullmatch(r'(?:91)?[6-9]\d{9}',number) or (d.get('key') and number[-10:]!=d.get('mobile',number[-10:])):
             return ask(step,'Number not accepted. Please repeat it or say stop.')
         d['mobile']=number[-10:]
         return verify()
     if step=='otp':
-        if re.sub(r'\D','',q)!=d['code']:return ask(step,'Wrong code. Try the code shown on the caller phone.')
+        accepted=delivery.check(c,sid,d,q)
+        if accepted is None:
+            d['step']='mobile'
+            d.pop('code',None)
+            return ask('mobile','Please verify your mobile again.')
+        if not accepted:return ask(step,'Wrong code. Try the code shown on the caller phone.')
         d.pop('code')
         if d['action']=='reschedule':
             response=times('Verified. ')
@@ -259,7 +267,11 @@ def route(c,sid,d,q):
         return review()
     if step=='confirm':
         if q not in ('yes','confirm','yes confirm','yes please','yes confirm it','confirm it'):return review()
+        if delivery.real(c,sid) and not delivery.verified(c,sid,d['mobile']):
+            return ask('mobile','Please verify your mobile again.')
         key=apply(c,d)
+        if key and delivery.real(c,sid):
+            c.execute('INSERT OR IGNORE INTO sms_bookings VALUES(?)',(key,))
         if not key:return finish('The booking or availability changed. No changes made. Please start again.')
         verb={'book':'confirmed','cancel':'cancelled','reschedule':'rescheduled'}[d['action']]
         text=f'{key} {verb}.'

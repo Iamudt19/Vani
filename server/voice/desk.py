@@ -14,6 +14,7 @@ import services
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from server.safety import DeterministicSafetyChecker
+import checkout, delivery
 
 checker = DeterministicSafetyChecker()
 queues = ['Triage nurse line','Billing desk','Diagnostics','OPD front desk','On-call team']
@@ -33,6 +34,7 @@ def setup():
         CREATE TABLE IF NOT EXISTS desk_payments(
           reference TEXT PRIMARY KEY, token TEXT, amount INTEGER, state TEXT, order_id TEXT);
         """)
+        checkout.setup(c)
 
 def token(sid):
     return hashlib.sha256(sid.encode()).hexdigest()[:16]
@@ -58,6 +60,9 @@ def route(sid,q,lang):
             current=c.execute('SELECT state FROM booking_calls WHERE session=?',(sid,)).fetchone()
         if current and json.loads(current[0])['step']=='type' and not red.matched:
             urgent=False
+    if not urgent:
+        answer=payment_question(sid,q,lang)
+        if answer:return answer
     if not urgent and not re.search(r'\b(human|receptionist|talk to a person|call ?back|billing help|pre.approval|speak to staff|transfer me)\b|इंसान से|रिसेप्शनिस्ट',q,re.I):
         return None
     dept=queues[0] if urgent else next((name for pattern,name in [
@@ -94,13 +99,17 @@ def record(sid,lang,r):
         r.update(event=event,context=[service,stage,lang])
         if ref:
             r['state']=active.get('status','Confirmed') if active else 'Cancelled'
-            if active and active['service']=='Doctor':
-                fee=c.execute('SELECT fee FROM appointment_contacts WHERE id=?',(ref,)).fetchone()
-                if fee:
-                    c.execute("INSERT OR IGNORE INTO desk_payments VALUES(?,?,?,'Pending',NULL)",(ref,token(sid),min(fee[0],500)))
-                    r['razorpay']=razor_enabled()
-                    r['deposit']=c.execute("SELECT amount FROM desk_payments WHERE reference=? AND state='Pending'",(ref,)).fetchone()
-                    if r['deposit']: r['deposit']=r['deposit'][0]
+            checkout.prepare(c,token(sid),ref,active,r)
+            sms=active and delivery.verified(c,sid,active['mobile'])
+    if ref and r.get('deposit') and sms and r['razorpay']:
+        try:
+            checkout.link_sms(token(sid),sid,ref)
+            r['reply']+=(' A test payment link was submitted by SMS. After paying, ask me to check payment.' if lang=='en' else ' टेस्ट भुगतान लिंक एसएमएस से भेजा गया। भुगतान के बाद पेमेंट स्टेटस पूछें।')
+        except Exception:
+            r['reply']+=(' Could not send the payment link. Check the caller panel.' if lang=='en' else ' लिंक नहीं भेजा गया। फोन पैनल देखें।')
+        with care.connect() as c:
+            payment_row=checkout.get(c,ref,token(sid))
+            r['link']=payment_row['link_url']
     return r
 
 def console(c):
@@ -119,7 +128,7 @@ def console(c):
           (SELECT count(*) FROM desk_events x WHERE x.token=e.token) AS turns FROM desk_events e
           WHERE id IN (SELECT max(id) FROM desk_events GROUP BY token) ORDER BY id DESC LIMIT 80"""),
         payments=rows("SELECT reference,amount,state FROM desk_payments"),
-        queues=queues,states=states,razorpay=razor_enabled())
+        queues=queues,states=states,razorpay=checkout.enabled())
 
 def manual(d):
     op=d['action']
@@ -162,29 +171,43 @@ def manual(d):
             return key+' · '+state
         raise ValueError
 
-def razor_enabled():
-    return os.getenv('RAZORPAY_KEY_ID','').startswith('rzp_test_') and bool(os.getenv('RAZORPAY_KEY_SECRET'))
-
 def payment(sid,d):
-    ref=d['reference']
+    if not sid:raise ValueError()
+    if d['action']=='sandbox':
+        with care.connect() as c:
+            if delivery.real(c,sid):raise ValueError()
+    return checkout.request(token(sid),d)
+
+
+def payment_question(sid,q,lang):
+    if re.search('how much|cost|charge|fee|price',q,re.I):return
+    if not re.search(r'\b(payment|paid|deposit|pay|bhugtan|paisa|paise)\b|पेमेंट|भुगतान|पैसे',q,re.I):
+        return
+    if re.search(r'billing help|human|staff|transfer|insurance|approval',q,re.I):return
     with care.connect() as c:
-        c.execute('BEGIN IMMEDIATE')
-        row=c.execute("SELECT amount,order_id FROM desk_payments WHERE token=? AND reference=? AND state='Pending'",(token(sid),ref)).fetchone()
-        active=services.existing(c,ref)
-        if not row or not active or active['original']<=booking.stamp():raise ValueError
-        amount,order=row
-        if d['action']=='sandbox':
-            state='Simulated'
-        else:
-            if not razor_enabled():raise ValueError
-            from server.tools.razorpay_checkout import create_razorpay_order, verify_razorpay_signature
-            if d['action']=='order':
-                if not order:
-                    order=create_razorpay_order(amount_paise=amount*100,receipt=ref)['order_id']
-                    c.execute('UPDATE desk_payments SET order_id=? WHERE reference=?',(order,ref))
-                return dict(key=os.environ['RAZORPAY_KEY_ID'],order_id=order,amount=amount*100)
-            if d['action']!='verify' or not order or not verify_razorpay_signature(razorpay_order_id=order,
-               razorpay_payment_id=d['razorpay_payment_id'],razorpay_signature=d['razorpay_signature']):raise ValueError
-            state='Test signature verified'
-        c.execute('UPDATE desk_payments SET state=? WHERE reference=?',(state,ref))
-        return dict(message=state+' · No real payment taken.')
+        row=c.execute('SELECT reference FROM desk_payments WHERE token=? ORDER BY rowid DESC LIMIT 1',(token(sid),)).fetchone()
+        draft=c.execute('SELECT state FROM booking_calls WHERE session=?',(sid,)).fetchone()
+    en=lang=='en'
+    reply='There is no deposit for this call yet.' if en else 'इस कॉल पर कोई भुगतान नहीं है।'
+    extra={}
+    if row:
+        ref=row[0]
+        try:
+            result=payment(sid,dict(reference=ref,action='status'))
+            reply=result['message']
+            if result['paid']:reply=f'{ref}. Your test deposit has been verified. No real money was charged.'
+            elif result['state']=='Pending':reply=f'{ref}. Payment is still pending. Ask me to check again after checkout.'
+            if not en:
+                reply=ref+(' टेस्ट भुगतान सत्यापित है।' if result['paid'] else ' टेस्ट भुगतान सत्यापित नहीं है।')
+            if result['paid']:extra.update(paidReference=ref)
+            elif result['state']=='Pending' and re.search('resend|send.*link|फिर से',q,re.I):
+                checkout.link_sms(token(sid),sid,ref)
+                reply='Payment link submitted by SMS.' if en else 'लिंक एसएमएस से भेजा गया।'
+                with care.connect() as c:
+                    extra.update(link=checkout.get(c,ref,token(sid))['link_url'])
+        except Exception:
+            reply='I could not verify or resend right now. Please check again in a minute.' if en else 'अभी जाँच नहीं हो सकी। एक मिनट बाद फिर पूछें।'
+    if draft:
+        d=json.loads(draft[0])
+        extra.update(service=d.get('service','Bed'),step=d['step'],holdUntil=d.get('expires'))
+    return booking.result(reply,**extra)

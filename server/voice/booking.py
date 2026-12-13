@@ -2,7 +2,7 @@
 import datetime as dt
 import json
 import re
-import secrets
+import delivery
 import care, services, conversation
 
 TTL = 600
@@ -12,6 +12,7 @@ ACTIVE = "('On Hold','Reserved','Pending approval','Admitted')"
 def setup():
     with care.connect() as c:
         services.setup(c)
+        delivery.setup(c)
         c.executescript("""
         CREATE TABLE IF NOT EXISTS bookings(
             id TEXT PRIMARY KEY, bed TEXT REFERENCES beds, arrival INTEGER, departure INTEGER,
@@ -73,6 +74,12 @@ def records(c):
         'SELECT id,bed,status,patient,mobile,arrival,days,total,age,departure,expires FROM bookings ORDER BY rowid DESC'):
         history.append([key,bed,status,name,'••••••'+mobile[-4:] if mobile else '—',display(start),n,total,age,display(end),
                         display(expiry) if status=='On Hold' else '—','At reception' if status in ('Reserved','Admitted','Discharged') else '—'])
+    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desk_payments'").fetchone():
+        payments=c.execute("SELECT reference,amount,state FROM desk_payments ORDER BY rowid DESC").fetchall()
+        data['payments']=[['Booking','Test deposit (₹)','Status'],*payments]
+        states={ref:state for ref,_,state in payments}
+        for row in history[1:]:
+            if row[0] in states:row[-1]=states[row[0]]
     data['bookings']=history
     return data
 
@@ -229,7 +236,9 @@ def turn(sid,question,previous,lang='en'):
     elif lang!='en' and step in ('age','mobile','otp') and not info:
         clean=language.normalize(question,step)
     r=process_turn(sid,clean,previous,lang,info)
-    if r.pop('localized',False):return r
+    if r.pop('localized',False):
+        r['detour']=True
+        return r
     return language.translate(r,lang)
 
 def process_turn(sid,question,previous,lang='en',info=None):
@@ -242,6 +251,12 @@ def process_turn(sid,question,previous,lang='en',info=None):
         expire(c)
         if row and row[1]<=stamp(): return result('Your session expired. Please start a new booking.')
         d=json.loads(row[0]) if row else None
+        if d and d['step']=='otp' and q in ('resend','resend otp','resend code','फिर से भेजें'):
+            code=delivery.issue(c,sid,d)
+            if code:
+                c.execute('UPDATE booking_calls SET state=? WHERE session=?',(json.dumps(d),sid))
+            return result('Please wait before requesting another code.',otp=code,step='otp',
+                          service=d.get('service','Bed'),holdUntil=d.get('expires'),limited=not code)
         if d:
             decision=conversation.control(c,sid,d,q,lang,info)
             if isinstance(decision,dict):return decision
@@ -306,20 +321,33 @@ def advance(c,sid,d,q):
     elif step=='mobile':
         mobile=re.sub(r'\D','',q)
         if not re.fullmatch(r'(?:91)?[6-9]\d{9}',mobile):return ask('Invalid number. ')
-        d.update(mobile=mobile[-10:],step='otp',code=str(100000+secrets.randbelow(900000)))
-        return ask(otp=d['code'])
+        d.update(mobile=mobile[-10:])
+        code=delivery.issue(c,sid,d)
+        if not code:return ask(limited=True)
+        d['step']='otp'
+        return ask(otp=code)
     elif step=='otp':
-        if re.sub(r'\D','',q)!=d['code']:return ask('Invalid code. ')
+        accepted=delivery.check(c,sid,d,q)
+        if accepted is None:
+            d['step']='mobile'
+            d.pop('code',None)
+            return ask()
+        if not accepted:return ask('Invalid code. ')
         d.pop('code')
         d['step']='confirm'
         return ask(verified=True)
     elif step=='confirm':
         if q not in ('yes','confirm','confirm it','yes confirm','yes confirm it','yes please','i confirm','confirm booking','yes book it'):return ask()
+        if delivery.real(c,sid) and not delivery.verified(c,sid,d['mobile']):
+            d['step']='mobile'
+            return ask()
         status='Pending approval' if d['kind'] in ('ICU','Emergency') else 'Reserved'
         ok=c.execute("""UPDATE bookings SET patient=?,age=?,mobile=?,status=?,expires=NULL
             WHERE id=? AND session=? AND status='On Hold' AND expires>?""",
             (d['name'],d['age'],d['mobile'],status,d['id'],sid,stamp())).rowcount
         c.execute('DELETE FROM booking_calls WHERE session=?',(sid,))
         if not ok:return result('Your hold expired. Please start again.')
+        if delivery.real(c,sid):
+            c.execute('INSERT OR IGNORE INTO sms_bookings VALUES(?)',(d['id'],))
         return result(f"{d['id']}. Bed {d['bed']} "+('reserved. Pay at reception.' if status=='Reserved' else 'requested. Waiting for staff approval.'),booking=d['id'])
     return ask()

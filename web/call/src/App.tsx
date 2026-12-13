@@ -14,7 +14,7 @@ const DEMO_UTTERANCES = [
 
 export function App() {
   const {
-    activeVoice,context,deposit,paymentNote,pay,
+    activeVoice,context,deposit,paymentNote,pay,smsEnabled,setSmsEnabled,mobileSuffix,requestSmsCode,
     playing,barge,toggleBarge,hint,interrupt,lang, changeLanguage, service, waiting, step, holdUntil, records, voice, setVoice, speed, setSpeed, sessionId,
     status,
     mode,
@@ -157,6 +157,10 @@ export function App() {
             {showJudgeProof ? "Hide Call Details" : "Show Call Details"}
           </button>
         </div>
+          <label className="sms-consent">
+            <input type="checkbox" disabled={waiting || (isLive && (smsEnabled || step==='otp' || step==='confirm'))} checked={smsEnabled} onChange={e=>setSmsEnabled(e.target.checked)}/>
+            <span><strong>Send real SMS</strong> · {smsEnabled?"On for this call. Codes and test payment links go to your +91 number.":"Off. Demo codes appear here only."} Messaging charges may apply.</span>
+          </label>
           <div className="call-controls">
             {!isLive ? (
               <button type="button" className="btn-primary" onClick={() => {stopPreview();startCall()}}>
@@ -239,7 +243,7 @@ export function App() {
           <div ref={transcriptRef} className="transcript-box">
             {transcripts.length === 0 ? (
               <p className="placeholder">
-                Demo only. No real ambulance dispatch or SMS. Use fictional details only. Click <strong>Start Voice Call</strong> and speak into your mic, type below, or click a Journey button.
+                No real ambulance dispatch. Use fictional patient details. {smsEnabled?"Use your own mobile for SMS.":"SMS is simulated."} Click <strong>Start Voice Call</strong> and speak into your mic, type below, or click a Journey button.
               </p>
             ) : (
               transcripts.map((t) => (
@@ -366,7 +370,7 @@ export function App() {
           )}
         </section>
 
-        <aside className="phone-panel" aria-label="Mock Phone OTP Panel">
+        <aside className="phone-panel" aria-label="Caller verification and payment">
           <div className="phone-frame">
             <div className="phone-notch" />
             <div className="phone-header">
@@ -376,6 +380,14 @@ export function App() {
               </span>
             </div>
 
+            {isLive && step==="otp" && <div className="sms-bubble">
+              <p>{smsEnabled?"Check your SMS.":"Demo mode. No SMS was sent."}</p>
+              {mobileSuffix && <button type="button" className="btn-mini" disabled={waiting}
+                onClick={()=>{setOtpInput("");void requestSmsCode()}}>
+                {smsEnabled?"Resend SMS":"Send real SMS"} to +91 ••••••{mobileSuffix}
+              </button>}
+              <small> Use only your own number. SMS charges may apply.</small>
+            </div>}
             <form onSubmit={handleOtpSubmit} style={{ display: "flex", gap: "6px" }}>
               <input
                 type="password"
@@ -403,7 +415,7 @@ export function App() {
 
             <div className="sms-list">
               {smsList.length === 0 ? (
-                <p className="sms-empty">Your demo code and booking receipts appear here.</p>
+                <p className="sms-empty">{smsEnabled?"Check your phone for the SMS code. Enter it here.":"Your demo code and booking receipts appear here."}</p>
               ) : (
                 smsList.map((sms) => (
                   <div key={sms.id} className="sms-bubble">
@@ -414,7 +426,7 @@ export function App() {
               )}
             </div>
 
-            {deposit&&<Payment {...deposit} pay={pay}/>}
+            {deposit&&<Payment key={deposit.reference} {...deposit} sms={smsEnabled} pay={pay} check={()=>sendTextTurn('Check payment status')}/>}
             {paymentNote&&<div role="status">{paymentNote}</div>}
           </div>
         </aside>

@@ -61,7 +61,7 @@ def create_razorpay_order(
                 "amount": amt,
                 "currency": clean_currency,
                 "receipt": clean_receipt,
-            }
+            }, timeout=8
         )
     except razorpay.errors.BadRequestError as exc:
         msg = str(exc)

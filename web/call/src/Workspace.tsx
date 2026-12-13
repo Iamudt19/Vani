@@ -17,29 +17,45 @@ export function Intro({close}:{close:()=>void}){
  </div>
 }
 
-export function Payment({amount,reference,razorpay,pay}:{amount:number;reference:string;razorpay:boolean;pay:(action:string,extra?:object)=>Promise<any>}){
+type PaymentProps={
+ amount:number;reference:string;razorpay:boolean;sms:boolean;link?:string;
+ pay:(action:string,extra?:object)=>Promise<any>;check:()=>void
+};
+
+export function Payment({amount,reference,razorpay,pay,sms,link,check}:PaymentProps){
  const [note,setNote]=useState('');
  const [busy,setBusy]=useState(false);
+ const [ordered,setOrdered]=useState(false);
  async function checkout(real:boolean){
    setBusy(true);setNote('');
+   const finish=(message:string)=>{setNote(message);setBusy(false)};
    try{
-     if(!real){await pay('sandbox');return}
+     if(!real){await pay('sandbox');setBusy(false);return}
      const order=await pay('order');
+     setOrdered(true);
      if(!window.Razorpay)await new Promise<void>((ok,fail)=>{
        const script=document.createElement('script');script.src='https://checkout.razorpay.com/v1/checkout.js';
-       script.onload=()=>ok();script.onerror=fail;document.head.append(script);
+       script.onload=()=>ok();script.onerror=()=>fail(Error('Checkout could not load.'));document.head.append(script);
      });
-     if(!window.Razorpay)throw Error();
-     new window.Razorpay({...order,currency:'INR',name:'CarePlus test',handler:(data:object)=>{
-       pay('verify',data).catch(()=>setNote('Could not verify test payment.'));
-     }}).open();
-   }catch{setNote('Checkout unavailable. No payment confirmed.')}
-   finally{setBusy(false)}
+     if(!window.Razorpay)throw Error('Checkout unavailable.');
+     let submitted=false;
+     const modal=new window.Razorpay({...order,name:'CarePlus test',
+       modal:{ondismiss:()=>{if(!submitted)finish('Checkout closed. Payment unconfirmed.')} },
+       handler:async(data:object)=>{
+         submitted=true;
+         try{const result=await pay('verify',data);finish(result.message)}
+         catch{finish('Could not verify. Check payment status before retrying.')}
+       }});
+     modal.on('payment.failed',()=>{setNote('Payment failed. Retry in the checkout or close it.')});
+     modal.open();
+   }catch(e){finish(e instanceof Error?e.message:'Checkout unavailable.')}
  }
- return <div className="sms-bubble">Demo deposit · {reference} · ₹{amount}
-   <p><button className="btn-mini" disabled={busy} onClick={()=>checkout(false)}>Simulate deposit</button></p>
-   {razorpay&&<button className="btn-mini" disabled={busy} onClick={()=>checkout(true)}>Razorpay test checkout</button>}
-   {note}
+ return <div className="sms-bubble">Test deposit · {reference} · ₹{amount}
+   {!sms&&!ordered&&<p><button className="btn-mini" disabled={busy} onClick={()=>checkout(false)}>Simulate deposit</button></p>}
+   {link?<p><a href={link} target="_blank" rel="noreferrer">Open the same Razorpay test link</a>. Say “resend payment link” if needed.</p>:
+     razorpay&&<button className="btn-mini" disabled={busy} onClick={()=>checkout(true)}>Razorpay test checkout</button>}
+   <button className="btn-mini" disabled={busy} onClick={check}>Check payment status</button>
+   <div role="status">{note}</div>
  </div>
 }
-declare global{interface Window{Razorpay?:new(options:object)=>{open():void}}}
+declare global{interface Window{Razorpay?:new(options:object)=>{open():void;on:(event:string,cb:()=>void)=>void}}}

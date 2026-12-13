@@ -1,12 +1,23 @@
 # Vani
 
-The React call client uses the CarePlus SQLite demo, Chrome speech recognition, local Kokoro and optional Ollama Qwen3 1.7B lookup routing. Use fictional data only. Chrome may send microphone audio online. This is a single-user demo. Mock OTP does not authenticate callers. There is no real transfer, billing, emergency triage or messaging service.
+The React call client uses the CarePlus SQLite demo, Chrome speech recognition, local Kokoro and optional Ollama Qwen3 1.7B lookup routing. Use fictional data only. Chrome may send microphone audio online. This is a single-user demo. Mock OTP does not authenticate callers. There is no real transfer, billing or emergency triage. Real SMS requires explicit opt-in.
 
 ## Unified workspace
 
 Open [Vani](http://127.0.0.1:8770/) in Chrome. You can switch to Reception, the staff console, call reviews or the database during a call. The default client in `web/call` uses `server/voice/careplus.sqlite`. Future reservations appear in Reception and count toward occupancy during their scheduled stay. The console and reviews use activity recorded since the unified workspace was installed.
 
 Handovers create local queue entries. Deposits simulate payment by default. Optional Razorpay test checkout requires the Python SDK and test credentials in `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`. Keep this demo on localhost and use fictional records.
+
+## SMS and test checkout
+
+Keep the server on localhost. Put `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` (E.164), `RAZORPAY_KEY_ID` (test) and `RAZORPAY_KEY_SECRET` in a private, ignored repo-root `.env`. Restart after changes. The public checkout key is returned with the order. No frontend secret is required.
+
+1. For browser checkout leave **Send real SMS** off. Start a call, book a doctor, enter the mock code, confirm and select **Razorpay test checkout**.
+2. For phone checkout enable **Send real SMS** before the call. Use a consenting Indian mobile number. [Twilio trial rules](https://www.twilio.com/docs/usage/tutorials/how-to-use-your-free-trial-account) can require verified recipients, country eligibility or a paid account for custom messages. If you reached the OTP step in demo mode, select **Send real SMS** beside the masked number or type “send real SMS” in the call. This replaces the demo code. Enter the SMS code on the keypad within five minutes. Five incorrect attempts invalidate it. Say “resend code” after a minute. SMS may incur charges.
+3. Confirm the booking. Eligible bookings create a test deposit for the smaller of ₹500 and the booking fee. Staff approval requests are excluded. SMS mode uses one hosted Razorpay link for an hour. Use the same link in the caller panel if needed. Say “resend payment link” after a minute.
+4. Say “check payment status” in that call. The server checks Razorpay and updates SQLite. Pending payments are also checked every 30 seconds while Vani is running. Check **Database → payments** or **Front Desk Console → Booking deposits**. A booking can be confirmed while its deposit is pending.
+
+The local API accepts `session` and booking `reference` via JSON POST on `/api/create-order`, `/api/verify-payment` and `/api/payment-status`. Amounts are derived from SQLite. Verification also takes the three [Razorpay Standard Checkout](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/) callback fields. HMAC verification and provider capture checks run on the server. Hosted link payments are verified by fetching the link and payment directly. Run `.venv/bin/python tests/test_checkout.py` for offline tests.
 
 ## Local setup
 
@@ -25,7 +36,7 @@ Click Start Voice Call. Try “When can I meet a heart specialist?” or “How 
 
 ## Bed reservations
 
-Use only fictional details. Say “Book a private bed”, “now” or “tomorrow at 10 AM”, then “two days”. The server assigns a 10-minute exclusive hold for the requested interval. Provide a name, age and fictional 10-digit Indian mobile number. Enter the simulated code from Caller Phone or say it. Confirm after reviewing the estimate. Payment is at reception. ICU and emergency requests await staff approval. No real SMS, payments or clinical workflow are involved.
+Use only fictional details. Say “Book a private bed”, “now” or “tomorrow at 10 AM”, then “two days”. The server assigns a 10-minute exclusive hold for the requested interval. Provide a name, age and fictional 10-digit Indian mobile number. Enter the simulated code from Caller Phone or say it. Confirm after reviewing the estimate. Payment is at reception. ICU and emergency requests await staff approval. SMS is simulated unless you opt in. Razorpay is in test mode.
 
 Cancel a draft by saying “cancel” or ending the call. Say “cancel booking VAN-1001” in the same call to cancel a submitted reservation. Otherwise use Database → Bookings. Future bookings affect their own time interval. The Beds table shows current status. Admissions require the arrival time to have passed. To release an occupied bed use Beds → Discharge, then Cleaned. Staff controls have no authentication. Keep the demo local.
 
@@ -35,7 +46,7 @@ Run `.venv/bin/python tests/test_care.py` for isolated checks. Set VANI_DB and V
 
 ## Doctor visits, scheduled transport and changes
 
-Start a browser call and choose Book an appointment or Book an ambulance. Doctor slots last 30 minutes within the sample doctor's working hours. Scheduled local rides use two fictional vehicles, one hour each, at ₹1,000 per trip. This simulation does not dispatch vehicles, deliver SMS or handle emergencies. Use fictional data only.
+Start a browser call and choose Book an appointment or Book an ambulance. Doctor slots last 30 minutes within the sample doctor's working hours. Scheduled local rides use two fictional vehicles, one hour each, at ₹1,000 per trip. This simulation does not dispatch vehicles or handle emergencies. Use fictional data only.
 
 Provide a name, demo mobile and the code displayed in Caller Phone. Say confirm after reviewing the estimate. Appointments and rides recheck availability on confirmation. Say “Cancel booking” or “Reschedule booking”, supply the reference (A05, TRIP-1001 or VAN-1001), verify the original mobile and confirm. Rescheduling changes the start time and retains the service duration. Say “stop” to abandon a change. Booking IDs are examples.
 
