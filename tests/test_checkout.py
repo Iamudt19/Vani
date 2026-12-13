@@ -62,7 +62,12 @@ def run():
         assert not desk.payment(sid,dict(action='status',reference=ref))['paid']
         link.update(status='paid',amount_paid=50000,payments=[dict(amount=50000,status='captured',payment_id='pay_link')])
         api.payment.fetch.return_value=dict(id='pay_link',amount=50000,currency='INR',order_id='order_link',status='captured',captured=True)
-        assert ask(sid,'verify payment')['paidReference']==ref
+        receipt=ask(sid,'verify payment')
+        assert receipt['paidReference']==ref
+        assert receipt['reply']==f'{ref}. Your test deposit of 500 rupees has been verified.'
+        for lang in ('hi','hinglish'):
+            message=desk.payment_question(sid,'payment status',lang)['reply']
+            assert '500' in message and 'असली पैसे' not in message
         with care.connect() as c:
             assert c.execute('select state,payment_id from desk_payments where reference=?',(ref,)).fetchone()==('Test paid','pay_link')
         assert 'no deposit' in ask('other','payment status')['reply']
@@ -112,11 +117,24 @@ def run():
         result=ask(sid,'9876543214')
         assert result['step']=='mobile' and 'Twilio Console' in result['reply']
         assert 'minute' not in result['reply'] and 'otp' not in result
+        with patch.dict(os.environ,TWILIO_VERIFY_SERVICE_SID='VAfixture'),patch.object(delivery,'verify_service') as factory:
+            verify=factory.return_value
+            verify.verifications.create.return_value=MagicMock(status='pending',sid='VEtest')
+            check=verify.verification_checks.create
+            check.return_value=MagicMock(status='pending',sid='VEtest',to='+919876543215')
+            for q in ('book an appointment with Sharma','yes','Test Caller','9876543215'):
+                r=ask('verify',q)
+            assert r['step']=='otp' and 'otp' not in r
+            verify.verifications.create.assert_called_once_with(to='+919876543215',channel='sms')
+            assert ask('verify','111111')['step']=='otp'
+            check.return_value.status='approved'
+            assert ask('verify','222222')['verified']
+            check.assert_called_with(verification_sid='VEtest',code='222222')
         print('Checkout and SMS checks passed')
 
 
 if __name__=='__main__':
-    with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,RAZORPAY_KEY_ID='rzp_test_fixture',
+    with tempfile.TemporaryDirectory() as tmp,patch("payment_email.configured",return_value=False),patch.dict(os.environ,RAZORPAY_KEY_ID='rzp_test_fixture',
         RAZORPAY_KEY_SECRET=os.urandom(16).hex(),TWILIO_AUTH_TOKEN=os.urandom(16).hex()):
         care.db=Path(tmp)/'checkout.sqlite'
         run()

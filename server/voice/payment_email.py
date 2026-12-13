@@ -1,0 +1,154 @@
+"""Gmail SMTP delivery for confirmed, pending Razorpay test deposits."""
+from email.message import EmailMessage
+import os
+import re
+import smtplib
+import ssl
+import threading
+import time
+from pathlib import Path
+from dotenv import dotenv_values
+
+import booking
+import care
+import checkout
+
+# Keep candidate addresses out of the database and out of staff logs.
+pending={}
+lock=threading.Lock()
+
+
+def address(text):
+    text=text.strip().rstrip('.।')
+    if re.search(r'[\r\n]',text):return
+    if '@' not in text:
+        text=re.sub(r'^(?:my email(?: address)? is|मेरा ईमेल है) +','',text,flags=re.I)
+        for word,char in [('at(?: the rate)?|एट','@'),('dot|डॉट','.'),('underscore','_'),('dash','-'),('plus','+')]:
+            text=re.sub(r'\s+(?:'+word+r')\s+',char,text,flags=re.I)
+        text=text.lower()
+    if len(text)>254 or '..' in text:return
+    if re.fullmatch(r"[a-zA-Z0-9_+%-][a-zA-Z0-9._+%-]{0,63}@(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}",text):
+        if '.@' not in text:return text
+
+
+def settings():
+    # Read local changes at booking time so initial setup doesn't interrupt a call.
+    values=dotenv_values(Path(__file__).resolve().parents[2]/'.env')
+    def setting(name):
+        return (os.getenv(name) or values.get(name) or '').strip()
+    return setting('GMAIL_ADDRESS'),setting('GMAIL_APP_PASSWORD').replace(' ','')
+
+
+def configured():
+    sender,password=settings()
+    return bool(address(sender) and password)
+
+
+def send(to,ref,amount,url):
+    sender,password=settings()
+    msg=EmailMessage()
+    msg['From']=sender
+    msg['To']=to
+    msg['Subject']=f'Vani test payment link for booking {ref}'
+    msg.set_content(f'Your booking reference is {ref}.\n\n'
+                    f'Open Razorpay to complete your INR {amount} test deposit:\n{url}\n\n'
+                    'This is a test payment. No money will be charged. '
+                    'Return to your Vani call and say "Check payment status".\n'
+                    'If you did not request this email, ignore it.')
+    with smtplib.SMTP_SSL('smtp.gmail.com',465,context=ssl.create_default_context(),timeout=10) as smtp:
+        smtp.login(sender,password)
+        if smtp.send_message(msg):raise smtplib.SMTPException('Recipient refused')
+
+
+def clear(owner):
+    with lock:pending.pop(owner,None)
+
+
+def offer(owner,ref,amount,lang):
+    with lock:
+        pending[owner]=(ref,'',time.monotonic()+600)
+    text=(f'You can pay a deposit of {amount} rupees through a link I’ll email you, or pay at reception. Which would you prefer?'
+          if lang=='en' else f'आप ईमेल लिंक से {amount} रुपये एडवांस दे सकते हैं या रिसेप्शन पर भुगतान कर सकते हैं। आप क्या पसंद करेंगे?')
+    return booking.result(text,step='payment-choice',service='Payment')
+
+
+def start(owner,ref,lang):
+    with lock:
+        pending[owner]=(ref,None,time.monotonic()+600)
+    return booking.result('What email address should I send the payment link to? You can say it or type it.'
+                          if lang=='en' else 'टेस्ट पेमेंट लिंक किस ईमेल पर भेजूँ? ईमेल बोलें, टाइप करें या स्किप कहें।',
+                          step='email',service='Payment')
+
+
+def route(owner,q,lang):
+    en=lang=='en'
+    value=q.strip().lower().rstrip('?.!।')
+    with lock:
+        for key,(_,_,expiry) in list(pending.items()):
+            if expiry<=time.monotonic():pending.pop(key)
+        current=pending.get(owner)
+    reception=bool(re.search(r"^(?:pay )?(?:at )?(?:the )?reception$|(?:pay|payment|cash).*\breception\b|^cash$|^pay later$|रिसेप्शन|reception par",value)) and '@' not in value
+    if reception and not re.search(r'\b(can|could|how|already|paid|not|never)\b',value):
+        with care.connect() as c:
+            row=c.execute('SELECT reference FROM desk_payments WHERE token=? ORDER BY rowid DESC LIMIT 1',(owner,)).fetchone()
+            if row:
+                ref=current[0] if current else row[0]
+                selected=c.execute("UPDATE desk_payments SET preference='Reception' WHERE reference=? AND token=? AND state='Pending'",(ref,owner)).rowcount
+                if selected:
+                    clear(owner)
+                    return booking.result('Of course. Your booking is confirmed. You can pay at reception when you arrive.' if en else 'ठीक है। आपकी बुकिंग पक्की है। आप आने पर रिसेप्शन पर भुगतान कर सकते हैं।',receptionReference=ref)
+        return
+    if not current:
+        if not re.search(r'\b(?:email|e-mail|mail)\b.*\blink\b|\blink\b.*\bemail\b|ईमेल.*लिंक',value):return
+        with care.connect() as c:
+            row=c.execute("SELECT reference FROM desk_payments WHERE token=? AND state='Pending' AND order_id IS NULL ORDER BY rowid DESC LIMIT 1",(owner,)).fetchone()
+        if not row:return booking.result('There is no pending link for this call.' if en else 'इस कॉल का कोई बकाया लिंक नहीं है।')
+        if not configured():return booking.result('Gmail is not configured. Use checkout in the caller panel.' if en else 'ईमेल उपलब्ध नहीं है। फोन पैनल में भुगतान करें।')
+        return start(owner,row[0],lang)
+    ref,to,expiry=current
+    if '@' not in value and re.search(r'payment status|paid|received.*payment|check.*payment|not.*payment|done.*payment|payment.*done|how much|भुगतान हुआ|पेमेंट स्टेटस',value):
+        clear(owner)
+        return
+    if re.search(r'^(can|could|may) i pay.*reception',value):
+        return booking.result('Yes. Would you like to pay at reception or use an email link?' if en else 'हाँ। रिसेप्शन पर भुगतान करेंगे या ईमेल लिंक चाहिए?',step='payment-choice',service='Payment')
+    if value in ('skip','skip email','skip payment','no thanks','no thank you','स्किप','छोड़ो'):
+        return route(owner,'pay at reception',lang)
+    if value in ('cancel','stop'):
+        clear(owner)
+        return booking.result('Email skipped. Your booking is unchanged.' if en else 'ईमेल नहीं भेजा। बुकिंग बनी हुई है।')
+    if value in ('thanks','thank you','bye','धन्यवाद'):
+        clear(owner)
+        return booking.result('Your booking is confirmed. You can pay when you arrive.' if en else 'बुकिंग पक्की है। आप आने पर भुगतान कर सकते हैं।')
+    if not to and value in ('no','no link','no email','नहीं','nahi'):
+        return route(owner,'pay at reception',lang)
+    if not to and value in ('yes','हाँ','haan','yes please'):
+        return booking.result('Would you like an email link, or will you pay at reception?' if en else 'ईमेल लिंक चाहिए या रिसेप्शन पर भुगतान करेंगे?',step='payment-choice',service='Payment')
+    if '@' not in value and not re.search(r'\s(at|एट)\s',value) and (re.search(r'\b(link|online|email|e-mail|mail)\b|लिंक|ईमेल',value) or value in ('no','नहीं','nahi')):
+        return start(owner,ref,lang)
+    if to and value in ('yes','yes please','confirm','send','send it','yes send it','हाँ','हां','haan','भेज दो'):
+        with lock:
+            if pending.pop(owner,None)!=current:return booking.result('Please request the link again.')
+        if not configured():return booking.result('Gmail is not configured. Use the caller panel.')
+        try:
+            checkout.deliver_link(owner,ref,lambda amount,url:send(to,ref,amount,url))
+            with care.connect() as c:
+                c.execute("UPDATE desk_payments SET preference='Email' WHERE token=? AND reference=? AND state='Pending'",(owner,ref))
+            reply='I’ve sent the payment link to your email. When you’re ready, you can ask me to check the payment.' if en else 'ईमेल भेज दिया है। भुगतान के बाद पेमेंट स्टेटस पूछें।'
+        except smtplib.SMTPAuthenticationError:
+            reply='Gmail sign-in failed. Check the sender address and app password.' if en else 'जीमेल लॉगिन असफल रहा।'
+        except Exception:
+            reply='I could not confirm email delivery. Use the caller panel or ask to email the link again in a minute.' if en else 'ईमेल की पुष्टि नहीं हुई। फोन पैनल देखें या एक मिनट बाद कोशिश करें।'
+        with care.connect() as c:
+            link=c.execute('SELECT link_url,amount FROM desk_payments WHERE reference=? AND token=?',(ref,owner)).fetchone()
+        return booking.result(reply,link=link[0] if link else None,linkReference=ref,amount=link[1] if link else None)
+    if '@' not in q and re.search(r'\b(payment status|paid|book|appointment|beds?|staff|receptionist|reschedule)\b',value):
+        clear(owner)
+        return
+    if to=='' and not address(q):
+        return booking.result('Please say email link or pay at reception.' if en else 'ईमेल लिंक या रिसेप्शन कहें।',step='payment-choice',service='Payment')
+    candidate=address(q)
+    with lock:pending[owner]=(ref,candidate,expiry)
+    if not candidate:
+        return booking.result('Please type the full email address or say skip.' if en else 'पूरा ईमेल टाइप करें या स्किप कहें।',step='email',service='Payment')
+    return booking.result('Is the email address on screen correct? Say yes to send the link, or give me the correct address.' if en else 'स्क्रीन पर ईमेल जाँचें। भेजने के लिए हाँ बोलें या सही ईमेल डालें।',
+                          step='email-confirm',service='Payment',emailPreview=candidate)

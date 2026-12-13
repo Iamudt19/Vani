@@ -14,7 +14,7 @@ import services
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from server.safety import DeterministicSafetyChecker
-import checkout, delivery
+import checkout, delivery, payment_email
 
 checker = DeterministicSafetyChecker()
 queues = ['Triage nurse line','Billing desk','Diagnostics','OPD front desk','On-call team']
@@ -41,6 +41,7 @@ def token(sid):
 
 def call(sid,event):
     if not sid:return
+    if event=='end':payment_email.clear(token(sid))
     now=booking.stamp()
     with care.connect() as c:
         if event=='end':
@@ -61,7 +62,11 @@ def route(sid,q,lang):
         if current and json.loads(current[0])['step']=='type' and not red.matched:
             urgent=False
     if not urgent:
-        answer=payment_question(sid,q,lang)
+        with care.connect() as c:
+            active_step=c.execute("SELECT json_extract(state,'$.step') FROM booking_calls WHERE session=? AND expires>?",(sid,booking.stamp())).fetchone()
+        if active_step and active_step[0]=='confirm' and re.search(r'\b(pay|payment|paid|reception|link)\b|भुगतान|रिसेप्शन',q,re.I):
+            return booking.result('No payment is needed to confirm. After booking, you can choose a payment link or pay at reception. Shall I confirm the booking?' if lang=='en' else 'बुकिंग के बाद लिंक या रिसेप्शन पर भुगतान कर सकते हैं। क्या बुकिंग पक्की करूँ?',step='confirm')
+        answer=(None if active_step else payment_email.route(token(sid),q,lang)) or payment_question(sid,q,lang)
         if answer:return answer
     if not urgent and not re.search(r'\b(human|receptionist|talk to a person|call ?back|billing help|pre.approval|speak to staff|transfer me)\b|इंसान से|रिसेप्शनिस्ट',q,re.I):
         return None
@@ -101,7 +106,10 @@ def record(sid,lang,r):
             r['state']=active.get('status','Confirmed') if active else 'Cancelled'
             checkout.prepare(c,token(sid),ref,active,r)
             sms=active and delivery.verified(c,sid,active['mobile'])
-    if ref and r.get('deposit') and sms and r['razorpay']:
+    if ref and r.get('deposit') and r['razorpay'] and payment_email.configured():
+        prompt=payment_email.offer(token(sid),ref,r['deposit'],lang)
+        r.update(step=prompt['step'],service='Payment',reply=r['reply']+' '+prompt['reply'])
+    elif ref and r.get('deposit') and sms and r['razorpay']:
         try:
             checkout.link_sms(token(sid),sid,ref)
             r['reply']+=(' A test payment link was submitted by SMS. After paying, ask me to check payment.' if lang=='en' else ' टेस्ट भुगतान लिंक एसएमएस से भेजा गया। भुगतान के बाद पेमेंट स्टेटस पूछें।')
@@ -127,7 +135,7 @@ def console(c):
         reviews=rows("""SELECT substr(token,1,8) AS session,at,language,service,stage,source,reference,latency,
           (SELECT count(*) FROM desk_events x WHERE x.token=e.token) AS turns FROM desk_events e
           WHERE id IN (SELECT max(id) FROM desk_events GROUP BY token) ORDER BY id DESC LIMIT 80"""),
-        payments=rows("SELECT reference,amount,state FROM desk_payments"),
+        payments=rows("SELECT reference,amount,state,preference FROM desk_payments"),
         queues=queues,states=states,razorpay=checkout.enabled())
 
 def manual(d):
@@ -180,7 +188,7 @@ def payment(sid,d):
 
 
 def payment_question(sid,q,lang):
-    if re.search('how much|cost|charge|fee|price',q,re.I):return
+    if re.search('how much|cost|charge|fee|price',q,re.I) and not re.search(r'\b(pay|paid|deposit)\b',q,re.I):return
     if not re.search(r'\b(payment|paid|deposit|pay|bhugtan|paisa|paise)\b|पेमेंट|भुगतान|पैसे',q,re.I):
         return
     if re.search(r'billing help|human|staff|transfer|insurance|approval',q,re.I):return
@@ -195,12 +203,20 @@ def payment_question(sid,q,lang):
         try:
             result=payment(sid,dict(reference=ref,action='status'))
             reply=result['message']
-            if result['paid']:reply=f'{ref}. Your test deposit has been verified. No real money was charged.'
-            elif result['state']=='Pending':reply=f'{ref}. Payment is still pending. Ask me to check again after checkout.'
+            if result['paid']:reply=f"{ref}. {result['message']}"
+            elif result['state']=='Pending':
+                reply=('Payment is pending. You chose to pay at reception.' if result.get('preference')=='Reception'
+                       else 'Payment is still pending. Your booking is confirmed. You can use the link or pay at reception.')
+            elif result['state']=='Expired':reply='The payment link has expired. You can pay at reception.'
+            if result['state']=='Pending' and re.search('how much',q,re.I):
+                reply=f"The online deposit is {result['amount']} rupees. You can also pay at reception."
             if not en:
-                reply=ref+(' टेस्ट भुगतान सत्यापित है।' if result['paid'] else ' टेस्ट भुगतान सत्यापित नहीं है।')
+                reply=ref+(f"। आपका {result['amount']} रुपये का टेस्ट भुगतान सत्यापित हो गया है।" if result['paid'] else ' भुगतान अभी बाकी है।')
             if result['paid']:extra.update(paidReference=ref)
+            elif result['state']=='Pending' and result.get('preference')=='Reception' and not re.search('resend|send.*link|फिर से',q,re.I):
+                extra.update(receptionReference=ref)
             elif result['state']=='Pending' and re.search('resend|send.*link|फिर से',q,re.I):
+                if payment_email.configured():return payment_email.start(token(sid),ref,lang)
                 checkout.link_sms(token(sid),sid,ref)
                 reply='Payment link submitted by SMS.' if en else 'लिंक एसएमएस से भेजा गया।'
                 with care.connect() as c:

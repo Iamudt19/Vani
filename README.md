@@ -10,7 +10,7 @@ Handovers create local queue entries. Deposits simulate payment by default. Opti
 
 ## SMS and test checkout
 
-Keep the server on localhost. Put `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` (E.164), `RAZORPAY_KEY_ID` (test) and `RAZORPAY_KEY_SECRET` in a private, ignored repo-root `.env`. Restart after changes. The public checkout key is returned with the order. No frontend secret is required.
+Keep the server on localhost. Put `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` (E.164), `RAZORPAY_KEY_ID` (test) and `RAZORPAY_KEY_SECRET` in a private, ignored repo-root `.env`. Set `TWILIO_VERIFY_SERVICE_SID` to your six-digit Verify service (VA…) to let Twilio issue and validate booking codes. Without it Vani sends its own code via Messaging. Payment links still use Messaging and require separate sender permissions. Restart after changes. The public checkout key is returned with the order. No frontend secret is required.
 
 1. For browser checkout leave **Send real SMS** off. Start a call, book a doctor, enter the mock code, confirm and select **Razorpay test checkout**.
 2. For phone checkout enable **Send real SMS** before the call. Use a consenting Indian mobile number. [Twilio trial rules](https://www.twilio.com/docs/usage/tutorials/how-to-use-your-free-trial-account) can require verified recipients, country eligibility or a paid account for custom messages. If you reached the OTP step in demo mode, select **Send real SMS** beside the masked number or type “send real SMS” in the call. This replaces the demo code. Enter the SMS code on the keypad within five minutes. Five incorrect attempts invalidate it. Say “resend code” after a minute. SMS may incur charges.
@@ -18,6 +18,12 @@ Keep the server on localhost. Put `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TW
 4. Say “check payment status” in that call. The server checks Razorpay and updates SQLite. Pending payments are also checked every 30 seconds while Vani is running. Check **Database → payments** or **Front Desk Console → Booking deposits**. A booking can be confirmed while its deposit is pending.
 
 The local API accepts `session` and booking `reference` via JSON POST on `/api/create-order`, `/api/verify-payment` and `/api/payment-status`. Amounts are derived from SQLite. Verification also takes the three [Razorpay Standard Checkout](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/) callback fields. HMAC verification and provider capture checks run on the server. Hosted link payments are verified by fetching the link and payment directly. Run `.venv/bin/python tests/test_checkout.py` for offline tests.
+
+## Gmail payment links
+
+In the private repository-root `.env`, set `GMAIL_ADDRESS` to your sender address and `GMAIL_APP_PASSWORD` to a Google App Password. Enable 2-Step Verification and create one at [Google App Passwords](https://myaccount.google.com/apppasswords). Never use your regular Google password. Restart Vani after saving. Gmail uses SMTP over TLS on port 465.
+
+With both settings present, Vani asks for the customer's email after confirming an eligible booking. Type it or say “demo dot user at gmail dot com”. Check the address on screen, then choose **Send email**, correct it, or choose **Skip email**. The address is kept temporarily in memory. A Gmail acceptance means the message was submitted, not that it arrived. Email replaces automatic payment-link SMS while Twilio still handles OTPs. Use “email payment link” to request a resend after one minute. Once a separate Standard Checkout order exists, continue with that order. Leave both Gmail settings empty to retain the previous delivery options.
 
 ## Local setup
 

@@ -135,6 +135,7 @@ export function useVoiceCall(){
   const [verifyError,otpError]=useState('');
   const session=useRef('');
   const [service,setService]=useState('Bed');
+  const [emailPreview,setEmailPreview]=useState('');
   const [step,setStep]=useState('');
   const [holdUntil,setHold]=useState(0);
   function release(){
@@ -280,7 +281,7 @@ export function useVoiceCall(){
     try{
       if(!replay){
         submitting.current=true;setWaiting(true);
-        message('user',requestSms?'Send code by SMS':step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
+        message('user',step.startsWith('email')?'Email response':requestSms?'Send code by SMS':step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
         const result=await (await post('ask',{question,lang,sms:smsEnabled||requestSms,session:session.current,topic:topic.current})).json();
         if(id!==turn.current)return;
         submitting.current=false;setWaiting(false);
@@ -288,19 +289,27 @@ export function useVoiceCall(){
         setMobileSuffix(result.mobileSuffix??'');
         setService(result.service??'Bed');
         if((!step || service!==(result.service??'Bed')) && result.step){verify('');setSms([])}
+        setEmailPreview(result.emailPreview??'');
         setStep(result.step??'');setHold(result.holdUntil??0);
         if(result.step==='type'||result.step==='arrival'){verify('');setSms([])}
         if(result.otp)setSms([{id:'demo',sender:'CarePlus · Demo',message:'Mock verification code '+result.otp,ts:Date.now()}]);
         if(result.verified){verify(smsEnabled?'SMS verified':'Demo caller');otpError('');setSms([])}
-        if(result.booking)setSms([{id:result.booking,sender:'CarePlus · Booking',message:result.reply,ts:Date.now()}]);
+        if(result.booking)setSms([{id:result.booking,sender:'CarePlus · Booking',message:result.booking+' · '+result.state,ts:Date.now()}]);
         if(result.step!=='otp' && step==='otp' && !result.booking)setSms([]);
         topic.current=result.topic;text=result.reply;
         event=result.event;setContext(result.context??[]);
+        if(result.receptionReference){
+          setDeposit(null);
+          setPaymentNote("Pay at reception · Payment pending");
+        }
         if(result.paidReference){
           setDeposit(current=>current?.reference===result.paidReference?null:current);
           setPaymentNote(result.reply);
         }
-        if(result.link && !result.booking)setDeposit(current=>current?{...current,link:result.link}:null);
+        if(result.link && !result.booking){
+          setPaymentNote('');
+          setDeposit(current=>current?{...current,link:result.link}:result.linkReference?{reference:result.linkReference,amount:result.amount,razorpay:true,link:result.link}:null);
+        }
         if(result.booking){
           setPaymentNote('');
           setDeposit(result.deposit?{reference:result.booking,amount:result.deposit,razorpay:result.razorpay,link:result.link}:null);
@@ -339,7 +348,7 @@ export function useVoiceCall(){
   const latest=useRef(sendTextTurn);
   latest.current=sendTextTurn;
   function endCall(){
-    setSmsEnabled(false);setHint('');lastReply.current='';setDeposit(null);release();submitting.current=false;setWaiting(false);setStep('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
+    setSmsEnabled(false);setHint('');lastReply.current='';setDeposit(null);release();submitting.current=false;setWaiting(false);setStep('');setEmailPreview('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
     void ctx.current?.close();ctx.current=null;setStatus('ended');
   }
   useEffect(()=>{
@@ -374,7 +383,7 @@ export function useVoiceCall(){
     allowInterrupt.current=!allowInterrupt.current;setBarge(allowInterrupt.current);
     if(busy.current&&!allowInterrupt.current)pause();else listen();
   }
-  return {activeVoice,context,deposit,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
+  return {emailPreview,activeVoice,context,deposit,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
     transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,
     providerInfo:{stt:'browser-speech',tts:'Kokoro'},speechRecognitionSupported:!!Recognition,
     startCall,endCall,toggleMode,sendTextTurn,voice,setVoice,speed,setSpeed,records,

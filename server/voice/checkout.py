@@ -19,7 +19,7 @@ locks=[threading.RLock() for _ in range(64)]
 
 def setup(c):
     fields={row[1] for row in c.execute('PRAGMA table_info(desk_payments)')}
-    for key in ('link_id','link_url','payment_id','paid_at','sms_id','link_ref','sent_at'):
+    for key in ('link_id','link_url','payment_id','paid_at','sms_id','link_ref','sent_at','preference'):
         if key not in fields:
             c.execute(f'ALTER TABLE desk_payments ADD COLUMN {key} TEXT')
     c.execute('CREATE UNIQUE INDEX IF NOT EXISTS payment_id_unique ON desk_payments(payment_id)')
@@ -58,8 +58,14 @@ def get(c,ref,owner):
 
 
 def status(p):
-    return dict(reference=p['reference'],state=p['state'],paid=p['state']=='Test paid',
-                message=f"{p['reference']} deposit: {p['state']}. No real charge.")
+    state=p['state']
+    paid=state=='Test paid' and bool(p['payment_id'] and p['paid_at'])
+    message=(f"Your test deposit of {p['amount']} rupees has been verified." if paid else
+             'Payment is pending.' if state=='Pending' else
+             'Demo only. No payment was collected.' if state=='Simulated' else
+             'Payment has not been verified. Please check with reception.')
+    return dict(reference=p['reference'],state=state,paid=paid,message=message,
+                amount=p['amount'],preference=p.get('preference'))
 
 
 def reconcile(p,payment_id=None):
@@ -136,12 +142,12 @@ def request(owner,data):
         raise ValueError()
 
 
-def link_sms(owner,sid,ref):
+def deliver_link(owner,ref,deliver,sid=None):
     with locks[hash(ref)%len(locks)]:
         with care.connect() as c:
             p=get(c,ref,owner)
             active=services.existing(c,ref)
-            if (not active or not delivery.verified(c,sid,active['mobile']) or p['order_id']
+            if (not active or (sid and not delivery.verified(c,sid,active['mobile'])) or p['order_id']
                 or p['state']!='Pending' or time.time()-int(p['sent_at'] or 0)<60):raise ValueError()
         if p['link_id'] and reconcile(p)['state']!='Pending':raise ValueError()
         if not p['link_id']:
@@ -157,9 +163,17 @@ def link_sms(owner,sid,ref):
                           (p['link_id'],p['link_url'],key,ref))
         with care.connect() as c:
             c.execute('UPDATE desk_payments SET sent_at=? WHERE reference=?',(int(time.time()),ref))
-        msg=delivery.send(active['mobile'],f"Vani TEST deposit INR {p['amount']}. No real charge. {p['link_url']}")
-        with care.connect() as c:
-            c.execute('UPDATE desk_payments SET sms_id=? WHERE reference=?',(msg,ref))
+        if sid:
+            msg=delivery.send(active['mobile'],f"Vani TEST deposit INR {p['amount']}. No real charge. {p['link_url']}")
+            with care.connect() as c:
+                c.execute('UPDATE desk_payments SET sms_id=? WHERE reference=?',(msg,ref))
+        else:
+            deliver(p['amount'],p['link_url'])
+
+
+def link_sms(owner,sid,ref):
+    if not sid:raise ValueError()
+    deliver_link(owner,ref,None,sid)
 
 
 def watch():

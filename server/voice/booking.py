@@ -168,7 +168,7 @@ def prompt(d):
     step=d['step']
     if step=='confirm':
         return (f"{d['name']}, age {d['age']}. {d['kind']} bed {d['bed']}, {display(d['arrival'])}, "
-                f"for {d['days']} days. Estimated bed charges {d['total']} rupees, payable at reception. "
+                f"for {d['days']} days. Estimated bed charges {d['total']} rupees. "
                 +('Staff approval required. ' if d['kind'] in ('ICU','Emergency') else '')+
                 'Say confirm to submit or cancel to release.')
     return {
@@ -177,8 +177,8 @@ def prompt(d):
       'days':'How many days, from 1 to 30?',
       'name':'What is the patient’s full name?',
       'age':'How old is the patient?',
-      'mobile':'What is the 10 digit mobile number? Use fictional details.',
-      'otp':'Enter the six digit demo code from the caller phone, or say it aloud.'
+      'mobile':'What’s your 10-digit mobile number?',
+      'otp':'Please enter the six-digit code shown in the caller panel.'
     }[step]
 
 def parse_arrival(q):
@@ -245,6 +245,9 @@ def process_turn(sid,question,previous,lang='en',info=None):
     q=' '.join(question.lower().translate(str.maketrans('','','.,!?')).split()).replace('i c u','icu')
     words='zero one two three four five six seven eight nine ten eleven twelve'.split()
     q=re.sub(r'\b('+'|'.join(words)+r')\b',lambda m:str(words.index(m[0])),q)
+    try:approved=delivery.approval(sid,q)
+    except RuntimeError:
+        return result('Twilio could not check the code. Try again shortly.',step='otp',localized=True)
     with care.connect() as c:
         c.execute('BEGIN IMMEDIATE')
         row=c.execute('SELECT state,expires FROM booking_calls WHERE session=?',(sid,)).fetchone()
@@ -264,14 +267,14 @@ def process_turn(sid,question,previous,lang='en',info=None):
         if not d and conversation.target(q) and re.search(r'\b(get|make|arrange|schedule)\b',q) and not re.search(r'\b(cancel|reschedule|book)\b',q):
             q='book '+q
         if not d or 'service' in d:
-            reply=services.route(c,sid,d,q)
+            reply=services.route(c,sid,d,q,approved)
             if reply:return reply
         if d or (re.search(r'\b(book|reserve|need|want|booking)\b',q) and re.search(r'\b(bed|room)\b',q) and not re.search(r"\b(cancel|not|never|don't|dont)\b",q)):
             if not sid: return result('Start a voice call to book a bed.')
-            return advance(c,sid,d or {'step':'type'},q)
+            return advance(c,sid,d or {'step':'type'},q,approved)
     return care.answer(question,previous)
 
-def advance(c,sid,d,q):
+def advance(c,sid,d,q,approved=None):
     def ask(prefix='',**extra):
         text=conversation.remember(d,prefix+prompt(d))
         c.execute('INSERT OR REPLACE INTO booking_calls VALUES(?,?,?)',(sid,json.dumps(d),d.get('expires',stamp()+TTL)))
@@ -327,7 +330,7 @@ def advance(c,sid,d,q):
         d['step']='otp'
         return ask(otp=code)
     elif step=='otp':
-        accepted=delivery.check(c,sid,d,q)
+        accepted=delivery.check(c,sid,d,q,approved)
         if accepted is None:
             d['step']='mobile'
             d.pop('code',None)
@@ -349,5 +352,5 @@ def advance(c,sid,d,q):
         if not ok:return result('Your hold expired. Please start again.')
         if delivery.real(c,sid):
             c.execute('INSERT OR IGNORE INTO sms_bookings VALUES(?)',(d['id'],))
-        return result(f"{d['id']}. Bed {d['bed']} "+('reserved. Pay at reception.' if status=='Reserved' else 'requested. Waiting for staff approval.'),booking=d['id'])
+        return result(f"{d['id']}. Bed {d['bed']} "+('reserved.' if status=='Reserved' else 'requested. Waiting for staff approval.'),booking=d['id'])
     return ask()

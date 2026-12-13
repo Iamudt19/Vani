@@ -51,8 +51,8 @@ export function Payment({amount,reference,razorpay,pay,sms,link,check}:PaymentPr
    }catch(e){finish(e instanceof Error?e.message:'Checkout unavailable.')}
  }
  return <div className="sms-bubble">Test deposit · {reference} · ₹{amount}
-   {!sms&&!ordered&&<p><button className="btn-mini" disabled={busy} onClick={()=>checkout(false)}>Simulate deposit</button></p>}
-   {link?<p><a href={link} target="_blank" rel="noreferrer">Open the same Razorpay test link</a>. Say “resend payment link” if needed.</p>:
+   {!sms&&!ordered&&!link&&<p><button className="btn-mini" disabled={busy} onClick={()=>checkout(false)}>Simulate deposit</button></p>}
+   {link?<p><a href={link} target="_blank" rel="noreferrer">Open Razorpay test link</a>. Say “resend payment link” if needed.</p>:
      razorpay&&<button className="btn-mini" disabled={busy} onClick={()=>checkout(true)}>Razorpay test checkout</button>}
    <button className="btn-mini" disabled={busy} onClick={check}>Check payment status</button>
    <div role="status">{note}</div>

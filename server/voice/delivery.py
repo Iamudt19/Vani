@@ -55,18 +55,49 @@ def issue(c,sid,d):
         return None
     c.execute('INSERT INTO sms_limits VALUES(?,?)',(target,now))
     c.execute('UPDATE sms_calls SET verified=NULL WHERE session=?',(sid,))
+    d.pop('verification_sid',None)
+    d['use_verify']=bool(os.getenv('TWILIO_VERIFY_SERVICE_SID'))
+    if d['use_verify']:
+        code=secrets.token_hex(24)  # Internal challenge nonce, never sent to the caller.
     d.update(code=digest(sid,code),deadline=now+300,attempts=0,recipient=key)
     return code
 
 
-def check(c,sid,d,q):
+def verify_service():
+    from twilio.rest import Client
+    from twilio.http.http_client import TwilioHttpClient
+    client=Client(os.environ['TWILIO_ACCOUNT_SID'],os.environ['TWILIO_AUTH_TOKEN'],
+                  http_client=TwilioHttpClient(timeout=8))
+    return client.verify.v2.services(os.environ['TWILIO_VERIFY_SERVICE_SID'])
+
+
+def approval(sid,q):
+    """Check a pending challenge outside the SQLite write lock."""
+    digits=re.sub(r'\D','',q)
+    if len(digits)!=6 or not os.getenv('TWILIO_VERIFY_SERVICE_SID'):return
+    with care.connect() as c:
+        row=c.execute('SELECT state FROM booking_calls WHERE session=? AND expires>?',(sid,time.time())).fetchone()
+    if not row:return
+    d=json.loads(row[0])
+    if d['step']!='otp' or not d.get('verification_sid') or d['deadline']<=time.time() or d['attempts']>=5:return
+    try:
+        result=verify_service().verification_checks.create(verification_sid=d['verification_sid'],code=digits)
+    except Exception as exc:
+        if getattr(exc,'status',None)==404:return
+        raise RuntimeError('Verification unavailable') from None
+    if result.status=='approved' and result.sid==d['verification_sid'] and result.to=='+91'+d['mobile']:
+        return d['code']
+
+
+def check(c,sid,d,q,approved=None):
     digits=re.sub(r'\D','',q)
     if 'deadline' not in d:
         return not real(c,sid) and digits==d['code']
     if time.time()>=d['deadline'] or d['attempts']>=5:
         return None
     d['attempts']+=1
-    if not hmac.compare_digest(digest(sid,digits),d['code']):
+    candidate=(approved or '') if d.get('use_verify') else digest(sid,digits)
+    if not hmac.compare_digest(candidate,d['code']):
         return False if d['attempts']<5 else None
     c.execute('UPDATE sms_calls SET verified=? WHERE session=?',(d['recipient'],sid))
     return True
@@ -97,11 +128,11 @@ def notify(sid,r,lang):
     code=r.pop('otp',None)
     en=lang=='en'
     if r.get('detour') and not code:
-        if r.get('step')=='otp' and ('demo code' in r['reply'] or 'simulated' in r['reply'] or 'पैनल' in r['reply']):
+        if r.get('step')=='otp' and ('caller panel' in r['reply'] or 'demo code' in r['reply'] or 'simulated' in r['reply'] or 'पैनल' in r['reply']):
             r['reply']='Enter the code sent by SMS.' if en else 'एसएमएस का कोड डालें।'
         return
     if r.get('step')=='mobile':
-        r['reply']=('Please give your 10 digit Indian mobile number for verification by SMS.' if en else
+        r['reply']=('What’s your 10-digit mobile number? I’ll text you a verification code.' if en else
                     'एसएमएस के लिए अपना दस अंकों का मोबाइल नंबर बताएं।')
         if r.pop('limited',False):
             r['reply']=('SMS limit reached. Wait at least a minute before retrying.' if en else 'एसएमएस सीमा पूरी हुई। कुछ देर बाद कोशिश करें।')
@@ -118,7 +149,14 @@ def notify(sid,r,lang):
                 return
             state=json.loads(row[0])
         try:
-            send(state['mobile'],f'Vani verification code: {code}. Expires in 5 minutes. Enter only in Vani. Do not share.')
+            if state.get('use_verify'):
+                challenge=verify_service().verifications.create(to='+91'+state['mobile'],channel='sms')
+                if challenge.status!='pending' or not challenge.sid:raise RuntimeError()
+                with care.connect() as c:
+                    c.execute("UPDATE booking_calls SET state=json_set(state,'$.verification_sid',?) WHERE session=? AND json_extract(state,'$.code')=?",
+                              (challenge.sid,sid,digest(sid,code)))
+            else:
+                send(state['mobile'],f'Vani verification code: {code}. Expires in 5 minutes. Enter only in Vani. Do not share.')
         except Exception as exc:
             with care.connect() as c:
                 state.update(step='mobile',prompt='Repeat the mobile number.')
@@ -126,6 +164,8 @@ def notify(sid,r,lang):
                 c.execute("UPDATE booking_calls SET state=? WHERE session=? AND json_extract(state,'$.code')=?",
                           (json.dumps(state),sid,digest(sid,code)))
             reason={
+                60238:'Twilio blocked verification for this destination. Check Verify permissions.',
+                60203:'Too many code requests. Please wait before retrying.',
                 21608:'Ask the Twilio account owner to verify this mobile number in the Twilio Console before trying again.',
                 21408:'Twilio SMS is disabled for this destination.',
                 21211:'Check the mobile number.',

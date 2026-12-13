@@ -14,7 +14,7 @@ const DEMO_UTTERANCES = [
 
 export function App() {
   const {
-    activeVoice,context,deposit,paymentNote,pay,smsEnabled,setSmsEnabled,mobileSuffix,requestSmsCode,
+    emailPreview,activeVoice,context,deposit,paymentNote,pay,smsEnabled,setSmsEnabled,mobileSuffix,requestSmsCode,
     playing,barge,toggleBarge,hint,interrupt,lang, changeLanguage, service, waiting, step, holdUntil, records, voice, setVoice, speed, setSpeed, sessionId,
     status,
     mode,
@@ -159,7 +159,7 @@ export function App() {
         </div>
           <label className="sms-consent">
             <input type="checkbox" disabled={waiting || (isLive && (smsEnabled || step==='otp' || step==='confirm'))} checked={smsEnabled} onChange={e=>setSmsEnabled(e.target.checked)}/>
-            <span><strong>Send real SMS</strong> · {smsEnabled?"On for this call. Codes and test payment links go to your +91 number.":"Off. Demo codes appear here only."} Messaging charges may apply.</span>
+            <span><strong>Send real SMS</strong> · {smsEnabled?"On for this call. Verification codes go to your +91 number.":"Off. Demo codes appear here only."} Messaging charges may apply.</span>
           </label>
           <div className="call-controls">
             {!isLive ? (
@@ -232,7 +232,19 @@ export function App() {
             <summary>Hospital context · Live records</summary>
             {records.hospital?.slice(1).map(([k,v])=><div className="rule-row" key={String(k)}><span className="rule-label">{k}</span><span className="rule-detail">{v}</span></div>)}
           </details>
-          {step && <div role="status" style={{background:"#e6f6f3",padding:12,borderRadius:10}}>
+          {step==="payment-choice" && <div className="email-review" role="status">
+            <strong>Booking confirmed. How would you like to pay?</strong>
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Email me the link")}>Email payment link</button>
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Pay at reception")}>Pay at reception</button>
+          </div>}
+          {step.startsWith("email") && <div className="email-review" role="status">
+            <strong>{emailPreview?"Send the test payment link to this address?":"Where should we email the payment link?"}</strong>
+            {emailPreview && <><div>{emailPreview}</div>
+              <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("yes")}>Send email</button>
+              <button className="btn-chip" disabled={waiting} onClick={()=>{setDraft(emailPreview);void sendTextTurn("change email")}}>Edit address</button></>}
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("skip")}>Skip email</button>
+          </div>}
+          {step && step!=="payment-choice" && !step.startsWith("email") && <div role="status" style={{background:"#e6f6f3",padding:12,borderRadius:10}}>
             <strong>{service} booking · {step==="otp"?"Verify mobile":step}</strong>
             {holdUntil>0 && <> · Hold ends at {new Date(holdUntil*1000).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"})} IST</>}
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Cancel")}>Stop this request</button>
@@ -243,7 +255,7 @@ export function App() {
           <div ref={transcriptRef} className="transcript-box">
             {transcripts.length === 0 ? (
               <p className="placeholder">
-                No real ambulance dispatch. Use fictional patient details. {smsEnabled?"Use your own mobile for SMS.":"SMS is simulated."} Click <strong>Start Voice Call</strong> and speak into your mic, type below, or click a Journey button.
+                Demo hospital. No real ambulance dispatch. {smsEnabled?"Use your own mobile for SMS.":"SMS is simulated."} Click <strong>Start Voice Call</strong> and speak into your mic, type below, or click a Journey button.
               </p>
             ) : (
               transcripts.map((t) => (
@@ -272,7 +284,8 @@ export function App() {
               type="text"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              placeholder={isLive ? "Type a test utterance (measures t0 -> t_audio)..." : "Start call first..."}
+              inputMode={step.startsWith("email")?"email":"text"}
+              placeholder={step.startsWith("email")?"name@example.com":isLive ? "Type your question or answer…" : "Start call first..."}
               disabled={!isLive}
             />
             <button type="submit" disabled={waiting || !isLive || !draft.trim()}>
@@ -299,7 +312,7 @@ export function App() {
 
           <details>
             <summary style={{cursor:"pointer"}}>CarePlus records &amp; voice settings</summary>
-            <p>Fictional data · Confirm to reserve · Payment at reception · Chrome may process microphone audio online.</p>
+            <p>Demo hospital · Pay by link or at reception · Chrome may process microphone audio online.</p>
             <p>Try “repeat that”, “speak slower”, “wait” or “end call”. Use headphones if your microphone picks up replies.</p>
             <p>{records.beds?.filter(row=>row[5]==="Vacant").length} physically vacant · {records.beds?.filter(row=>row[4]==="Reserved").length} reserved · {records.beds?.filter(row=>row[4]==="Occupied").length} occupied · Times in India · Prices in rupees</p>
             {Object.entries(records).map(([key,rows])=> <details key={key}>
@@ -426,7 +439,7 @@ export function App() {
               )}
             </div>
 
-            {deposit&&<Payment key={deposit.reference} {...deposit} sms={smsEnabled} pay={pay} check={()=>sendTextTurn('Check payment status')}/>}
+            {deposit&&step!=="payment-choice"&&!step.startsWith("email")&&<Payment key={deposit.reference} {...deposit} sms={smsEnabled} pay={pay} check={()=>sendTextTurn('Check payment status')}/>}
             {paymentNote&&<div role="status">{paymentNote}</div>}
           </div>
         </aside>

@@ -4,7 +4,7 @@ type Ticket={id:number;session:string;at:number;department:string;reason:string;
 type Review={session:string;at:number;language:string;service:string;stage:string;source:string;reference:string;latency:number;turns:number};
 export type Summary={
   live:number;hourly:number[];median:number|null;states:string[];queues:string[];
-  handoffs:Ticket[];reviews:Review[];payments:{reference:string;amount:number;state:string}[];razorpay:boolean
+  handoffs:Ticket[];reviews:Review[];payments:{reference:string;amount:number;state:string;preference?:string}[];razorpay:boolean
 };
 type Tables=Record<string,(string|number|null)[][]>;
 const clock=(t:number)=>new Date(t*1000).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"});
@@ -47,7 +47,7 @@ export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables
     {[...sections,data.razorpay?"Razorpay · test mode":"Payments · simulation only"].map(s=><div className="system-tile" key={s}>{s}</div>)}
    </div></section>
    <section className="console-section"><h2>Booking deposits</h2>
-    {data.payments.length===0?"No demo deposits yet.":data.payments.map(p=><p key={p.reference}>{p.reference} · ₹{p.amount} · {p.state}</p>)}</section>
+    {data.payments.length===0?"No demo deposits yet.":data.payments.map(p=><p key={p.reference}>{p.reference} · ₹{p.amount} · {p.state}{p.state==="Pending"&&p.preference?" · "+p.preference:""}</p>)}</section>
  </div>;
  return <div className="console-page">
    <div className="console-stats">

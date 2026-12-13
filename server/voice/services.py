@@ -139,7 +139,7 @@ def apply(c,d):
         c.execute("UPDATE bookings SET arrival=?,departure=? WHERE id=?",(t,t+86400*d['days'],key))
     return key
 
-def route(c,sid,d,q):
+def route(c,sid,d,q,approved=None):
     import booking
     now=booking.stamp()
     if not d:
@@ -170,7 +170,7 @@ def route(c,sid,d,q):
     def verify():
         code=delivery.issue(c,sid,d)
         if not code:return ask('mobile','Wait before retrying.',limited=True)
-        return ask('otp','Enter the simulated six digit code shown on the caller phone.',otp=code)
+        return ask('otp','Please enter the six-digit code shown in the caller panel.',otp=code)
     def review():
         if d['action']=='cancel':text=f"Cancel {d['key']} for {when(d['original'])}?"
         else:
@@ -203,7 +203,7 @@ def route(c,sid,d,q):
         if care.date_for(q):
             d['pickup_day']=str(care.date_for(q))
             d['requested_time']=booking.parse_arrival(q)
-        return ask('pickup','What is the pickup address? Use a fictional local address.')
+        return ask('pickup','Where should the ambulance pick you up?')
     if step=='pickup':
         if len(q)<3:return ask(step,'Please repeat the pickup address.')
         d['pickup']=q[:80].title()
@@ -245,7 +245,7 @@ def route(c,sid,d,q):
         name=re.sub(r"^(?:my name is|patient name is|the patient is|i am) ",'',q)
         if not re.fullmatch(r"[a-zऀ-ॿ][a-zऀ-ॿ '-]{1,59}",name):return ask(step,'Please repeat the patient name.')
         d['name']=name.title()
-        return ask('mobile','What is the 10 digit mobile number? Use fictional details.')
+        return ask('mobile','What’s your 10-digit mobile number?')
     if step=='mobile':
         number=re.sub(r'\D','',q)
         if not re.fullmatch(r'(?:91)?[6-9]\d{9}',number) or (d.get('key') and number[-10:]!=d.get('mobile',number[-10:])):
@@ -253,7 +253,7 @@ def route(c,sid,d,q):
         d['mobile']=number[-10:]
         return verify()
     if step=='otp':
-        accepted=delivery.check(c,sid,d,q)
+        accepted=delivery.check(c,sid,d,q,approved)
         if accepted is None:
             d['step']='mobile'
             d.pop('code',None)

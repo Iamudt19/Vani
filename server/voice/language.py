@@ -91,14 +91,14 @@ PROMPTS={
 'test':('कौन सी जाँच चाहिए? जैसे सीबीसी, ब्लड शुगर, थायराइड, एमआरआई या एक्सरे।','कौन सा test book करना है? जैसे CBC, blood sugar, thyroid, MRI या X-ray.'),
 'doctor':('किस डॉक्टर से मिलना है? जैसे डॉक्टर शर्मा।','कौन से doctor का appointment चाहिए?'),
 'purpose':('क्या यह तय समय की सवारी है या आपातकाल? यह डेमो असली एम्बुलेंस नहीं भेजता।','Scheduled pickup है या emergency? इस demo से असली ambulance नहीं आएगी।'),
-'pickup':('कहाँ से लेना है? काल्पनिक पता बताइए।','Pickup address बताइए।'),
+'pickup':('एम्बुलेंस आपको कहाँ से लेगी?','Pickup address बताइए।'),
 'destination':('कहाँ जाना है?','Destination बताइए।'),
 'type':('कौन सा बेड चाहिए? जनरल, प्राइवेट, आईसीयू या इमरजेंसी?','कौन सा bed चाहिए? General, private, ICU या emergency?'),
 'arrival':('कब आएँगे? जैसे कल सुबह दस बजे।','Arrival कब है? जैसे कल सुबह दस बजे।'),
 'days':('कितने दिनों के लिए? एक से तीस दिन बताइए।','कितने days के लिए?'),
 'name':('मरीज़ का पूरा नाम बताइए।','Patient का full name बताइए।'),
 'age':('मरीज़ की उम्र बताइए।','Patient की age बताइए।'),
-'mobile':('दस अंकों वाला काल्पनिक मोबाइल नंबर बताइए।','दस अंकों का demo mobile number बताइए।'),
+'mobile':('अपना दस अंकों का मोबाइल नंबर बताइए।','अपना दस अंकों का mobile number बताइए।'),
 'otp':('फ़ोन पैनल में दिख रहा छह अंकों का कोड डालें या बोलें।','Phone panel का छह अंकों वाला OTP बोलें या डालें।'),
 'reference':('अपनी बुकिंग का नंबर बताइए।','Booking ID बताइए।'),
 'time':('आने का दिन और समय बताइए। जैसे कल सुबह दस बजे।','Date और time बताइए। जैसे कल सुबह दस बजे।')
@@ -137,10 +137,10 @@ def translate(r,lang):
         if text.startswith("I didn't catch"):prompt='मुझे समझ नहीं आया। '+prompt
         return say(prompt)
     if step=='confirm':
-        summary=text.split(' Say ')[0].replace('Estimated charge','अनुमानित शुल्क').replace('Estimated bed charges','अनुमानित शुल्क').replace('rupees','रुपये').replace('Cancel ','रद्द करें? ').replace('payable at reception','भुगतान रिसेप्शन पर').replace('Staff approval required','स्टाफ की अनुमति ज़रूरी है')
+        summary=text.split(' Say ')[0].replace('Estimated charge','अनुमानित शुल्क').replace('Estimated bed charges','अनुमानित शुल्क').replace('rupees','रुपये').replace('Cancel ','रद्द करें? ').replace('Staff approval required','स्टाफ की अनुमति ज़रूरी है')
         return say(summary+(' Confirm करें या stop बोलें।' if mixed else ' पुष्टि के लिए हाँ कहें या रुकने के लिए रद्द कहें।'))
     if r.get('booking'):
-        for a,b in [('confirmed','पक्की हुई'),('rescheduled','का समय बदला गया'),('cancelled','रद्द हुई'),('reserved','आरक्षित है'),('Pay at reception','रिसेप्शन पर भुगतान करें'),('Demo only. No vehicle was dispatched.','यह डेमो है। कोई गाड़ी नहीं भेजी गई।'),('requested. Waiting for staff approval.','के लिए अनुरोध दर्ज है। स्टाफ की अनुमति बाकी है।')]:
+        for a,b in [('confirmed','पक्की हुई'),('rescheduled','का समय बदला गया'),('cancelled','रद्द हुई'),('reserved','आरक्षित है'),('Demo only. No vehicle was dispatched.','यह डेमो है। कोई गाड़ी नहीं भेजी गई।'),('requested. Waiting for staff approval.','के लिए अनुरोध दर्ज है। स्टाफ की अनुमति बाकी है।')]:
             text=text.replace(a,b)
         return say('बुकिंग '+text)
     if text.startswith('No active'):return say('इस नंबर पर कोई सक्रिय बुकिंग नहीं मिली।')
