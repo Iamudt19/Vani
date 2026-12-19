@@ -8,6 +8,12 @@ Open [Vani](http://127.0.0.1:8770/) in Chrome. You can switch to Reception, the 
 
 Handovers create local queue entries. Deposits simulate payment by default. Optional Razorpay test checkout requires the Python SDK and test credentials in `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`. Keep this demo on localhost and use fictional records.
 
+## Free WhatsApp contact
+
+The call page includes a **Prefer WhatsApp?** card. Choose **Set up WhatsApp**, enter the hospital's WhatsApp number including its country code (for India, +91 followed by the ten-digit mobile number), then save. The number is saved only in this browser and can be changed from the card. **Chat on WhatsApp** opens a new tab with a generic appointment enquiry. The visitor reviews and sends it; staff reply manually. No transcript, patient details, OTP or payment information is added automatically. This uses a `wa.me` link and requires no messaging API or API fees.
+
+To configure one hospital number for all visitors, copy [web/call/.env.example](web/call/.env.example) to `web/call/.env.local`, set `VITE_WHATSAPP_NUMBER` to the hospital number, and rebuild with `npm run build` from `web/call`. This is a public contact number, not a secret. The build setting takes precedence over browser settings. Leave it empty to use browser setup. This contact link does not send automated notifications or connect WhatsApp messages to Vani's booking engine.
+
 ## SMS and test checkout
 
 Keep the server on localhost. Put `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` (E.164), `RAZORPAY_KEY_ID` (test) and `RAZORPAY_KEY_SECRET` in a private, ignored repo-root `.env`. Set `TWILIO_VERIFY_SERVICE_SID` to your six-digit Verify service (VA…) to let Twilio issue and validate booking codes. Without it Vani sends its own code via Messaging. Payment links still use Messaging and require separate sender permissions. Restart after changes. The public checkout key is returned with the order. No frontend secret is required.
