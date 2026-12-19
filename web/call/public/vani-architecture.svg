@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="638" viewBox="0 0 1080 638" role="img" aria-labelledby="title desc">
 <title id="title">Vani hospital voice assistant architecture</title>
-<desc id="desc">The browser sends transcripts and staff actions to a Python server. The server uses SQLite, optional Qwen via Ollama and Kokoro. It connects to Twilio Verify, Gmail and Razorpay. Records, answers and audio return to the browser.</desc>
+<desc id="desc">The browser sends transcripts and staff actions to a Python server. The server uses MongoDB or SQLite, optional Qwen via Ollama and Kokoro. It connects to Twilio Verify, Gmail and Razorpay. Records, answers and audio return to the browser.</desc>
 <defs>
   <pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#dce6e6"/></pattern>
   <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto-start-reverse"><path d="M0 0L7 3.5L0 7Z" fill="#347a73"/></marker>
@@ -79,7 +79,7 @@
 <g transform="translate(380 487)">
   <rect width="320" height="118" rx="16" class="local"/>
   <text x="21" y="29" class="cap">DATABASE</text>
-  <text x="21" y="62" class="name">SQLite · careplus.sqlite</text>
+  <text x="21" y="62" class="name">MongoDB / SQLite</text>
   <text x="21" y="89">Schedules, bookings &amp; payments</text>
 </g>
 <g transform="translate(728 487)">

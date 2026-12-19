@@ -37,7 +37,7 @@ def target(q):
 
 def save(c, sid, d):
     # A detour must never extend a reservation or verification deadline.
-    c.execute('UPDATE booking_calls SET state=? WHERE session=?', (json.dumps(d), sid))
+    c.update('booking_calls', {'state': json.dumps(d)}, {'session': {'$eq': sid}})
 
 
 def respond(c, sid, d, text, topic='', source='CarePlus'):

@@ -11,6 +11,7 @@ import care
 
 
 def setup(c):
+    if c.is_mongo:return
     c.executescript("""
     CREATE TABLE IF NOT EXISTS sms_calls(session TEXT PRIMARY KEY, enabled INTEGER, verified TEXT, expires INTEGER);
     CREATE TABLE IF NOT EXISTS sms_bookings(reference TEXT PRIMARY KEY);
@@ -23,17 +24,17 @@ def bind(sid, enabled):
         return False
     with care.connect() as c:
         now=int(time.time())
-        c.execute('UPDATE sms_calls SET expires=? WHERE session=?',(now+7200,sid))
-        c.execute('DELETE FROM sms_calls WHERE expires<=?',(now,))
-        c.execute('INSERT OR IGNORE INTO sms_calls VALUES(?,?,NULL,?)',(sid,int(enabled),now+7200))
+        c.update('sms_calls', {'expires': now+7200}, {'session': {'$eq': sid}})
+        c.delete('sms_calls', {'expires': {'$lte': now}})
+        c.insert('sms_calls', {'session': sid, 'enabled': int(enabled), 'verified': None, 'expires': now+7200}, ignore=True)
         # Consent can upgrade a demo call, never downgrade an SMS challenge.
         if enabled:
-            c.execute('UPDATE sms_calls SET enabled=1 WHERE session=?',(sid,))
-        return bool(c.execute('SELECT enabled FROM sms_calls WHERE session=?',(sid,)).fetchone()[0])
+            c.update('sms_calls', {'enabled': 1}, {'session': {'$eq': sid}})
+        return bool(c.select('sms_calls', ['enabled'], where={'session': {'$eq': sid}}).fetchone()[0])
 
 
 def real(c,sid):
-    return bool(c.execute('SELECT 1 FROM sms_calls WHERE session=? AND enabled=1',(sid,)).fetchone())
+    return bool(c.select('sms_calls', ['1'], where={'$and': [{'session': {'$eq': sid}}, {'enabled': {'$eq': 1}}]}).fetchone())
 
 
 def digest(sid, value):
@@ -49,12 +50,13 @@ def issue(c,sid,d):
     number=d['mobile']
     key=digest(sid,number)
     target=digest('rate',number)
-    c.execute('DELETE FROM sms_limits WHERE at<=?',(now-3600,))
-    count,last=c.execute('SELECT count(*),max(at) FROM sms_limits WHERE recipient=?',(target,)).fetchone()
-    if count>=5 or (last and now-last<60) or c.execute('SELECT count(*) FROM sms_limits').fetchone()[0]>=30:
+    c.delete('sms_limits', {'at': {'$lte': now-3600}})
+    times=[r[0] for r in c.select('sms_limits',['at'],{'recipient':target})]
+    count,last=len(times),max(times,default=None)
+    if count>=5 or (last and now-last<60) or c.select('sms_limits', ['count(*)']).fetchone()[0]>=30:
         return None
-    c.execute('INSERT INTO sms_limits VALUES(?,?)',(target,now))
-    c.execute('UPDATE sms_calls SET verified=NULL WHERE session=?',(sid,))
+    c.insert('sms_limits', {'recipient': target, 'at': now})
+    c.update('sms_calls', {'verified': None}, {'session': {'$eq': sid}})
     d.pop('verification_sid',None)
     d['use_verify']=bool(os.getenv('TWILIO_VERIFY_SERVICE_SID'))
     if d['use_verify']:
@@ -76,7 +78,7 @@ def approval(sid,q):
     digits=re.sub(r'\D','',q)
     if len(digits)!=6 or not os.getenv('TWILIO_VERIFY_SERVICE_SID'):return
     with care.connect() as c:
-        row=c.execute('SELECT state FROM booking_calls WHERE session=? AND expires>?',(sid,time.time())).fetchone()
+        row=c.select('booking_calls', ['state'], where={'$and': [{'session': {'$eq': sid}}, {'expires': {'$gt': time.time()}}]}).fetchone()
     if not row:return
     d=json.loads(row[0])
     if d['step']!='otp' or not d.get('verification_sid') or d['deadline']<=time.time() or d['attempts']>=5:return
@@ -99,15 +101,14 @@ def check(c,sid,d,q,approved=None):
     candidate=(approved or '') if d.get('use_verify') else digest(sid,digits)
     if not hmac.compare_digest(candidate,d['code']):
         return False if d['attempts']<5 else None
-    c.execute('UPDATE sms_calls SET verified=? WHERE session=?',(d['recipient'],sid))
+    c.update('sms_calls', {'verified': d['recipient']}, {'session': {'$eq': sid}})
     return True
 
 
 def verified(c,sid,number):
     if not number or not real(c,sid):
         return False
-    return bool(c.execute('SELECT 1 FROM sms_calls WHERE session=? AND verified=? AND expires>?',
-                          (sid,digest(sid,number),time.time())).fetchone())
+    return bool(c.select('sms_calls', ['1'], where={'$and': [{'$and': [{'session': {'$eq': sid}}, {'verified': {'$eq': digest(sid,number)}}]}, {'expires': {'$gt': time.time()}}]}).fetchone())
 
 
 def send(number,body):
@@ -143,7 +144,7 @@ def notify(sid,r,lang):
         return
     if code:
         with care.connect() as c:
-            row=c.execute('SELECT state FROM booking_calls WHERE session=?',(sid,)).fetchone()
+            row=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
             if not row or json.loads(row[0]).get('code')!=digest(sid,code):
                 r.update(step='',reply='Code request expired.')
                 return
@@ -153,16 +154,21 @@ def notify(sid,r,lang):
                 challenge=verify_service().verifications.create(to='+91'+state['mobile'],channel='sms')
                 if challenge.status!='pending' or not challenge.sid:raise RuntimeError()
                 with care.connect() as c:
-                    c.execute("UPDATE booking_calls SET state=json_set(state,'$.verification_sid',?) WHERE session=? AND json_extract(state,'$.code')=?",
-                              (challenge.sid,sid,digest(sid,code)))
+                    current=c.select('booking_calls',['state'],{'session':sid}).fetchone()
+                    if current:
+                        current_state=json.loads(current[0])
+                        if current_state.get('code')==digest(sid,code):
+                            current_state['verification_sid']=challenge.sid
+                            c.update('booking_calls',{'state':json.dumps(current_state)},{'session':sid})
             else:
                 send(state['mobile'],f'Vani verification code: {code}. Expires in 5 minutes. Enter only in Vani. Do not share.')
         except Exception as exc:
             with care.connect() as c:
                 state.update(step='mobile',prompt='Repeat the mobile number.')
                 state.pop('code',None)
-                c.execute("UPDATE booking_calls SET state=? WHERE session=? AND json_extract(state,'$.code')=?",
-                          (json.dumps(state),sid,digest(sid,code)))
+                current=c.select('booking_calls',['state'],{'session':sid}).fetchone()
+                if current and json.loads(current[0]).get('code')==digest(sid,code):
+                    c.update('booking_calls',{'state':json.dumps(state)},{'session':sid})
             reason={
                 60238:'Twilio blocked verification for this destination. Check Verify permissions.',
                 60203:'Too many code requests. Please wait before retrying.',

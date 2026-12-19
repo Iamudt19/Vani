@@ -320,7 +320,7 @@ export function useVoiceCall(){
         lastReply.current=text;message('assistant',text,card,result.safety);
         void refreshJudgeProof();
         const ms=Math.round(performance.now()-start);
-        proof(p=>({...p,scheduling_adapter:'CarePlus SQLite',booking_ref:result.booking??text.match(/A\d+|bed number \d+ for you/i)?.[0]??p.booking_ref,
+        proof(p=>({...p,scheduling_adapter:'CarePlus '+(result.storage??'database'),booking_ref:result.booking??text.match(/A\d+|bed number \d+ for you/i)?.[0]??p.booking_ref,
           latest_turn:{ms_to_first_audio:0,time_to_useful_result_ms:ms},
           timeline:[...(p.timeline??[]),{stage:result.source,ts:new Date().toISOString(),detail:{answer:text}}]}));
       }

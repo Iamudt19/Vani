@@ -29,3 +29,6 @@ Thumbs.db
 *.onnx
 voices.bin
 *.tsbuildinfo
+
+# Local MongoDB binaries, data and development logs
+.runtime/

@@ -1,4 +1,4 @@
-"""Razorpay test deposits. One checkout channel per booking, amounts from SQLite."""
+"""Razorpay test deposits. One checkout channel per booking, amounts from storage."""
 import os
 import re
 import threading
@@ -18,6 +18,7 @@ locks=[threading.RLock() for _ in range(64)]
 
 
 def setup(c):
+    if c.is_mongo:return
     fields={row[1] for row in c.execute('PRAGMA table_info(desk_payments)')}
     for key in ('link_id','link_url','payment_id','paid_at','sms_id','link_ref','sent_at','preference'):
         if key not in fields:
@@ -36,22 +37,20 @@ def client():
 
 def prepare(c,owner,ref,active,r):
     if not active:
-        c.execute("UPDATE desk_payments SET state='Cancelled' WHERE reference=? AND state='Pending' AND link_id IS NULL",(ref,))
+        c.update('desk_payments', {'state': 'Cancelled'}, {'$and': [{'$and': [{'reference': {'$eq': ref}}, {'state': {'$eq': 'Pending'}}]}, {'link_id': {'$eq': None}}]})
         return
     table,amount={'Doctor':('appointment_contacts','fee'),'Lab':('labs','fee'),
                   'Ambulance':('trips','fee'),'Bed':('bookings','total')}[active['service']]
-    fee=c.execute(f'SELECT {amount} FROM {table} WHERE id=?',(ref,)).fetchone()
+    fee=c.select(table,[amount],{'id':ref}).fetchone()
     if not fee or fee[0]<1 or active.get('status')=='Pending approval':return
-    c.execute("""INSERT INTO desk_payments(reference,token,amount,state) VALUES(?,?,?,'Pending')
-                 ON CONFLICT(reference) DO UPDATE SET token=excluded.token""",
-              (ref,owner,min(fee[0],500)))
+    c.upsert('desk_payments',{'reference':ref},{'token':owner},dict(amount=min(fee[0],500),state='Pending'))
     p=get(c,ref,owner)
     if p['state']=='Pending':
         r.update(razorpay=enabled(),deposit=p['amount'])
 
 
 def get(c,ref,owner):
-    row=c.execute('SELECT * FROM desk_payments WHERE reference=? AND token=?',(ref,owner))
+    row=c.select('desk_payments', None, where={'$and': [{'reference': {'$eq': ref}}, {'token': {'$eq': owner}}]})
     item=row.fetchone()
     if not item:raise ValueError()
     return dict(zip([k[0] for k in row.description],item))
@@ -84,7 +83,7 @@ def reconcile(p,payment_id=None):
         if link['status'] in ('expired','cancelled'):
             p['state']=link['status'].title()
             with care.connect() as c:
-                c.execute("UPDATE desk_payments SET state=? WHERE reference=? AND state='Pending'",(p['state'],ref))
+                c.update('desk_payments', {'state': p['state']}, {'$and': [{'reference': {'$eq': ref}}, {'state': {'$eq': 'Pending'}}]})
             return status(p)
         if link['status']!='paid' or link['amount_paid']!=amount:return status(p)
         payment_id=next((x.get('payment_id') or x.get('id') for x in link.get('payments') or [] if x.get('amount',amount)==amount and x.get('status','captured')=='captured'),None)
@@ -100,9 +99,7 @@ def reconcile(p,payment_id=None):
     with care.connect() as c:
         c.execute('BEGIN IMMEDIATE')
         state='Test paid' if services.existing(c,ref) else 'Review cancelled booking'
-        c.execute("""UPDATE desk_payments SET state=?,payment_id=?,paid_at=?,order_id=?
-                     WHERE reference=? AND state='Pending'""",
-                  (state,payment_id,int(time.time()),payment['order_id'],ref))
+        c.update('desk_payments', {'state': state, 'payment_id': payment_id, 'paid_at': int(time.time()), 'order_id': payment['order_id']}, {'$and': [{'reference': {'$eq': ref}}, {'state': {'$eq': 'Pending'}}]})
         return status(get(c,ref,p['token']))
 
 
@@ -128,7 +125,7 @@ def request(owner,data):
         if active['service']!='Bed' and active['original']<=booking.stamp():raise ValueError()
         if action=='sandbox' and not (p['order_id'] or p['link_id']):
             with care.connect() as c:
-                c.execute("UPDATE desk_payments SET state='Simulated' WHERE reference=? AND state='Pending'",(ref,))
+                c.update('desk_payments', {'state': 'Simulated'}, {'$and': [{'reference': {'$eq': ref}}, {'state': {'$eq': 'Pending'}}]})
             return dict(message='Simulated · No real payment taken.',state='Simulated')
         if not enabled():raise RazorpayAuthError()
         if action=='order' and not p['link_id']:
@@ -137,7 +134,7 @@ def request(owner,data):
                 if result['amount']!=amount or result['currency']!='INR':raise RazorpayAPIError()
                 p['order_id']=result['order_id']
                 with care.connect() as c:
-                    c.execute('UPDATE desk_payments SET order_id=? WHERE reference=?',(p['order_id'],ref))
+                    c.update('desk_payments', {'order_id': p['order_id']}, {'reference': {'$eq': ref}})
             return dict(key=os.environ['RAZORPAY_KEY_ID'],order_id=p['order_id'],amount=amount,currency='INR')
         raise ValueError()
 
@@ -159,14 +156,13 @@ def deliver_link(owner,ref,deliver,sid=None):
                 raise RazorpayAPIError()
             p.update(link_url=link['short_url'],link_id=link['id'])
             with care.connect() as c:
-                c.execute('UPDATE desk_payments SET link_id=?,link_url=?,link_ref=? WHERE reference=?',
-                          (p['link_id'],p['link_url'],key,ref))
+                c.update('desk_payments', {'link_id': p['link_id'], 'link_url': p['link_url'], 'link_ref': key}, {'reference': {'$eq': ref}})
         with care.connect() as c:
-            c.execute('UPDATE desk_payments SET sent_at=? WHERE reference=?',(int(time.time()),ref))
+            c.update('desk_payments', {'sent_at': int(time.time())}, {'reference': {'$eq': ref}})
         if sid:
             msg=delivery.send(active['mobile'],f"Vani TEST deposit INR {p['amount']}. No real charge. {p['link_url']}")
             with care.connect() as c:
-                c.execute('UPDATE desk_payments SET sms_id=? WHERE reference=?',(msg,ref))
+                c.update('desk_payments', {'sms_id': msg}, {'reference': {'$eq': ref}})
         else:
             deliver(p['amount'],p['link_url'])
 
@@ -180,8 +176,7 @@ def watch():
     while True:
         time.sleep(30)
         with care.connect() as c:
-            rows=c.execute("""SELECT reference,token FROM desk_payments WHERE state='Pending'
-                AND (link_id IS NOT NULL OR order_id IS NOT NULL)""").fetchall()
+            rows=c.select('desk_payments', ['reference', 'token'], where={'$and': [{'state': {'$eq': 'Pending'}}, {'$or': [{'link_id': {"$ne": None}}, {'order_id': {"$ne": None}}]}]}).fetchall()
         for ref,owner in rows:
             try:request(owner,dict(reference=ref,action='status'))
             except Exception:continue  # temporary failure, never assume success

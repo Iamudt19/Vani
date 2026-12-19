@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from functools import lru_cache
 from kokoro_onnx import Kokoro
 import care, booking, services, desk, checkout, delivery
+import storage
 from dotenv import load_dotenv
 
 root = Path(__file__).resolve().parent
@@ -41,13 +42,23 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def payload(self,obj,status=200):
+        # /api/records is a map of table names to row arrays; metadata belongs
+        # on wrapped responses so existing call clients can iterate every table.
+        if isinstance(obj,dict) and self.path.split('?')[0]!='/api/records':
+            obj=dict(obj,storage='MongoDB' if storage.backend()=='mongodb' else 'SQLite')
         self.send(json.dumps(obj).encode(),'application/json',status)
 
     def do_GET(self):
         path=self.path.split('?')[0]
+        if path=='/api/storage':
+            with care.connect() as c:
+                collections=[dict(name=name,count=c.select(name,['count(*)']).fetchone()[0])
+                             for name in storage.SCHEMA if c.has_table(name)]
+            return self.payload(dict(database=os.getenv('MONGODB_DATABASE','vani') if storage.backend()=='mongodb' else care.db.name,
+                                     collections=collections))
         if path=='/api/queue-count':
             with care.connect() as c:
-                return self.payload(dict(count=c.execute("SELECT count(*) FROM desk_handoffs WHERE status!='Resolved'").fetchone()[0]))
+                return self.payload(dict(count=c.select('desk_handoffs', ['count(*)'], where={'status': {'$ne': 'Resolved'}}).fetchone()[0]))
         if path in ('/api/records','/api/desk'):
             with care.connect() as c:
                 c.execute('BEGIN IMMEDIATE')
@@ -90,8 +101,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload(dict(session=desk.token(sid)[:8]))
             if self.path=='/api/timing':
                 with care.connect() as c:
-                    c.execute('UPDATE desk_events SET latency=? WHERE id=? AND token=? AND latency IS NULL',
-                              (int(data['ms']),data['event'],desk.token(sid)))
+                    c.update('desk_events', {'latency': int(data['ms'])}, {'$and': [{'$and': [{'id': {'$eq': data['event']}}, {'token': {'$eq': desk.token(sid)}}]}, {'latency': {'$eq': None}}]})
                 return self.payload({})
             if self.path=='/api/end':
                 desk.call(sid,'end')
@@ -110,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
                 upgrade=q.strip().lower().rstrip('.!')=='send real sms' and bool(sid)
                 if upgrade:
                     with care.connect() as c:
-                        row=c.execute("SELECT state FROM booking_calls WHERE session=? AND expires>?",(sid,booking.stamp())).fetchone()
+                        row=c.select('booking_calls', ['state'], where={'$and': [{'session': {'$eq': sid}}, {'expires': {'$gt': booking.stamp()}}]}).fetchone()
                     if not row or json.loads(row[0])['step']!='otp':
                         return self.payload(booking.result('Use this command at the verification code step.'))
                     q='resend code'
@@ -124,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
                 if sms:r.pop('otp',None)
                 if r.get('step')=='otp':
                     with care.connect() as c:
-                        row=c.execute('SELECT state FROM booking_calls WHERE session=?',(sid,)).fetchone()
+                        row=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
                     if row:r['mobileSuffix']=json.loads(row[0]).get('mobile','')[-4:]
                 r['smsEnabled']=sms
                 return self.payload(desk.record(sid,lang,r))

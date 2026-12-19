@@ -1,4 +1,4 @@
-"""Local demo reservations. All allocations and transitions take a SQLite write lock."""
+"""Demo reservations. Allocations and transitions use a storage transaction."""
 import datetime as dt
 import json
 import re
@@ -8,9 +8,11 @@ import care, services, conversation
 TTL = 600
 KINDS = ('General','Private','ICU','Emergency')
 ACTIVE = "('On Hold','Reserved','Pending approval','Admitted')"
+ACTIVE_STATES = ['On Hold','Reserved','Pending approval','Admitted']
 
 def setup():
     with care.connect() as c:
+        if c.is_mongo: return
         services.setup(c)
         delivery.setup(c)
         c.executescript("""
@@ -30,52 +32,48 @@ def display(t):
 
 def expire(c):
     t=stamp()
-    c.execute("UPDATE bookings SET status='Expired' WHERE (status='On Hold' AND expires<=?) OR (status IN ('Reserved','Pending approval') AND departure<=?)",(t,t))
-    c.execute('DELETE FROM booking_calls WHERE expires<=?',(t,))
+    c.update('bookings', {'status': 'Expired'}, {'$or': [{'$and': [{'status': {'$eq': 'On Hold'}}, {'expires': {'$lte': t}}]}, {'$and': [{'status': {"$in": ['Reserved', 'Pending approval']}}, {'departure': {'$lte': t}}]}]})
+    c.delete('booking_calls', {'expires': {'$lte': t}})
 
 def beds(c,kind=None,at=None):
     t=stamp() if at is None else at
-    return c.execute(f"""SELECT b.id,b.type,b.room,b.daily,
-        CASE WHEN b.status!='Vacant' THEN b.status ELSE coalesce(
-        (SELECT status FROM bookings WHERE bed=b.id AND status IN {ACTIVE}
-        AND arrival<=? AND departure>? AND (status!='On Hold' OR expires>?)), 'Vacant') END
-        FROM beds b WHERE ? IS NULL OR b.type=? ORDER BY b.id""",(t,t,stamp(),kind,kind)).fetchall()
+    active={}
+    for bed,status in c.select('bookings',['bed','status'],{
+        'status':{'$in':ACTIVE_STATES},'arrival':{'$lte':t},'departure':{'$gt':t},
+        '$or':[{'status':{'$ne':'On Hold'}},{'expires':{'$gt':stamp()}}]}):
+        active.setdefault(bed,status)
+    return [(key,typ,room,rate,active.get(key,'Vacant') if physical=='Vacant' else physical)
+            for key,typ,room,rate,physical in c.select('beds',where={'type':kind} if kind else {},order=[('id',1)])]
 
 def overview(c,kind=None):
     """Show the first active or upcoming commitment separately from physical use."""
     t=stamp()
     upcoming={}
-    for bed,status,start,end in c.execute("""
-        SELECT bed,status,arrival,departure FROM bookings
-        WHERE status IN ('Reserved','Pending approval','On Hold') AND departure>?
-        AND (status!='On Hold' OR expires>?) ORDER BY arrival,id""",(t,t)):
+    for bed,status,start,end in c.select('bookings', ['bed', 'status', 'arrival', 'departure'], where={'$and': [{'$and': [{'status': {"$in": ['Reserved', 'Pending approval', 'On Hold']}}, {'departure': {'$gt': t}}]}, {'$or': [{'status': {'$ne': 'On Hold'}}, {'expires': {'$gt': t}}]}]}, order=[('arrival', 1), ('id', 1)]):
         upcoming.setdefault(bed,(status,display(start),display(end)))
-    for key,typ,room,rate,physical in c.execute(
-            'SELECT * FROM beds WHERE ? IS NULL OR type=? ORDER BY id',(kind,kind)):
+    for key,typ,room,rate,physical in c.select('beds',where={'type':kind} if kind else {},order=[('id',1)]):
         state,start,end=upcoming.get(key,(physical,'—','—'))
         yield (key,typ,room,rate,state if physical=='Vacant' else physical,physical,start,end)
 
 def schedule(c):
     """Each commitment has its own row, even for repeat stays in one bed."""
-    rows=c.execute("""SELECT r.id, r.bed, b.type, b.room, r.patient, r.status,
-        r.arrival, r.departure, r.expires FROM bookings r JOIN beds b ON b.id=r.bed
-        WHERE r.status IN ('Reserved','Pending approval','On Hold','Admitted')
-        AND (r.departure>? OR r.status='Admitted')
-        AND (r.status!='On Hold' OR r.expires>?) ORDER BY r.arrival,r.id""",(stamp(),stamp()))
-    names=[col[0] for col in rows.description]
-    return [dict(zip(names,row)) for row in rows]
+    inventory={row[0]:row for row in c.select('beds')}
+    fields=['id','bed','patient','status','arrival','departure','expires']
+    rows=c.select('bookings',fields,{'status':{'$in':ACTIVE_STATES},'$and':[
+        {'$or':[{'departure':{'$gt':stamp()}},{'status':'Admitted'}]},
+        {'$or':[{'status':{'$ne':'On Hold'}},{'expires':{'$gt':stamp()}}]}]},order=[('arrival',1),('id',1)])
+    return [dict(zip(fields,row),type=inventory[row[1]][1],room=inventory[row[1]][2]) for row in rows]
 
 def records(c):
     data=care.records(c)
     services.records(c,data)
     data['beds']=[data['beds'][0]+['physical','arrival','departure'],*overview(c)]
     history=[['ID','bed','status','patient','mobile','arrival','days','estimate (₹)','age','departure','hold until','payment']]
-    for key,bed,status,name,mobile,start,n,total,age,end,expiry in c.execute(
-        'SELECT id,bed,status,patient,mobile,arrival,days,total,age,departure,expires FROM bookings ORDER BY rowid DESC'):
+    for key,bed,status,name,mobile,start,n,total,age,end,expiry in c.select('bookings', ['id', 'bed', 'status', 'patient', 'mobile', 'arrival', 'days', 'total', 'age', 'departure', 'expires'], order=[('_order', -1)]):
         history.append([key,bed,status,name,'••••••'+mobile[-4:] if mobile else '—',display(start),n,total,age,display(end),
                         display(expiry) if status=='On Hold' else '—','At reception' if status in ('Reserved','Admitted','Discharged') else '—'])
-    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desk_payments'").fetchone():
-        payments=c.execute("SELECT reference,amount,state FROM desk_payments ORDER BY rowid DESC").fetchall()
+    if c.has_table('desk_payments'):
+        payments=c.select('desk_payments', ['reference', 'amount', 'state'], order=[('_order', -1)]).fetchall()
         data['payments']=[['Booking','Test deposit (₹)','Status'],*payments]
         states={ref:state for ref,_,state in payments}
         for row in history[1:]:
@@ -86,22 +84,19 @@ def records(c):
 def allocate(c,sid,d):
     start=d['arrival']
     end=start+d['days']*86400
-    row=c.execute(f"""SELECT id,daily FROM beds WHERE type=? AND status='Vacant'
-        AND NOT EXISTS(SELECT 1 FROM bookings WHERE bed=beds.id AND status IN {ACTIVE}
-        AND arrival<? AND departure>? AND id!=?) ORDER BY id LIMIT 1""",
-        (d['kind'],end,start,d.get('id',''))).fetchone()
+    blocked={row[0] for row in c.select('bookings',['bed'],{
+        'status':{'$in':ACTIVE_STATES},'arrival':{'$lt':end},'departure':{'$gt':start},'id':{'$ne':d.get('id','')}})}
+    row=next((r for r in c.select('beds',['id','daily'],{'type':d['kind'],'status':'Vacant'},order=[('id',1)]) if r[0] not in blocked),None)
     if not row:
         return False
     bed,rate=row
     d.update(bed=bed,total=rate*d['days'],rate=rate)
     if 'id' in d:
-        c.execute('UPDATE bookings SET bed=?,arrival=?,departure=?,days=?,total=? WHERE id=?',
-                  (bed,start,end,d['days'],d['total'],d['id']))
+        c.update('bookings', {'bed': bed, 'arrival': start, 'departure': end, 'days': d['days'], 'total': d['total']}, {'id': {'$eq': d['id']}})
     else:
-        key='VAN-'+str(1001+c.execute('SELECT count(*) FROM bookings').fetchone()[0])
+        key='VAN-'+str(1001+c.select('bookings', ['count(*)']).fetchone()[0])
         d.update(id=key,expires=stamp()+TTL)
-        c.execute("""INSERT INTO bookings(id,bed,arrival,departure,days,total,status,expires,session)
-                  VALUES(?,?,?,?,?,?,'On Hold',?,?)""",(key,bed,start,end,d['days'],d['total'],d['expires'],sid))
+        c.insert('bookings', {'id': key, 'bed': bed, 'arrival': start, 'departure': end, 'days': d['days'], 'total': d['total'], 'status': 'On Hold', 'expires': d['expires'], 'session': sid})
     return True
 
 def staff(action,key,time=None):
@@ -126,38 +121,38 @@ def staff(action,key,time=None):
                 return f'{key} cancelled.'
             return 'Action unavailable.'
         if action=='Cleaned':
-            ok=c.execute("UPDATE beds SET status='Vacant' WHERE id=? AND status='Cleaning'",(key,)).rowcount
+            ok=c.update('beds', {'status': 'Vacant'}, {'$and': [{'id': {'$eq': key}}, {'status': {'$eq': 'Cleaning'}}]}).rowcount
             return 'Bed available.' if ok else 'Bed is not being cleaned.'
         if action=='Discharge':
-            if not c.execute("UPDATE beds SET status='Cleaning' WHERE id=? AND status='Occupied'",(key,)).rowcount:
+            if not c.update('beds', {'status': 'Cleaning'}, {'$and': [{'id': {'$eq': key}}, {'status': {'$eq': 'Occupied'}}]}).rowcount:
                 return 'Bed is not occupied.'
-            c.execute("UPDATE bookings SET status='Discharged' WHERE bed=? AND status='Admitted'",(key,))
-            c.execute('UPDATE patients SET bed=NULL WHERE bed=?',(key,))
+            c.update('bookings', {'status': 'Discharged'}, {'$and': [{'bed': {'$eq': key}}, {'status': {'$eq': 'Admitted'}}]})
+            c.update('patients', {'bed': None}, {'bed': {'$eq': key}})
             return 'Discharged. Mark the bed cleaned when ready.'
-        row=c.execute('SELECT status,bed,patient,age,arrival,session FROM bookings WHERE id=?',(key,)).fetchone()
+        row=c.select('bookings', ['status', 'bed', 'patient', 'age', 'arrival', 'session'], where={'id': {'$eq': key}}).fetchone()
         if not row: return 'Reservation not found.'
         status,bed,name,age,start,sid=row
         if action=='Cancel' and status in ('On Hold','Reserved','Pending approval'):
-            if status=='On Hold': c.execute('DELETE FROM booking_calls WHERE session=?',(sid,))
+            if status=='On Hold': c.delete('booking_calls', {'session': {'$eq': sid}})
             new='Cancelled'
         elif action=='Approve' and status=='Pending approval':
             new='Reserved'
         elif action=='Admit' and status=='Reserved':
             if start>stamp(): return 'Wait until the scheduled arrival.'
-            if not c.execute("UPDATE beds SET status='Occupied' WHERE id=? AND status='Vacant'",(bed,)).rowcount:
+            if not c.update('beds', {'status': 'Occupied'}, {'$and': [{'id': {'$eq': bed}}, {'status': {'$eq': 'Vacant'}}]}).rowcount:
                 return 'Bed unavailable. Check cleaning and occupancy.'
-            c.execute('INSERT INTO patients(id,name,age,bed) VALUES(?,?,?,?)',('P-'+key,name,age,bed))
+            c.insert('patients', {'id': 'P-'+key, 'name': name, 'age': age, 'bed': bed})
             new='Admitted'
         else: return 'That action is no longer available.'
-        c.execute('UPDATE bookings SET status=? WHERE id=?',(new,key))
+        c.update('bookings', {'status': new}, {'id': {'$eq': key}})
         return f'{key} · {new}'
 
 def result(text,**extra):
     return dict(reply=text,topic='beds',source='CarePlus',**extra)
 
 def cancel(c,sid):
-    c.execute("UPDATE bookings SET status='Cancelled' WHERE session=? AND status='On Hold'",(sid,))
-    c.execute('DELETE FROM booking_calls WHERE session=?',(sid,))
+    c.update('bookings', {'status': 'Cancelled'}, {'$and': [{'session': {'$eq': sid}}, {'status': {'$eq': 'On Hold'}}]})
+    c.delete('booking_calls', {'session': {'$eq': sid}})
 
 def end(sid):
     with care.connect() as c:
@@ -204,7 +199,7 @@ def parse_arrival(q):
 def turn(sid,question,previous,lang='en'):
     import language
     with care.connect() as c:
-        row=c.execute('SELECT state FROM booking_calls WHERE session=?',(sid,)).fetchone()
+        row=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
     state=json.loads(row[0]) if row else {}
     step=state.get('step','')
     normalized=language.normalize(question,'') if lang!='en' else question
@@ -250,14 +245,14 @@ def process_turn(sid,question,previous,lang='en',info=None):
         return result('Twilio could not check the code. Try again shortly.',step='otp',localized=True)
     with care.connect() as c:
         c.execute('BEGIN IMMEDIATE')
-        row=c.execute('SELECT state,expires FROM booking_calls WHERE session=?',(sid,)).fetchone()
+        row=c.select('booking_calls', ['state', 'expires'], where={'session': {'$eq': sid}}).fetchone()
         expire(c)
         if row and row[1]<=stamp(): return result('Your session expired. Please start a new booking.')
         d=json.loads(row[0]) if row else None
         if d and d['step']=='otp' and q in ('resend','resend otp','resend code','फिर से भेजें'):
             code=delivery.issue(c,sid,d)
             if code:
-                c.execute('UPDATE booking_calls SET state=? WHERE session=?',(json.dumps(d),sid))
+                c.update('booking_calls', {'state': json.dumps(d)}, {'session': {'$eq': sid}})
             return result('Please wait before requesting another code.',otp=code,step='otp',
                           service=d.get('service','Bed'),holdUntil=d.get('expires'),limited=not code)
         if d:
@@ -277,7 +272,7 @@ def process_turn(sid,question,previous,lang='en',info=None):
 def advance(c,sid,d,q,approved=None):
     def ask(prefix='',**extra):
         text=conversation.remember(d,prefix+prompt(d))
-        c.execute('INSERT OR REPLACE INTO booking_calls VALUES(?,?,?)',(sid,json.dumps(d),d.get('expires',stamp()+TTL)))
+        c.insert('booking_calls', {'session': sid, 'state': json.dumps(d), 'expires': d.get('expires',stamp()+TTL)}, replace=True)
         return result(text,step=d['step'],holdUntil=d.get('expires'),**extra)
     step=d['step']
     if re.fullmatch(r'(please )?(cancel|stop|never mind|nevermind|no|no thanks)( (my |the |this )?(reservation|booking|it|please))?',q):
@@ -295,7 +290,7 @@ def advance(c,sid,d,q,approved=None):
             d.update(changed)
             return ask(f"Switched to {kind} for {d['total']} rupees. ")
         d.update(kind=kind,step='arrival')
-        rate=c.execute('SELECT daily FROM beds WHERE type=?',(kind,)).fetchone()[0]
+        rate=c.select('beds', ['daily'], where={'type': {'$eq': kind}}).fetchone()[0]
         available=sum(r[4]=='Vacant' for r in beds(c,kind))
         availability=f'{available} available now. I’ll check your full stay once I have the dates.' if available else f'All {kind} beds are full right now. You can check a future date.'
         return ask(f'{kind} costs {rate} rupees per day. {availability} ')
@@ -345,12 +340,10 @@ def advance(c,sid,d,q,approved=None):
             d['step']='mobile'
             return ask()
         status='Pending approval' if d['kind'] in ('ICU','Emergency') else 'Reserved'
-        ok=c.execute("""UPDATE bookings SET patient=?,age=?,mobile=?,status=?,expires=NULL
-            WHERE id=? AND session=? AND status='On Hold' AND expires>?""",
-            (d['name'],d['age'],d['mobile'],status,d['id'],sid,stamp())).rowcount
-        c.execute('DELETE FROM booking_calls WHERE session=?',(sid,))
+        ok=c.update('bookings', {'patient': d['name'], 'age': d['age'], 'mobile': d['mobile'], 'status': status, 'expires': None}, {'$and': [{'$and': [{'$and': [{'id': {'$eq': d['id']}}, {'session': {'$eq': sid}}]}, {'status': {'$eq': 'On Hold'}}]}, {'expires': {'$gt': stamp()}}]}).rowcount
+        c.delete('booking_calls', {'session': {'$eq': sid}})
         if not ok:return result('Your hold expired. Please start again.')
         if delivery.real(c,sid):
-            c.execute('INSERT OR IGNORE INTO sms_bookings VALUES(?)',(d['id'],))
+            c.insert('sms_bookings', {'reference': d['id']}, ignore=True)
         return result(f"{d['id']}. Bed {d['bed']} "+('reserved.' if status=='Reserved' else 'requested. Waiting for staff approval.'),booking=d['id'])
     return ask()

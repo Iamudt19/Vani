@@ -2,6 +2,7 @@ import datetime as dt
 import json, re, sqlite3, urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
+import storage
 
 db = Path(__file__).with_name('careplus.sqlite')
 days = 'Monday Tuesday Wednesday Thursday Friday Saturday Sunday'.split()
@@ -9,11 +10,15 @@ def now():
     return dt.datetime.now(ZoneInfo('Asia/Kolkata'))
 
 def connect():
-    c = sqlite3.connect(db)
-    c.execute('PRAGMA foreign_keys=ON')
-    return c
+    return storage.connect(db)
 
 def setup():
+    if storage.backend() == 'mongodb':
+        target = storage.database()
+        storage.ensure_mongo_schema(target)
+        if not target['_vani_meta'].find_one({'_id': 'migration:careplus'}):
+            raise RuntimeError('Initialize MongoDB first: .venv/bin/python scripts/migrate_mongodb.py')
+        return
     with connect() as c:
         if c.execute('PRAGMA user_version').fetchone()[0]:
             return
@@ -40,8 +45,7 @@ def setup():
         today = now().date()
         monday = today + dt.timedelta(days=7-today.weekday())
         for i,(name,doc,h) in enumerate([('Rohit',1,10),('Ankit',3,11),('Simran',4,15),('Mohan',2,16)]):
-            c.execute('INSERT INTO appointments VALUES(?,?,?,?,?,?)',
-                      (f'A0{i+1}',name,f'D0{doc}',str(monday+dt.timedelta(days=i)),f'{h}:00','Cancelled' if i==3 else 'Confirmed'))
+            c.insert('appointments', {'id': f'A0{i+1}', 'patient': name, 'doctor': f'D0{doc}', 'date': str(monday+dt.timedelta(days=i)), 'time': f'{h}:00', 'status': 'Cancelled' if i==3 else 'Confirmed'})
 
 def clock(h):
     return f"{h%12 or 12} {'AM' if h<12 else 'PM'}"
@@ -53,7 +57,7 @@ tables = 'hospital doctors nurses beds patients departments services appointment
 def records(c):
     data = {}
     for name in tables:
-        cur = c.execute('SELECT * FROM '+name)
+        cur = c.select(name)
         data[name] = [[col[0] for col in cur.description]] + [list(row) for row in cur]
     for row in data['doctors'][1:]:
         row[3:6] = [schedule(row[3]), clock(row[4]), clock(row[5])]
@@ -94,7 +98,7 @@ def answer(question,previous='',readonly=False):
     q=' '.join(q.split()).replace('i c u','icu').replace('m r i','mri')
     q=re.sub(r'\b([ap]) m\b',r'\1m',q)
     q=re.sub(r'^(?:(?:can|could|would) you )?(?:please )?','',q)
-    source='SQLite'
+    source='MongoDB' if storage.backend() == 'mongodb' else 'SQLite'
     def say(msg,topic=''):
         return dict(reply=msg,topic=topic,source=source)
     with connect() as c:
@@ -102,12 +106,12 @@ def answer(question,previous='',readonly=False):
         if readonly and writing:
             return say('Please ask a hospital information question.')
         def identity():
-            info=dict(c.execute('SELECT * FROM hospital'))
+            info=dict(c.select('hospital', None))
             return say(f"You're speaking with {info['Hospital']} in {info['Location']}. How can I help?",'hospital')
         if re.search(r'(?:what|which) hospital (?:is this|am i|are you|i am|have i)|^(?:hello )?(?:what|which) hospital$|hospital.{0,18}name|name of (?:this |the |your )?hospital|who am i (?:speaking|talking)|where have i called|who (?:did|have) i (?:just )?(?:call|called|reach|reached)|who is this|whom am i talking|hospital.*(?:naam|नाम)|(?:कौन|किस|kaun|kis|kon).*hospital',q) or q in ('hello','hi','hey','namaste','नमस्ते','who are you'):
             return identity()
         if writing: c.execute('BEGIN IMMEDIATE')
-        docs=c.execute('SELECT * FROM doctors').fetchall()
+        docs=c.select('doctors', None).fetchall()
         aliases=['heart|cardio','neuro|brain','physician|general doctor','pediatric|paediatric|child','ortho|bone']
         doc=next((d for d,a in zip(docs,aliases) if re.search(a+'|'+d[1].lower(),q)),None)
         kind=next((k for k in ('ICU','General','Private','Emergency') if k.lower() in q),None)
@@ -116,14 +120,14 @@ def answer(question,previous='',readonly=False):
                 return say('Use the call to reserve a bed, or the staff dashboard for discharge and cleaning.')
             m=re.fullmatch(r"(?:change|set|update) (?:dr |doctor )?([a-z]+)(?:'s|’s|s)? (?:consultation )?fee to (\d{1,6})(?: rupees)?",q)
             if m and doc and m[1] in (doc[1].lower(),doc[1].lower()+'s'):
-                c.execute('UPDATE doctors SET fee=? WHERE id=?',(int(m[2]),doc[0]))
+                c.update('doctors', {'fee': int(m[2])}, {'id': {'$eq': doc[0]}})
                 return say(f'Doctor {doc[1]} now charges {m[2]} rupees.')
             if q.startswith('add') and 'nurse' in q:
                 m=re.fullmatch(r'add (?:a )?(?:new )?nurse (?:named )?([a-z]+) (?:to |in )?(icu|general|emergency) (?:on |for )?(?:the )?(night|morning|evening)(?: shift)?',q)
                 if not m: return say('Please say the name, department and shift. For example, add nurse Maya to ICU on night shift.')
                 name=m[1].title()
-                if c.execute('SELECT 1 FROM nurses WHERE name=?',(name,)).fetchone(): return say('That nurse is already listed.')
-                c.execute("INSERT INTO nurses SELECT printf('N%02d',(SELECT count(*)+1 FROM nurses)),?,?,shift,hours FROM nurses WHERE shift=? LIMIT 1",(name,kind,m[3].title()))
+                if c.select('nurses', ['1'], where={'name': {'$eq': name}}).fetchone(): return say('That nurse is already listed.')
+                add_nurse(c,name,kind,m[3].title())
                 return say(f'Added nurse {name} to the {kind} {m[3]} shift.')
             return say('Please check the command. No changes made.')
         def has(pattern): return re.search(pattern,q)
@@ -139,10 +143,10 @@ def answer(question,previous='',readonly=False):
         import labs
         test=labs.identify(q)
         if test and has('cost|price|fee|charge|how much') and not has(' and |combined'):
-            fee=c.execute('SELECT rupees FROM services WHERE name=?',(test,)).fetchone()[0]
+            fee=c.select('services', ['rupees'], where={'name': {'$eq': test}}).fetchone()[0]
             return say(f'{test} costs {fee} rupees.')
         if has('lab bookings|lab appointments|lab tests booked'):
-            total=c.execute("SELECT count(*) FROM labs WHERE status='Confirmed'").fetchone()[0]
+            total=c.select('labs', ['count(*)'], where={'status': {'$eq': 'Confirmed'}}).fetchone()[0]
             return say(f'{total} lab bookings.')
         if has(r'capacity for|space for|room for|can you accommodate|take another patient'): topic='free'
         elif 'nurs' in q: topic='nurses'
@@ -204,20 +208,20 @@ def answer(question,previous='',readonly=False):
                 return say(f'{len(found)} doctors scheduled. '+' '.join(f'{d[1]} from {clock(d[4])} to {clock(d[5])}.' for d in found),'doctors')
             return say(f'{len(found)} doctors scheduled. '+', '.join(d[1] for d in found)+'.','doctors')
         if topic=='nurses':
-            rows=[r for r in c.execute('SELECT * FROM nurses') if (not kind or r[2]==kind) and (not has('morning|evening|night') or r[3].lower() in q)]
+            rows=[r for r in c.select('nurses', None) if (not kind or r[2]==kind) and (not has('morning|evening|night') or r[3].lower() in q)]
             return say(f'{len(rows)} nurses. '+', '.join(r[1] for r in rows)+'.','nurses')
         if topic=='patients':
-            return say(f"{c.execute('SELECT count(*) FROM patients WHERE bed IS NOT NULL').fetchone()[0]} patients are admitted.")
+            return say(f"{c.select('patients', ['count(*)'], where={'bed': {"$ne": None}}).fetchone()[0]} patients are admitted.")
         if topic=='appointments':
-            rows=[r for r in c.execute('SELECT * FROM appointments') if r[5]==('Cancelled' if 'cancel' in q else 'Confirmed') and (not date or r[3]==str(date)) and (not doc or r[2]==doc[0])]
+            rows=[r for r in c.select('appointments', None) if r[5]==('Cancelled' if 'cancel' in q else 'Confirmed') and (not date or r[3]==str(date)) and (not doc or r[2]==doc[0])]
             return say(f'{len(rows)} matching appointments. '+', '.join(r[0] for r in rows))
         if topic=='services':
-            services=dict(c.execute('SELECT * FROM services'))
+            services=dict(c.select('services', None))
             items=[k for k in services if k.lower().replace('-','') in q]
             if items: return say(' and '.join(items)+f'. Total cost is {sum(services[k] for k in items)} rupees.'+(' Per local trip.' if 'Ambulance' in items else ''))
             return say(', '.join(services))
         if topic=='departments':
-            deps=dict(c.execute('SELECT * FROM departments'))
+            deps=dict(c.select('departments', None))
             for name,hours in deps.items():
                 if name.split()[0].lower() in q or (name=='Pathology Lab' and has('blood test|lab')):
                     prefix=''
@@ -227,8 +231,16 @@ def answer(question,previous='',readonly=False):
                     return say(prefix+name+' is open '+hours+'.')
             return say(f'{len(deps)} departments. '+', '.join(deps))
         if topic=='hospital':
-            info=dict(c.execute('SELECT * FROM hospital'))
+            info=dict(c.select('hospital', None))
             for pat,key in [('visit','Visitors'),('lunch','Lunch'),('registration.*(fee|cost)','Registration fee'),('registration','Last registration'),('location|located|address|where','Location'),('name','Hospital')]:
                 if has(pat): return say(key+'. '+info[key]+'.')
             return say('OPD hours are '+info['OPD hours']+', '+info['OPD days']+'. Emergency is open '+info['Emergency']+'.','hospital')
         return say('I could not find that in the hospital database.')
+
+
+def add_nurse(c,name,department,shift):
+    sample=c.select('nurses',['shift','hours'],{'shift':shift},limit=1).fetchone()
+    if not sample:return False
+    number=1+c.select('nurses',['count(*)']).fetchone()[0]
+    c.insert('nurses',dict(id=f'N{number:02d}',name=name,department=department,shift=sample[0],hours=sample[1]))
+    return True

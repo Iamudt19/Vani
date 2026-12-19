@@ -90,10 +90,10 @@ def route(owner,q,lang):
     reception=bool(re.search(r"^(?:pay )?(?:at )?(?:the )?reception$|(?:pay|payment|cash).*\breception\b|^cash$|^pay later$|रिसेप्शन|reception par",value)) and '@' not in value
     if reception and not re.search(r'\b(can|could|how|already|paid|not|never)\b',value):
         with care.connect() as c:
-            row=c.execute('SELECT reference FROM desk_payments WHERE token=? ORDER BY rowid DESC LIMIT 1',(owner,)).fetchone()
+            row=c.select('desk_payments', ['reference'], where={'token': {'$eq': owner}}, order=[('_order', -1)], limit=1).fetchone()
             if row:
                 ref=current[0] if current else row[0]
-                selected=c.execute("UPDATE desk_payments SET preference='Reception' WHERE reference=? AND token=? AND state='Pending'",(ref,owner)).rowcount
+                selected=c.update('desk_payments', {'preference': 'Reception'}, {'$and': [{'$and': [{'reference': {'$eq': ref}}, {'token': {'$eq': owner}}]}, {'state': {'$eq': 'Pending'}}]}).rowcount
                 if selected:
                     clear(owner)
                     return booking.result('Of course. Your booking is confirmed. You can pay at reception when you arrive.' if en else 'ठीक है। आपकी बुकिंग पक्की है। आप आने पर रिसेप्शन पर भुगतान कर सकते हैं।',receptionReference=ref)
@@ -101,7 +101,7 @@ def route(owner,q,lang):
     if not current:
         if not re.search(r'\b(?:email|e-mail|mail)\b.*\blink\b|\blink\b.*\bemail\b|ईमेल.*लिंक',value):return
         with care.connect() as c:
-            row=c.execute("SELECT reference FROM desk_payments WHERE token=? AND state='Pending' AND order_id IS NULL ORDER BY rowid DESC LIMIT 1",(owner,)).fetchone()
+            row=c.select('desk_payments', ['reference'], where={'$and': [{'$and': [{'token': {'$eq': owner}}, {'state': {'$eq': 'Pending'}}]}, {'order_id': {'$eq': None}}]}, order=[('_order', -1)], limit=1).fetchone()
         if not row:return booking.result('There is no pending link for this call.' if en else 'इस कॉल का कोई बकाया लिंक नहीं है।')
         if not configured():return booking.result('Gmail is not configured. Use checkout in the caller panel.' if en else 'ईमेल उपलब्ध नहीं है। फोन पैनल में भुगतान करें।')
         return start(owner,row[0],lang)
@@ -132,14 +132,14 @@ def route(owner,q,lang):
         try:
             checkout.deliver_link(owner,ref,lambda amount,url:send(to,ref,amount,url))
             with care.connect() as c:
-                c.execute("UPDATE desk_payments SET preference='Email' WHERE token=? AND reference=? AND state='Pending'",(owner,ref))
+                c.update('desk_payments', {'preference': 'Email'}, {'$and': [{'$and': [{'token': {'$eq': owner}}, {'reference': {'$eq': ref}}]}, {'state': {'$eq': 'Pending'}}]})
             reply='I’ve sent the payment link to your email. When you’re ready, you can ask me to check the payment.' if en else 'ईमेल भेज दिया है। भुगतान के बाद पेमेंट स्टेटस पूछें।'
         except smtplib.SMTPAuthenticationError:
             reply='Gmail sign-in failed. Check the sender address and app password.' if en else 'जीमेल लॉगिन असफल रहा।'
         except Exception:
             reply='I could not confirm email delivery. Use the caller panel or ask to email the link again in a minute.' if en else 'ईमेल की पुष्टि नहीं हुई। फोन पैनल देखें या एक मिनट बाद कोशिश करें।'
         with care.connect() as c:
-            link=c.execute('SELECT link_url,amount FROM desk_payments WHERE reference=? AND token=?',(ref,owner)).fetchone()
+            link=c.select('desk_payments', ['link_url', 'amount'], where={'$and': [{'reference': {'$eq': ref}}, {'token': {'$eq': owner}}]}).fetchone()
         return booking.result(reply,link=link[0] if link else None,linkReference=ref,amount=link[1] if link else None)
     if '@' not in q and re.search(r'\b(payment status|paid|book|appointment|beds?|staff|receptionist|reschedule)\b',value):
         clear(owner)

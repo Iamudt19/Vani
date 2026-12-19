@@ -16,6 +16,7 @@ export default function Dashboard({view}:{view:string}){
   const [query,search]=useState("");
   const [updated,setUpdated]=useState("");
   const [offline,setOffline]=useState(false);
+  const [storage,setStorage]=useState('');
   const [revision,refresh]=useState(0);
 
   useEffect(()=>{
@@ -28,6 +29,7 @@ export default function Dashboard({view}:{view:string}){
         const data=await res.json();
         if(!data.tables?.beds)throw Error();
         setSummary(data.console);setTables(data.tables);setSchedule(data.schedule);setNow(data.now);
+        setStorage(data.storage??'');
         setUpdated(new Date().toLocaleTimeString());
         setOffline(false);
       }catch{
@@ -68,7 +70,7 @@ export default function Dashboard({view}:{view:string}){
   if(view==="review"||view==="console")return summary?<>{offline&&<p role="alert">Offline · showing last update</p>}<Console data={summary} tables={tables} review={view==="review"} refresh={()=>refresh(n=>n+1)}/></>:<p>{offline?"Connection unavailable":"Loading front desk…"}</p>;
   return <main className="db">
     <div className="db-title"><div><h1>{reception?"Unified reception":"CarePlus database"}</h1>
-      <small role="status">{offline?"Disconnected · Updates paused":updated?"Updated "+updated+" · Refreshes every 5 seconds":"Connecting…"}</small></div>
+      <small role="status">{storage&&storage+' · '}{offline?"Disconnected · Updates paused":updated?"Updated "+updated+" · Refreshes every 5 seconds":"Connecting…"}</small></div>
       <button onClick={()=>refresh(n=>n+1)}>↻ Refresh</button></div>
     {updated && <>
       <section>{Object.entries(metrics).map(([label,n])=><div key={label}>{label}<strong>{n}</strong></div>)}</section>

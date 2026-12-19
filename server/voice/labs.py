@@ -14,6 +14,7 @@ TESTS = {
 }
 
 def setup(c):
+    if c.is_mongo:return
     c.executescript("""
     INSERT OR IGNORE INTO services VALUES ('CBC',300),('Blood sugar',150),('Thyroid',600);
     CREATE TABLE IF NOT EXISTS labs(
@@ -28,11 +29,11 @@ def identify(q):
 def available(c,d,t,day):
     name=d['resource']
     dept=TESTS[name][0]
-    hours=c.execute('SELECT hours FROM departments WHERE name=?',(dept,)).fetchone()[0]
+    hours=c.select('departments', ['hours'], where={'name': {'$eq': dept}}).fetchone()[0]
     import care
     start,end=map(care.hour,hours.lower().split(' to '))
     if day.minute not in (0,30) or not start<=day.hour<end:return False
-    if c.execute("SELECT 1 FROM labs WHERE department=? AND start=? AND status='Confirmed'",(dept,t)).fetchone():return False
-    fee=c.execute('SELECT rupees FROM services WHERE name=?',(name,)).fetchone()[0]
+    if c.select('labs', ['1'], where={'$and': [{'$and': [{'department': {'$eq': dept}}, {'start': {'$eq': t}}]}, {'status': {'$eq': 'Confirmed'}}]}).fetchone():return False
+    fee=c.select('services', ['rupees'], where={'name': {'$eq': name}}).fetchone()[0]
     d.update(label=f'{name} at {dept}',department=dept,fee=fee)
     return True

@@ -6,6 +6,7 @@ import delivery
 import care, labs
 
 def setup(c):
+    if c.is_mongo:return
     labs.setup(c)
     c.executescript("""
     CREATE TABLE IF NOT EXISTS ambulances(id TEXT PRIMARY KEY,driver TEXT,kind TEXT,rate INTEGER);
@@ -26,26 +27,27 @@ def epoch(day,time):
 
 def records(c,data):
     data['labs']=[['ID','Test','Department','Patient','Start','Fee (₹)','status']]
-    for key,test,dept,patient,t,fee,status in c.execute('SELECT id,test,department,patient,start,fee,status FROM labs ORDER BY start'):
+    for key,test,dept,patient,t,fee,status in c.select('labs', ['id', 'test', 'department', 'patient', 'start', 'fee', 'status'], order=[('start', 1)]):
         data['labs'].append([key,test,dept,patient,when(t),fee,status])
-    data['ambulances']=[['Vehicle','Driver','Type','Local fare (₹)'],*c.execute('SELECT * FROM ambulances')]
+    data['ambulances']=[['Vehicle','Driver','Type','Local fare (₹)'],*c.select('ambulances', None)]
     data['trips']=[['ID','Vehicle','Patient','Pickup','Destination','From','Until','Fare (₹)','status']]
-    for key,v,p,a,b,t,end,fee,status in c.execute('SELECT id,vehicle,patient,pickup,destination,start,finish,fee,status FROM trips ORDER BY start'):
+    for key,v,p,a,b,t,end,fee,status in c.select('trips', ['id', 'vehicle', 'patient', 'pickup', 'destination', 'start', 'finish', 'fee', 'status'], order=[('start', 1)]):
         data['trips'].append([key,v,p,a,b,when(t),when(end),fee,status])
 
 def events(c,now):
-    for key,test,dept,patient,t in c.execute("SELECT id,test,department,patient,start FROM labs WHERE status='Confirmed' AND start+1800>?",(now,)):
+    for key,test,dept,patient,t in c.select('labs',['id','test','department','patient','start'],{'status':'Confirmed','start':{'$gt':now-1800}}):
         yield dict(service='Lab',id=key,bed=test,type=dept,patient=patient,arrival=t,departure=t+1800,status='Confirmed')
-    for key,name,patient,day,time in c.execute("""SELECT a.id,d.name,a.patient,a.date,a.time
-        FROM appointments a JOIN doctors d ON d.id=a.doctor WHERE a.status='Confirmed'"""):
+    doctors=dict(c.select('doctors',['id','name']))
+    for key,doctor,patient,day,time in c.select('appointments',['id','doctor','patient','date','time'],{'status':'Confirmed'}):
+        name=doctors[doctor]
         t=epoch(day,time)
         if t+1800>now:
             yield dict(service='Doctor',id=key,bed='Dr '+name,type='Consultation',patient=patient,arrival=t,departure=t+1800,status='Confirmed')
-    for key,v,p,a,b,t,end in c.execute("SELECT id,vehicle,patient,pickup,destination,start,finish FROM trips WHERE status='Confirmed' AND finish>?",(now,)):
+    for key,v,p,a,b,t,end in c.select('trips', ['id', 'vehicle', 'patient', 'pickup', 'destination', 'start', 'finish'], where={'$and': [{'status': {'$eq': 'Confirmed'}}, {'finish': {'$gt': now}}]}):
         yield dict(service='Ambulance',id=key,bed=v,type=a+' → '+b,patient=p,arrival=t,departure=end,status='Confirmed')
 
 def identify(c,q):
-    for doc,alias in zip(c.execute('SELECT * FROM doctors ORDER BY id'),
+    for doc,alias in zip(c.select('doctors', None, order=[('id', 1)]),
                          ['heart|cardio','brain|neuro','general physician|general doctor','child|pediatric|paediatric','bone|ortho']):
         if doc[1].lower() in q or re.search(alias,q): return doc
 
@@ -57,20 +59,19 @@ def reference(q):
 
 def existing(c,key):
     if key.startswith('LAB-'):
-        r=c.execute("SELECT mobile,start,test FROM labs WHERE id=? AND status='Confirmed'",(key,)).fetchone()
+        r=c.select('labs', ['mobile', 'start', 'test'], where={'$and': [{'id': {'$eq': key}}, {'status': {'$eq': 'Confirmed'}}]}).fetchone()
         if r:return dict(service='Lab',mobile=r[0],original=r[1],resource=r[2])
         return None
     if key.startswith('VAN-'):
-        r=c.execute("""SELECT mobile,arrival,days,bed,status FROM bookings WHERE id=?
-            AND status IN ('Reserved','Pending approval')""",(key,)).fetchone()
+        r=c.select('bookings', ['mobile', 'arrival', 'days', 'bed', 'status'], where={'$and': [{'id': {'$eq': key}}, {'status': {"$in": ['Reserved', 'Pending approval']}}]}).fetchone()
         if r:return dict(service='Bed',mobile=r[0],original=r[1],days=r[2],resource=r[3],status=r[4])
     elif key.startswith('TRIP-'):
-        r=c.execute("SELECT mobile,start,vehicle,pickup,destination FROM trips WHERE id=? AND status='Confirmed'",(key,)).fetchone()
+        r=c.select('trips', ['mobile', 'start', 'vehicle', 'pickup', 'destination'], where={'$and': [{'id': {'$eq': key}}, {'status': {'$eq': 'Confirmed'}}]}).fetchone()
         if r:return dict(service='Ambulance',mobile=r[0],original=r[1],resource=r[2],pickup=r[3],destination=r[4])
     else:
-        r=c.execute("""SELECT x.mobile,a.date,a.time,a.doctor FROM appointments a LEFT JOIN appointment_contacts x ON x.id=a.id
-            WHERE a.id=? AND a.status='Confirmed'""",(key,)).fetchone()
-        if r:return dict(service='Doctor',mobile=r[0],original=epoch(r[1],r[2]),resource=r[3])
+        r=c.select('appointments',['date','time','doctor'],{'id':key,'status':'Confirmed'}).fetchone()
+        contact=c.select('appointment_contacts',['mobile'],{'id':key}).fetchone()
+        if r:return dict(service='Doctor',mobile=contact[0] if contact else None,original=epoch(r[0],r[1]),resource=r[2])
 
 def available(c,d,t):
     key=d.get('key','')
@@ -78,20 +79,20 @@ def available(c,d,t):
     if d['service']=='Lab':return labs.available(c,d,t,local(t))
     if d['service']=='Doctor':
         day=local(t)
-        _,name,_,week,start,end,fee=c.execute('SELECT * FROM doctors WHERE id=?',(d['resource'],)).fetchone()
+        _,name,_,week,start,end,fee=c.select('doctors', None, where={'id': {'$eq': d['resource']}}).fetchone()
         if str(day.weekday()) not in week or not start<=day.hour<end or day.minute not in (0,30):return False
-        for ref,time in c.execute("SELECT id,time FROM appointments WHERE doctor=? AND date=? AND status='Confirmed'",(d['resource'],str(day.date()))):
+        for ref,time in c.select('appointments', ['id', 'time'], where={'$and': [{'$and': [{'doctor': {'$eq': d['resource']}}, {'date': {'$eq': str(day.date())}}]}, {'status': {'$eq': 'Confirmed'}}]}):
             if ref!=key and abs(epoch(str(day.date()),time)-t)<1800:return False
         d.update(label='Doctor '+name,fee=fee)
     elif d['service']=='Ambulance':
-        r=c.execute("""SELECT id,rate FROM ambulances WHERE NOT EXISTS (SELECT 1 FROM trips
-           WHERE vehicle=ambulances.id AND status='Confirmed' AND start<? AND finish>? AND id!=?) ORDER BY id LIMIT 1""",(t+3600,t,key)).fetchone()
+        busy={r[0] for r in c.select('trips',['vehicle'],{'status':'Confirmed','start':{'$lt':t+3600},'finish':{'$gt':t},'id':{'$ne':key}})}
+        r=next((r for r in c.select('ambulances',['id','rate'],order=[('id',1)]) if r[0] not in busy),None)
         if not r:return False
         d.update(resource=r[0],label=f"{r[0]} from {d['pickup']} to {d['destination']}",fee=r[1])
     else:
-        r=c.execute("""SELECT daily FROM beds WHERE id=? AND status='Vacant' AND NOT EXISTS
-            (SELECT 1 FROM bookings WHERE bed=beds.id AND id!=? AND status IN ('Reserved','On Hold','Admitted','Pending approval')
-             AND arrival<? AND departure>?)""",(d['resource'],key,t+d['days']*86400,t)).fetchone()
+        busy=c.select('bookings',['1'],{'bed':d['resource'],'id':{'$ne':key},'status':{'$in':['Reserved','On Hold','Admitted','Pending approval']},
+            'arrival':{'$lt':t+d['days']*86400},'departure':{'$gt':t}}).fetchone()
+        r=None if busy else c.select('beds',['daily'],{'id':d['resource'],'status':'Vacant'}).fetchone()
         if not r:return False
         d.update(label=f"Bed {d['resource']} for {d['days']} days",fee=d['days']*r[0])
     return True
@@ -112,31 +113,31 @@ def apply(c,d):
             return None
         if d['action']=='cancel':
             table={'Lab':'labs','Doctor':'appointments','Bed':'bookings','Ambulance':'trips'}[service]
-            c.execute(f"UPDATE {table} SET status='Cancelled' WHERE id=?",(key,))
+            c.update(table,{'status':'Cancelled'},{'id':key})
             return key
     checked=dict(d)
     if t<=care.now().timestamp() or not available(c,checked,t):return None
     if checked['resource']!=d['resource'] or checked['fee']!=d['fee']:return None
     if service=='Lab':
-        if key:c.execute('UPDATE labs SET start=? WHERE id=?',(t,key))
+        if key:c.update('labs', {'start': t}, {'id': {'$eq': key}})
         else:
-            key='LAB-'+str(1001+c.execute('SELECT count(*) FROM labs').fetchone()[0])
-            c.execute("INSERT INTO labs VALUES(?,?,?,?,?,?,?,'Confirmed')",(key,d['resource'],d['department'],d['name'],d['mobile'],t,d['fee']))
+            key='LAB-'+str(1001+c.select('labs', ['count(*)']).fetchone()[0])
+            c.insert('labs', {'id': key, 'test': d['resource'], 'department': d['department'], 'patient': d['name'], 'mobile': d['mobile'], 'start': t, 'fee': d['fee'], 'status': 'Confirmed'})
     elif service=='Doctor':
         day=local(t)
         values=(str(day.date()),day.strftime('%H:%M'))
-        if key:c.execute('UPDATE appointments SET date=?,time=? WHERE id=?',(*values,key))
+        if key:c.update('appointments',dict(date=values[0],time=values[1]),{'id':key})
         else:
-            key='A%02d'%(1+c.execute('SELECT count(*) FROM appointments').fetchone()[0])
-            c.execute("INSERT INTO appointments VALUES(?,?,?,?,?,'Confirmed')",(key,d['name'],d['resource'],*values))
-            c.execute('INSERT INTO appointment_contacts VALUES(?,?,?)',(key,d['mobile'],d['fee']))
+            key='A%02d'%(1+c.select('appointments', ['count(*)']).fetchone()[0])
+            c.insert('appointments',dict(id=key,patient=d['name'],doctor=d['resource'],date=values[0],time=values[1],status='Confirmed'))
+            c.insert('appointment_contacts', {'id': key, 'mobile': d['mobile'], 'fee': d['fee']})
     elif service=='Ambulance':
-        if key:c.execute('UPDATE trips SET vehicle=?,start=?,finish=? WHERE id=?',(d['resource'],t,t+3600,key))
+        if key:c.update('trips', {'vehicle': d['resource'], 'start': t, 'finish': t+3600}, {'id': {'$eq': key}})
         else:
-            key='TRIP-'+str(1001+c.execute('SELECT count(*) FROM trips').fetchone()[0])
-            c.execute("INSERT INTO trips VALUES(?,?,?,?,?,?,?,?,?,'Confirmed')",(key,d['resource'],d['name'],d['mobile'],d['pickup'],d['destination'],t,t+3600,d['fee']))
+            key='TRIP-'+str(1001+c.select('trips', ['count(*)']).fetchone()[0])
+            c.insert('trips', {'id': key, 'vehicle': d['resource'], 'patient': d['name'], 'mobile': d['mobile'], 'pickup': d['pickup'], 'destination': d['destination'], 'start': t, 'finish': t+3600, 'fee': d['fee'], 'status': 'Confirmed'})
     else:
-        c.execute("UPDATE bookings SET arrival=?,departure=? WHERE id=?",(t,t+86400*d['days'],key))
+        c.update('bookings', {'arrival': t, 'departure': t+86400*d['days']}, {'id': {'$eq': key}})
     return key
 
 def route(c,sid,d,q,approved=None):
@@ -160,12 +161,12 @@ def route(c,sid,d,q,approved=None):
         booking.cancel(c,sid)
         return booking.result('Stopped. No changes were made.')
     def finish(text,**extra):
-        c.execute('DELETE FROM booking_calls WHERE session=?',(sid,))
+        c.delete('booking_calls', {'session': {'$eq': sid}})
         return booking.result(text,**extra)
     def ask(step,text,**extra):
         d['step']=step
         text=booking.conversation.remember(d,text)
-        c.execute('INSERT OR REPLACE INTO booking_calls VALUES(?,?,?)',(sid,json.dumps(d),now+booking.TTL))
+        c.insert('booking_calls', {'session': sid, 'state': json.dumps(d), 'expires': now+booking.TTL}, replace=True)
         return booking.result(text,step=step,service=d['service'],**extra)
     def verify():
         code=delivery.issue(c,sid,d)
@@ -189,7 +190,7 @@ def route(c,sid,d,q,approved=None):
     if step=='reference':
         key=reference(q)
         if not key:return ask(step,'What is your booking ID? For example, A zero five, VAN 1001, LAB 1001 or TRIP 1001.')
-        if c.execute('SELECT 1 FROM sms_bookings WHERE reference=?',(key,)).fetchone() and not delivery.real(c,sid):
+        if c.select('sms_bookings', ['1'], where={'reference': {'$eq': key}}).fetchone() and not delivery.real(c,sid):
             return finish('Start a new call with real SMS enabled to manage this booking.')
         old=existing(c,key)
         if not old:return finish('No active reservation found for that ID.')
@@ -271,7 +272,7 @@ def route(c,sid,d,q,approved=None):
             return ask('mobile','Please verify your mobile again.')
         key=apply(c,d)
         if key and delivery.real(c,sid):
-            c.execute('INSERT OR IGNORE INTO sms_bookings VALUES(?)',(key,))
+            c.insert('sms_bookings', {'reference': key}, ignore=True)
         if not key:return finish('The booking or availability changed. No changes made. Please start again.')
         verb={'book':'confirmed','cancel':'cancelled','reschedule':'rescheduled'}[d['action']]
         text=f'{key} {verb}.'

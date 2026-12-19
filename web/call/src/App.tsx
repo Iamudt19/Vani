@@ -339,7 +339,7 @@ export function App() {
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                 <strong>Call Timeline</strong>
                 <span style={{ background: "#fef3c7", color: "#92400e", padding: "2px 8px", borderRadius: "999px", fontWeight: 700, fontSize: "0.7rem" }}>
-                  STAGING ONLY · SCHEDULING ADAPTER: {judgeProof?.scheduling_adapter ?? "SIMULATED (Local SQLite Sandbox)"}
+                  STAGING ONLY · SCHEDULING ADAPTER: {judgeProof?.scheduling_adapter ?? "CarePlus database"}
                 </span>
               </div>
 

@@ -1,10 +1,39 @@
 # Vani
 
-The React call client uses the CarePlus SQLite demo, Chrome speech recognition, local Kokoro and optional Ollama Qwen3 1.7B lookup routing. Use fictional data only. Chrome may send microphone audio online. This is a single-user demo. Mock OTP does not authenticate callers. There is no real transfer, billing or emergency triage. Real SMS requires explicit opt-in.
+The React call client uses the CarePlus database with MongoDB or SQLite, Chrome speech recognition, local Kokoro and optional Ollama Qwen3 1.7B lookup routing. Use fictional data only. Chrome may send microphone audio online. This is a single-user demo. Mock OTP does not authenticate callers. There is no real transfer, billing or emergency triage. Real SMS requires explicit opt-in.
+
+## MongoDB storage
+
+MongoDB mode persists the complete CarePlus runtime in native collections: hospital directory, staff, beds, patients, reservations, appointments, labs, trips, conversation state, handoffs, SMS consent and payments. The alternate FastAPI/Frontdesk runtime remains separate. No SQLite mirror or SQL query engine is used in MongoDB mode.
+
+1. Install the Python requirements, including PyMongo. Install MongoDB Community (`mongod`), or extract the official macOS ARM64 Community tarball into the ignored `.runtime/` directory. MongoDB Compass is an optional database browser.
+2. Add the settings from [.env.example](.env.example) to your private `.env`:
+
+   ```dotenv
+   VANI_STORAGE=mongodb
+   MONGODB_URI=mongodb://127.0.0.1:27017/?replicaSet=vani
+   MONGODB_DATABASE=vani
+   ```
+
+3. Stop Vani while making the first migration. Run `.venv/bin/python scripts/start_mongodb.py`, followed by `.venv/bin/python scripts/migrate_mongodb.py`. The importer copies a consistent SQLite snapshot, preserves IDs and record order, validates references, and commits all collections together. The original SQLite file is never modified. A repeated migration preserves existing MongoDB changes; an unmarked target containing documents is rejected.
+4. Launch with `.venv/bin/python scripts/run_local.py` or **Start Vani.command**. The launcher starts the local replica set when needed and performs initialization once. Open http://127.0.0.1:8770/. Reception and Database show **MongoDB** after loading.
+5. In Compass, connect using `mongodb://127.0.0.1:27017/?replicaSet=vani` and select **vani**. `/api/storage` reports the active engine, database name and collection counts without exposing credentials.
+
+MongoDB transactions require a replica set or Atlas. The local helper creates a single-member replica set bound to loopback only; it does not reconfigure an unrelated MongoDB already using port 27017. Atlas works with its connection URI in `MONGODB_URI` and the same migration command. Keep credentials in `.env`.
+
+Unique indexes protect confirmed doctor/lab slots and payment IDs. A transaction guard serializes CarePlus operations across processes before availability is read, preserving the demo's booking rules. This intentionally favors correctness over write throughput; it is not a claim of high-concurrency production readiness. Database errors never silently fall back to SQLite.
+
+Set `VANI_STORAGE=sqlite` and restart to use the legacy offline database. This is a separate dataset: changes made in MongoDB are not copied back automatically. Existing isolated test scripts use SQLite by default. Run the real MongoDB integration checks with:
+
+```sh
+VANI_TEST_MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=vani' .venv/bin/python tests/test_mongodb.py
+```
+
+These checks create and remove uniquely named `vani_test_*` databases and never use the application's `vani` database.
 
 ## Unified workspace
 
-Open [Vani](http://127.0.0.1:8770/) in Chrome. You can switch to Reception, the staff console, call reviews or the database during a call. The default client in `web/call` uses `server/voice/careplus.sqlite`. Future reservations appear in Reception and count toward occupancy during their scheduled stay. The console and reviews use activity recorded since the unified workspace was installed.
+Open [Vani](http://127.0.0.1:8770/) in Chrome. You can switch to Reception, the staff console, call reviews or the database during a call. The default client in `web/call` uses the configured MongoDB database, or `server/voice/careplus.sqlite` in offline SQLite mode. Future reservations appear in Reception and count toward occupancy during their scheduled stay. The console and reviews use activity recorded since the unified workspace was installed.
 
 Handovers create local queue entries. Deposits simulate payment by default. Optional Razorpay test checkout requires the Python SDK and test credentials in `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`. Keep this demo on localhost and use fictional records.
 
@@ -21,9 +50,9 @@ Keep the server on localhost. Put `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TW
 1. For browser checkout leave **Send real SMS** off. Start a call, book a doctor, enter the mock code, confirm and select **Razorpay test checkout**.
 2. For phone checkout enable **Send real SMS** before the call. Use a consenting Indian mobile number. [Twilio trial rules](https://www.twilio.com/docs/usage/tutorials/how-to-use-your-free-trial-account) can require verified recipients, country eligibility or a paid account for custom messages. If you reached the OTP step in demo mode, select **Send real SMS** beside the masked number or type “send real SMS” in the call. This replaces the demo code. Enter the SMS code on the keypad within five minutes. Five incorrect attempts invalidate it. Say “resend code” after a minute. SMS may incur charges.
 3. Confirm the booking. Eligible bookings create a test deposit for the smaller of ₹500 and the booking fee. Staff approval requests are excluded. SMS mode uses one hosted Razorpay link for an hour. Use the same link in the caller panel if needed. Say “resend payment link” after a minute.
-4. Say “check payment status” in that call. The server checks Razorpay and updates SQLite. Pending payments are also checked every 30 seconds while Vani is running. Check **Database → payments** or **Front Desk Console → Booking deposits**. A booking can be confirmed while its deposit is pending.
+4. Say “check payment status” in that call. The server checks Razorpay and updates the configured database. Pending payments are also checked every 30 seconds while Vani is running. Check **Database → payments** or **Front Desk Console → Booking deposits**. A booking can be confirmed while its deposit is pending.
 
-The local API accepts `session` and booking `reference` via JSON POST on `/api/create-order`, `/api/verify-payment` and `/api/payment-status`. Amounts are derived from SQLite. Verification also takes the three [Razorpay Standard Checkout](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/) callback fields. HMAC verification and provider capture checks run on the server. Hosted link payments are verified by fetching the link and payment directly. Run `.venv/bin/python tests/test_checkout.py` for offline tests.
+The local API accepts `session` and booking `reference` via JSON POST on `/api/create-order`, `/api/verify-payment` and `/api/payment-status`. Amounts are derived from stored booking records. Verification also takes the three [Razorpay Standard Checkout](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/) callback fields. HMAC verification and provider capture checks run on the server. Hosted link payments are verified by fetching the link and payment directly. Run `.venv/bin/python tests/test_checkout.py` for offline tests.
 
 ## Gmail payment links
 
@@ -42,7 +71,7 @@ Install Node 22, Python 3.12 and Ollama. From the repo root run
     ollama pull qwen3:1.7b
     (cd web/call && npm ci && npm run build)
 
-Start Ollama before pulling the model. On macOS open **Start Vani.command** or run `.venv/bin/python server/voice/app.py` and visit http://127.0.0.1:8770. Rebuild after frontend edits. Vite dev proxies /api to port 8770.
+Start Ollama before pulling the model. On macOS open **Start Vani.command** or run `.venv/bin/python scripts/run_local.py` and visit http://127.0.0.1:8770. Rebuild after frontend edits. Vite dev proxies /api to port 8770.
 
 Click Start Voice Call. Try “When can I meet a heart specialist?” or “How many ICU beds are vacant?” Expand CarePlus records & voice settings for live tables, replay, voice and speed. Optimized mode caches recent audio. Naive mode regenerates every reply.
 
@@ -52,9 +81,9 @@ Use only fictional details. Say “Book a private bed”, “now” or “tomorr
 
 Cancel a draft by saying “cancel” or ending the call. Say “cancel booking VAN-1001” in the same call to cancel a submitted reservation. Otherwise use Database → Bookings. Future bookings affect their own time interval. The Beds table shows current status. Admissions require the arrival time to have passed. To release an occupied bed use Beds → Discharge, then Cleaned. Staff controls have no authentication. Keep the demo local.
 
-Booking calls and reservations live in server/voice/careplus.sqlite. The first run seeds it automatically. Run `.venv/bin/python tests/test_booking.py` for concurrent holds, verification, approval and admission checks.
+Booking calls and reservations live in the configured MongoDB database, or in `server/voice/careplus.sqlite` in SQLite mode. The MongoDB launcher imports the initial dataset once. Run `.venv/bin/python tests/test_booking.py` for isolated SQLite concurrent holds, verification, approval and admission checks; see the MongoDB section for the real MongoDB integration tests.
 
-Run `.venv/bin/python tests/test_care.py` for isolated checks. Set VANI_DB and VANI_PORT for a disposable server. Original staging documentation, Aman experiments and dashboard are separate from the current call runtime.
+Run `.venv/bin/python tests/test_care.py` for isolated checks. Set `VANI_STORAGE=sqlite`, `VANI_DB` and `VANI_PORT` for a disposable SQLite server, or select a separate `MONGODB_DATABASE` for a MongoDB test server. Original staging documentation, Aman experiments and dashboard are separate from the current call runtime.
 
 ## Doctor visits, scheduled transport and changes
 
@@ -68,7 +97,7 @@ Open /?dashboard=reception for the combined schedule. Use /?dashboard and choose
 
 Select English, हिन्दी or Hinglish on the call page. Hindi and Hinglish use Chrome hi-IN recognition, Hindi Kokoro voices and a phrase dictionary for common requests. English fallback text can appear for unsupported phrases. Use fictional patient details. Chrome may process microphone audio online.
 
-Try “Book a CBC tomorrow at 10 AM”, “मुझे लैब टेस्ट बुक करना है” or “Mujhe blood test book karna hai”. Slots last 30 minutes with one shared slot per department. Sample tests include CBC, blood sugar, thyroid, blood test, ECG, X-ray, MRI, ultrasound and CT scan. The demo uses the department hours in SQLite. Confirm only after reviewing the test, time and fee. Use a LAB reference to move or cancel a future appointment.
+Try “Book a CBC tomorrow at 10 AM”, “मुझे लैब टेस्ट बुक करना है” or “Mujhe blood test book karna hai”. Slots last 30 minutes with one shared slot per department. Sample tests include CBC, blood sugar, thyroid, blood test, ECG, X-ray, MRI, ultrasound and CT scan. The demo uses the stored department hours. Confirm only after reviewing the test, time and fee. Use a LAB reference to move or cancel a future appointment.
 
 Open /?dashboard=reception to search and manage all four services in one schedule. Run .venv/bin/python tests/test_labs.py for isolated checks.
 

@@ -8,7 +8,7 @@ export type Summary={
 };
 type Tables=Record<string,(string|number|null)[][]>;
 const clock=(t:number)=>new Date(t*1000).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"});
-const sections=["CarePlus SQLite","Kokoro · local voice","Browser speech recognition","Ollama · optional routing","Mock phone verification"];
+const sections=["CarePlus database","Kokoro · local voice","Browser speech recognition","Ollama · optional routing","Mock phone verification"];
 
 export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables;refresh:()=>void;review:boolean}){
  const [notice,setNotice]=useState('');

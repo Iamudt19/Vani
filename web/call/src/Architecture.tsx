@@ -7,7 +7,7 @@ const journeys = [
     steps:[
       ['Listen','Chrome converts microphone audio into text using the Web Speech API.'],
       ['Understand','Python matches the request to a hospital topic. For unclear lookups, it can ask Qwen3 via Ollama.'],
-      ['Look up','The backend queries SQLite for current vacancies. A future stay requires a separate check for the full period.'],
+      ['Look up','The backend queries the configured database for current vacancies. A future stay requires a separate check for the full period.'],
       ['Reply','Kokoro turns the answer into WAV audio. The Web Audio API plays it and lets the caller interrupt.']
     ]
   },
@@ -15,7 +15,7 @@ const journeys = [
     label:'Reservation', example:'I need a private bed for two days.',
     steps:[
       ['Collect details','Vani asks for bed type, arrival and length of stay. Dates and times use India Standard Time.'],
-      ['Hold a bed','A SQLite transaction checks overlapping stays and holds. An available bed is held for ten minutes.'],
+      ['Hold a bed','A database transaction checks overlapping stays and holds. An available bed is held for ten minutes.'],
       ['Verify mobile','Vani asks for the patient details. In real SMS mode, Twilio Verify sends and checks a six-digit code. Demo calls use the caller panel.'],
       ['Confirm','Vani reads back the details and estimate. Confirmation reserves the bed. ICU and emergency requests need staff approval.']
     ]
@@ -37,7 +37,7 @@ const stack=[
   ['Server','Python 3.12, ThreadingHTTPServer','Serves the built client and HTTP APIs on port 8770. The separate FastAPI entry point is optional.'],
   ['Language','Python rules, Qwen3 1.7B, Ollama','Rules handle English, Hindi and Hinglish. Local model inference on port 11434 helps classify unfamiliar questions. Python controls database writes.'],
   ['Voice','Kokoro, ONNX Runtime','Synthesizes speech locally with selectable voices. Frequently used audio can be cached.'],
-  ['Storage','SQLite','Stores hospital records and call progress locally in server/voice/careplus.sqlite.'],
+  ['Storage','MongoDB / SQLite','MongoDB stores hospital records, bookings, call state and payments as documents. SQLite remains available for offline use. The Database screen shows the active engine.'],
   ['External services','Twilio Verify, Gmail SMTP, Razorpay','Verifies mobile numbers, emails payment links over TLS on port 465, and processes sandbox deposits.'],
   ['Development','Git, GitHub, python-dotenv','Git tracks the source. Vite serves the development client on port 5173. Server credentials stay in a private .env file.']
 ];
@@ -96,7 +96,7 @@ export default function Architecture(){
     </div>
     <figure className="arch-map">
       <div tabIndex={0} role="region" aria-label="System architecture diagram">
-        <img src="/vani-architecture.svg" width="1080" height="638" alt="The React browser sends questions to Python, which coordinates SQLite, Qwen3, Kokoro, Twilio, Gmail and Razorpay. Records and synthesized audio return to the browser."/>
+        <img src="/vani-architecture.svg" width="1080" height="638" alt="The React browser sends questions to Python, which coordinates MongoDB or SQLite, Qwen3, Kokoro, Twilio, Gmail and Razorpay. Records and synthesized audio return to the browser."/>
       </div>
       <figcaption><span>Arrows show data flow. The dashed path is optional.<span className="map-hint"> Swipe to explore.</span></span>
         <a href="/vani-architecture.svg" download>Download SVG ↓</a>
