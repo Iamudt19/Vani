@@ -1,6 +1,6 @@
 import React,{useState} from "react";
 
-type Ticket={id:number;session:string;at:number;department:string;reason:string;priority:string;owner:string;status:string};
+type Ticket={id:number;session:string;at:number;department:string;reason:string;priority:string;owner:string;status:string;summary?:string;transfer?:string};
 type Review={session:string;at:number;language:string;service:string;stage:string;source:string;reference:string;latency:number;turns:number};
 export type Summary={
   live:number;hourly:number[];median:number|null;states:string[];queues:string[];
@@ -70,6 +70,8 @@ export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables
     {data.handoffs.filter(h=>h.status===state).map(h=><form key={h.id} className="handoff-item" onSubmit={submit}>
       <input type="hidden" name="action" value="queue"/><input type="hidden" name="id" value={h.id}/>
       <b>H-{h.id} · {h.priority}</b><span>{h.reason}</span><small>{clock(h.at)} · {h.session}</small>
+      <span role="status">Transfer: {h.transfer||'Queued'}</span>
+      <details><summary>Caller summary</summary><p>{h.summary||'No summary was collected for this older request.'}</p></details>
       <select name="department" aria-label="Department" defaultValue={h.department}>{data.queues.map(q=><option key={q}>{q}</option>)}</select>
       <input name="owner" aria-label="Owner" defaultValue={h.owner} maxLength={40}/>
       <select name="status" aria-label="Request status" defaultValue={data.states[i+1]||state}>{data.states.map(s=><option key={s}>{s}</option>)}</select>

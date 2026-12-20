@@ -72,13 +72,17 @@ class AudioTests(unittest.TestCase):
             configure("192.168.1.43", "hi", runtime)
             second = json.loads((runtime / "account.json").read_text())
             self.assertEqual(first["password"], second["password"])
+            self.assertEqual(first['reception_password'],second['reception_password'])
+            self.assertNotEqual(first['password'],first['reception_password'])
             self.assertEqual(second["server"], "192.168.1.43")
             self.assertEqual((runtime / "account.json").stat().st_mode & 0o777, 0o600)
             self.assertEqual(runtime.stat().st_mode & 0o777, 0o700)
             dialplan = (runtime / "asterisk/extensions.conf").read_text()
             self.assertIn("AudioSocket(${VANI_UUID},bridge:9092)", dialplan)
             self.assertIn("/proc/sys/kernel/random/uuid", dialplan)
-            self.assertNotIn("Dial(", dialplan)
+            self.assertEqual(dialplan.count('Dial('),1)
+            self.assertIn('Dial(PJSIP/6002,25,rA(',dialplan)
+            self.assertNotIn('${EXTEN}',dialplan)
             self.assertIn("VANI_PHONE_LANGUAGE=hi", (runtime / "compose.env").read_text())
             with self.assertRaises(ValueError):
                 configure("8.8.8.8", runtime=runtime)
@@ -257,6 +261,46 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(reader.read(), 1), b"")
         self.assertEqual(self.api.events, [])
 
+    async def test_transfer_publishes_audio_then_returns_normally_to_asterisk(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.phone.settings=Settings(transfer_dir=directory)
+            outcomes=[]
+            self.api.transfer_outcome=lambda *args:outcomes.append(args)
+            self.api.ask=lambda *_:dict(reply='Connecting reception.',transfer=dict(reference='H-1',summary='Doctor appointment.'))
+            reader,writer=await self.connect()
+            await self.receive_reply(reader)
+            await self.voice_turn(writer)
+            await self.receive_reply(reader)
+            self.assertEqual(await asyncio.wait_for(read_packet(reader),3),(0,b''))
+            self.assertEqual(await asyncio.wait_for(reader.read(),3),b'')
+            markers=list(Path(directory).glob('*.json'))
+            self.assertEqual(len(markers),1)
+            payload=json.loads(markers[0].read_text())
+            self.assertEqual(set(payload),{'session','reference'})
+            self.assertEqual(payload['reference'],'H-1')
+            self.assertEqual(outcomes,[(payload['session'],'H-1','Ringing')])
+            for suffix in ('-summary.wav','-unavailable.wav'):
+                with wave.open(str(Path(directory)/(markers[0].stem+suffix))) as audio:
+                    self.assertEqual(audio.getframerate(),8000)
+                    self.assertGreater(audio.getnframes(),0)
+
+    async def test_transfer_audio_failure_keeps_caller_with_ai(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.phone.settings=Settings(transfer_dir=directory)
+            outcomes=[]
+            self.api.transfer_outcome=lambda *args:outcomes.append(args)
+            self.api.ask=lambda *_:dict(reply='Connecting.',transfer=dict(reference='H-2',summary='Bad summary audio'))
+            self.api.speech=lambda text: b'' if text=='Bad summary audio' else QUIET
+            reader,writer=await self.connect()
+            await self.receive_reply(reader)
+            await self.voice_turn(writer)
+            await self.receive_reply(reader)
+            self.assertEqual(outcomes[0][1:],('H-2','Failed'))
+            self.assertEqual(list(Path(directory).iterdir()),[])
+            self.assertTrue(self.phone.active)
+            writer.write(packet(0));await writer.drain()
+            self.assertEqual(await asyncio.wait_for(reader.read(),3),b'')
+
 
 class CarePlusContractTests(unittest.TestCase):
     @classmethod
@@ -317,6 +361,23 @@ class CarePlusContractTests(unittest.TestCase):
         self.assertEqual(capability['channel'], 'sip-demo')
         self.assertIs(capability['sms'], False)
         self.assertIs(capability['payments'], False)
+
+    def test_live_transfer_http_contract_and_staff_summary(self):
+        client=CarePlusClient(self.client.base_url,'en',transfer=True)
+        session='sip-transfer-contract'
+        client.start(session)
+        for text in ('Book appointment with Sharma','yes','Example Patient','9876543210'):
+            draft=client.ask(session,text)
+        result=client.ask(session,'connect me to reception')
+        self.assertIn('transfer',result)
+        self.assertNotIn(draft['otp'],result['transfer']['summary'])
+        client.transfer_outcome(session,result['handoff'],'Ringing')
+        client.transfer_outcome(session,result['handoff'],'No answer')
+        report=client.request('/api/desk')['console']
+        ticket=next(h for h in report['handoffs'] if 'H-'+str(h['id'])==result['handoff'])
+        self.assertEqual(ticket['transfer'],'No answer')
+        self.assertIn('Example Patient',ticket['summary'])
+        client.end(session)
 
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@ SCHEMA = {
     'sms_limits': 'recipient at',
     'desk_calls': 'token started seen ended',
     'desk_events': 'id token at language service stage source reference latency',
-    'desk_handoffs': 'id token at department reason priority owner status',
+    'desk_handoffs': 'id token at department reason priority owner status summary transfer',
     'desk_payments': 'reference token amount state order_id link_id link_url payment_id paid_at sms_id link_ref sent_at preference',
 }
 SCHEMA = {name: fields.split() for name, fields in SCHEMA.items()}

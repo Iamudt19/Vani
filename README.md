@@ -14,7 +14,31 @@ call still needs validation on your Linphone device. Container startup, local
 speech recognition, SIP reachability and an internal Asterisk call with
 hangup cleanup have been checked on this Mac's Colima engine.
 
-The React call client uses the CarePlus database with MongoDB or SQLite, Chrome speech recognition, local Kokoro and optional Ollama Qwen3 1.7B lookup routing. Use fictional data only. Chrome may send microphone audio online. This is a single-user demo. Mock OTP does not authenticate callers. There is no real transfer, billing or emergency triage. Real SMS requires explicit opt-in.
+The React call client uses the CarePlus database with MongoDB or SQLite, Chrome speech recognition, local Kokoro and optional Ollama Qwen3 1.7B lookup routing. Use fictional data only. Chrome may send microphone audio online. This is a single-user demo. Mock OTP does not authenticate callers. Browser staff requests create queue entries; SIP calls support local reception transfers. Billing and emergency triage remain simulated. Real SMS requires explicit opt-in.
+
+## Live staff transfer
+
+On a Linphone call, say **“Connect me to reception”** or **“Transfer me.”**
+Vani rings the local reception account **6002** for up to 25 seconds. After
+staff answer, they hear a private summary before the caller is connected.
+The summary uses collected booking details, language, the pending step and
+recent booking references. Verification codes and full mobile numbers are
+excluded. Staff can also open **Front Desk Console → Handoffs & callbacks →
+Caller summary**, where the transfer outcome appears alongside the request.
+
+Restart Vani and regenerate the phone configuration with the same Mac address
+using the [telephone setup guide](telephony/README.md#live-reception-transfers).
+Existing caller credentials are retained. Register reception on a second
+device or softphone with the separate generated reception credentials.
+An unanswered, busy or unavailable reception line leaves the request and
+summary in the queue and plays an explanation to the caller before ending.
+Confirmed bookings remain; unconfirmed holds are released when the AI session
+ends. Browser calls and callback requests create staff queue entries with
+summaries. Emergency guidance still takes precedence over reception routing.
+
+Run `.venv/bin/python -m unittest discover -s tests -p 'test_t*.py' -v` for
+telephone and transfer checks. Physical two-device Linphone audio still needs
+validation in your local network.
 
 ## MongoDB storage
 
@@ -49,7 +73,7 @@ These checks create and remove uniquely named `vani_test_*` databases and never 
 
 Open [Vani](http://127.0.0.1:8770/) in Chrome. You can switch to Reception, the staff console, call reviews or the database during a call. The default client in `web/call` uses the configured MongoDB database, or `server/voice/careplus.sqlite` in offline SQLite mode. Future reservations appear in Reception and count toward occupancy during their scheduled stay. The console and reviews use activity recorded since the unified workspace was installed.
 
-Handovers create local queue entries. Deposits simulate payment by default. Optional Razorpay test checkout requires the Python SDK and test credentials in `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`. Keep this demo on localhost and use fictional records.
+Handovers create local queue entries with caller summaries; telephone calls can also connect local reception. Deposits simulate payment by default. Optional Razorpay test checkout requires the Python SDK and test credentials in `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`. Keep this demo on localhost and use fictional records.
 
 ## Free WhatsApp contact
 

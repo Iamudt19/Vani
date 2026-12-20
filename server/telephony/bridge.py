@@ -14,6 +14,7 @@ import json
 import logging
 import math
 import os
+from pathlib import Path
 import re
 import struct
 import time
@@ -38,6 +39,7 @@ class Settings:
     vad_threshold: int = 350
     idle_seconds: float = 120
     call_seconds: float = 900
+    transfer_dir: str | None = None
 
     @classmethod
     def environment(cls):
@@ -49,6 +51,7 @@ class Settings:
             model=os.getenv("VANI_WHISPER_MODEL", "base"),
             model_cache=os.getenv("VANI_WHISPER_CACHE"),
             vad_threshold=int(os.getenv("VANI_PHONE_VAD_THRESHOLD", "350")),
+            transfer_dir=os.getenv("VANI_TRANSFER_DIR") or None,
         )
 
 
@@ -137,9 +140,10 @@ def wav_to_pcm(data: bytes) -> bytes:
 
 
 class CarePlusClient:
-    def __init__(self, base_url: str, language: str):
+    def __init__(self, base_url: str, language: str, transfer: bool = False):
         self.base_url = base_url
         self.language = language
+        self.transfer = transfer
         # Local requests must not go through a system HTTP proxy.
         self.opener = build_opener(ProxyHandler({}))
 
@@ -161,7 +165,11 @@ class CarePlusClient:
 
     def ask(self, session: str, text: str):
         return self.request("/api/ask", {"session": session, "question": text,
-                           "lang": self.language, "channel": "sip-demo", "sms": False})
+                           "lang": self.language, "channel": "sip-demo", "sms": False,
+                           "transfer": self.transfer})
+
+    def transfer_outcome(self, session, reference, outcome):
+        return self.request('/api/transfer',dict(session=session,reference=reference,outcome=outcome))
 
     def speech(self, text: str) -> bytes:
         voice = "af_heart" if self.language == "en" else "hf_alpha"
@@ -175,6 +183,8 @@ class CarePlusClient:
         capability = self.request('/api/telephony')
         if capability.get('channel') != 'sip-demo' or capability.get('sms') is not False or capability.get('payments') is not False:
             raise ValueError('Restart Vani to enable the telephone demo API')
+        if self.transfer and capability.get('transfer')!='staff-summary-v1':
+            raise ValueError('Restart Vani to enable reception transfers with summaries')
         records = self.request("/api/records")
         if not isinstance(records, dict) or "doctors" not in records:
             raise ValueError("CarePlus records endpoint unavailable")
@@ -204,7 +214,7 @@ def telephone_reply(result: dict, language: str) -> str:
 
 
 class PhoneCall:
-    def __init__(self, reader, writer, api, recognizer, settings):
+    def __init__(self, reader, writer, api, recognizer, settings, call_id=None):
         self.reader, self.writer = reader, writer
         self.api, self.recognizer, self.settings = api, recognizer, settings
         self.session = "sip-" + str(uuid.uuid4())
@@ -218,6 +228,38 @@ class PhoneCall:
         self.buffer = SpeechBuffer(settings.vad_threshold)
         self.ready_at = 0.0
         self.started = self.last_input = time.monotonic()
+        self.call_id = str(uuid.UUID(call_id)) if call_id else str(uuid.uuid4())
+        self.dispatched = False
+        self.transfer_reference = None
+
+    def transfer_path(self, suffix):
+        return Path(self.settings.transfer_dir) / (self.call_id + suffix)
+
+    def remove_transfer_files(self):
+        if self.settings.transfer_dir:
+            for suffix in ('.json', '.json.tmp', '.accepted', '-summary.wav', '-unavailable.wav'):
+                self.transfer_path(suffix).unlink(missing_ok=True)
+
+    async def prepare_transfer(self, transfer):
+        """Render before publishing: Asterisk must never dial without the summary."""
+        if not self.settings.transfer_dir:raise ValueError('Reception transfer is not configured')
+        Path(self.settings.transfer_dir).mkdir(parents=True, exist_ok=True)
+        fallback=('Reception is unavailable right now. Your request and summary remain in the staff queue. Please call reception again later. Goodbye.'
+                  if self.settings.language=='en' else
+                  'रिसेप्शन अभी उपलब्ध नहीं है। आपका अनुरोध और सारांश स्टाफ की सूची में है। कृपया बाद में फिर कॉल करें। धन्यवाद।')
+        for suffix,text in (('-summary.wav',transfer['summary']),('-unavailable.wav',fallback)):
+            pcm=await self.api_call('speech',text)
+            if not pcm:raise ValueError('Transfer audio is empty')
+            with wave.open(str(self.transfer_path(suffix)), 'wb') as audio:
+                audio.setparams((1,2,RATE,0,'NONE',''))
+                audio.writeframes(pcm)
+
+    async def dispatch_transfer(self, transfer):
+        await self.api_call('transfer_outcome',self.session,transfer['reference'],'Ringing')
+        payload=dict(session=self.session,reference=transfer['reference'])
+        self.transfer_path('.json.tmp').write_text(json.dumps(payload))
+        self.transfer_path('.json.tmp').replace(self.transfer_path('.json'))
+        self.dispatched=True
 
     async def api_call(self, method: str, *args):
         # A cancelled coroutine cannot cancel a running HTTP request. Track it so
@@ -321,6 +363,20 @@ class PhoneCall:
                 result = await self.api_call("ask", self.session, text[:400])
                 self.step = result.get("step", "")
                 reply = telephone_reply(result, self.settings.language)
+                if transfer := result.get('transfer'):
+                    self.transfer_reference=transfer['reference']
+                    try:
+                        await self.prepare_transfer(transfer)
+                        await self.speak(reply)
+                        await self.dispatch_transfer(transfer)
+                        return  # AudioSocket returns to Asterisk's reception Dial().
+                    except Exception:
+                        self.remove_transfer_files()
+                        try:await self.api_call('transfer_outcome',self.session,transfer['reference'],'Failed')
+                        except Exception:LOG.warning('Could not update transfer outcome')
+                        self.transfer_reference=None
+                        reply=('I could not connect reception. Your request and summary are saved for staff. You can keep speaking with me.'
+                               if self.settings.language=='en' else 'रिसेप्शन से नहीं जुड़ सकी। आपका अनुरोध और सारांश दर्ज है। आप मुझसे बात जारी रख सकते हैं।')
             self.last_reply = reply
             await self.speak(reply)
             self.busy = False
@@ -339,10 +395,18 @@ class PhoneCall:
             await asyncio.gather(*tasks, return_exceptions=True)
             if self.pending:
                 await asyncio.gather(*tuple(self.pending), return_exceptions=True)
+            if not self.dispatched:
+                self.remove_transfer_files()
+                if self.transfer_reference:
+                    try:await self.api_call('transfer_outcome',self.session,self.transfer_reference,'Cancelled')
+                    except Exception:LOG.warning('Could not close cancelled transfer')
             try:
                 await self.api_call("end", self.session)
             except Exception:
                 LOG.warning("Could not close CarePlus session; holds expire automatically")
+            if self.dispatched:
+                self.writer.write(packet(0))  # Normal AudioSocket exit continues the dialplan.
+                await self.writer.drain()
             self.writer.close()
             await self.writer.wait_closed()
 
@@ -364,8 +428,8 @@ class PhoneServer:
             if kind != 1:
                 raise ValueError("AudioSocket must begin with a UUID")
             # The remote UUID is checked but never trusted as a booking session.
-            uuid.UUID(bytes=data)
-            await PhoneCall(reader, writer, self.api, self.recognizer, self.settings).run()
+            call_id=str(uuid.UUID(bytes=data))
+            await PhoneCall(reader, writer, self.api, self.recognizer, self.settings, call_id).run()
         except (asyncio.IncompleteReadError, ConnectionError):
             pass
         except Exception as exc:
@@ -397,7 +461,7 @@ def main():
     settings = Settings.environment()
     if settings.language not in ("en", "hi", "hinglish"):
         parser.error("VANI_PHONE_LANGUAGE must be en, hi or hinglish")
-    api = CarePlusClient(settings.api_url, settings.language)
+    api = CarePlusClient(settings.api_url, settings.language, transfer=bool(settings.transfer_dir))
     try:
         api.health()
         if args.check:

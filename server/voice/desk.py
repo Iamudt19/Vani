@@ -35,6 +35,10 @@ def setup():
         CREATE TABLE IF NOT EXISTS desk_payments(
           reference TEXT PRIMARY KEY, token TEXT, amount INTEGER, state TEXT, order_id TEXT);
         """)
+        fields={row[1] for row in c.execute('PRAGMA table_info(desk_handoffs)')}
+        for field in ('summary','transfer'):
+            if field not in fields:
+                c.execute(f'ALTER TABLE desk_handoffs ADD COLUMN {field} TEXT')
         checkout.setup(c)
 
 def token(sid):
@@ -50,7 +54,56 @@ def call(sid,event):
         else:
             c.upsert('desk_calls',{'token':token(sid)},{'seen':now},dict(started=now,ended=None))
 
-def route(sid,q,lang,*,payments=True):
+def handoff_summary(c,sid,lang,department,reason):
+    """Use known booking facts, never raw transcripts, codes or payment secrets."""
+    parts=[f'Reception handoff. {department}. {reason}. Language: {lang}.']
+    row=c.select('booking_calls',['state'],{'session':sid,'expires':{'$gt':booking.stamp()}}).fetchone()
+    if row:
+        draft=json.loads(row[0])
+        for field,label in (('service','Service'),('action','Requested action'),('key','Booking reference'),
+                            ('label','Requested'),('kind','Bed type'),('bed','Bed'),
+                            ('name','Patient'),('age','Age'),('days','Days'),
+                            ('pickup','Pickup'),('destination','Destination'),('step','Awaiting')):
+            if draft.get(field) is not None:
+                parts.append(f'{label}: {str(draft[field])[:80]}.')
+        start=draft.get('start') or draft.get('arrival')
+        if start:parts.append(f'Requested time: {services.when(start)} IST.')
+        if draft.get('mobile'):parts.append(f'Mobile ending {draft["mobile"][-4:]}.')
+        parts.append('Booking is unfinished; staff should verify details before submitting. Temporary holds end when the AI call ends.')
+    events=c.select('desk_events',['service','stage','reference'],{'token':token(sid)},order=[('id',-1)],limit=5).fetchall()
+    references=[]
+    for service,stage,reference in events:
+        if reference and not reference.startswith('H-') and reference not in references:
+            references.append(reference)
+            active=services.existing(c,reference)
+            parts.append(f'Booking {reference}: {active.get("status","Confirmed") if active else "Cancelled"}.')
+            if active:
+                parts.append(f'Service: {active["service"]}. Resource: {active["resource"]}. Time: {services.when(active["original"])} IST.')
+        elif not row and service not in queues and service!='General' and len(parts)==1:
+            parts.append(f'Recent topic: {service}. Stage: {stage}.')
+    if len(parts)==1:parts.append('No booking details collected yet.')
+    return ' '.join(parts)[:1600]
+
+
+def transfer_outcome(sid,reference,outcome):
+    allowed={'Ringing','Connected','No answer','Busy','Unavailable','Cancelled','Failed'}
+    if not sid or not re.fullmatch(r'H-[0-9]+',str(reference)) or outcome not in allowed:raise ValueError
+    with care.connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        where={'id':int(reference[2:]),'token':token(sid)}
+        row=c.select('desk_handoffs',['transfer','status','owner'],where).fetchone()
+        if not row:raise ValueError
+        current=row[0]
+        if current==outcome or current=='Connected':return
+        if current not in ('Preparing','Ringing'):raise ValueError
+        update={'transfer':outcome}
+        if outcome=='Connected' and row[1] in ('Needs review','Ready to call'):
+            update['status']='In progress'
+            if row[2]=='Unassigned':update['owner']='Reception'
+        c.update('desk_handoffs',update,where)
+
+
+def route(sid,q,lang,*,payments=True,live_transfer=False):
     red=checker.check_sync(q)
     import language
     normalized=language.normalize(q,'') if lang!='en' else q
@@ -65,25 +118,39 @@ def route(sid,q,lang,*,payments=True):
         with care.connect() as c:
             active=c.select('booking_calls',['state'],{'session':sid,'expires':{'$gt':booking.stamp()}}).fetchone()
             active_step=(json.loads(active[0]).get('step'),) if active else None
-        if active_step and active_step[0]=='confirm' and re.search(r'\b(pay|payment|paid|reception|link)\b|भुगतान|रिसेप्शन',q,re.I):
+        staff_request=re.search(r'\b(human|receptionist|staff|transfer|connect|speak|talk)\b|रिसेप्शनिस्ट|बात',q,re.I)
+        if active_step and active_step[0]=='confirm' and not staff_request and re.search(r'\b(pay|payment|paid|reception|link)\b|भुगतान|रिसेप्शन',q,re.I):
             return booking.result('No payment is needed to confirm. After booking, you can choose a payment link or pay at reception. Shall I confirm the booking?' if lang=='en' else 'बुकिंग के बाद लिंक या रिसेप्शन पर भुगतान कर सकते हैं। क्या बुकिंग पक्की करूँ?',step='confirm')
         answer=((None if active_step else payment_email.route(token(sid),q,lang)) or payment_question(sid,q,lang)) if payments else None
         if answer:return answer
-    if not urgent and not re.search(r'\b(human|receptionist|talk to a person|call ?back|billing help|pre.approval|speak to staff|transfer me)\b|इंसान से|रिसेप्शनिस्ट',q,re.I):
+    if not urgent and not re.search(r'\b(human|receptionist|talk to a person|call ?back|billing help|pre.approval|speak to staff|transfer me|(?:speak|talk|connect|transfer).{0,30}(?:reception|person|staff))\b|इंसान से|रिसेप्शनिस्ट|रिसेप्शन.{0,15}बात|reception se baat',q,re.I):
         return None
+    if not sid:return booking.result('Start a call before requesting staff.')
     dept=queues[0] if urgent else next((name for pattern,name in [
         ('bill|payment|insurance|approval',queues[1]),('lab|test|diagnostic',queues[2]),
         ('on.call',queues[4]),('nurse|triage',queues[0])] if re.search(pattern,q,re.I)),queues[3])
     with care.connect() as c:
         c.execute('BEGIN IMMEDIATE')
         row=c.select('desk_handoffs', ['id'], where={'$and': [{'$and': [{'$and': [{'token': {'$eq': token(sid)}}, {'department': {'$eq': dept}}]}, {'priority': {'$eq': 'Urgent' if urgent else 'Normal'}}]}, {'status': {'$ne': 'Resolved'}}]}).fetchone()
-        key=row[0] if row else c.insert('desk_handoffs', {'id': None, 'token': token(sid), 'at': booking.stamp(), 'department': dept, 'reason': red.category or ('Urgent request' if urgent else 'Caller requested staff'), 'priority': 'Urgent' if urgent else 'Normal', 'owner': 'Unassigned', 'status': states[0]}).lastrowid
+        reason=red.category or ('Urgent request' if urgent else 'Caller requested staff')
+        summary=handoff_summary(c,sid,lang,dept,reason)
+        key=row[0] if row else c.insert('desk_handoffs', {'id': None, 'token': token(sid), 'at': booking.stamp(), 'department': dept, 'reason': reason, 'priority': 'Urgent' if urgent else 'Normal', 'owner': 'Unassigned', 'status': states[0]}).lastrowid
+        transfer=c.select('desk_handoffs',['transfer'],{'id':key}).fetchone()[0]
+        # Emergency guidance takes precedence over the reception demo line.
+        connect=live_transfer and not urgent and not re.search(r'call ?back',q,re.I)
+        duplicate=connect and transfer in ('Preparing','Ringing','Connected')
+        if not duplicate:
+            transfer='Preparing' if connect else 'Queued'
+            c.update('desk_handoffs',{'summary':summary,'transfer':transfer},{'id':key})
         if urgent: booking.cancel(c,sid)
         draft=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
-    msg='This demo cannot provide emergency assistance. Contact local emergency services immediately.' if urgent else f'Request recorded for {dept}. This is a demo. No live transfer or callback will occur.'
+    msg='This demo cannot provide emergency assistance. Contact local emergency services immediately.' if urgent else f'Request recorded for {dept} with a summary for staff. This channel cannot connect a live call or place a callback.'
     if lang!='en':
-        msg='यह डेमो आपातकालीन मदद नहीं भेज सकता। तुरंत स्थानीय आपातकालीन सेवा से संपर्क करें।' if urgent else 'अनुरोध दर्ज है। यह डेमो है। असली कॉल या ट्रांसफर नहीं होगा।'
+        msg='यह डेमो आपातकालीन मदद नहीं भेज सकता। तुरंत स्थानीय आपातकालीन सेवा से संपर्क करें।' if urgent else 'स्टाफ के लिए सारांश के साथ अनुरोध दर्ज है। इस चैनल पर लाइव ट्रांसफर या कॉलबैक उपलब्ध नहीं है।'
+    if connect:
+        msg=('Your reception transfer is already in progress.' if duplicate else 'Please hold while I connect you to reception. Staff will hear a summary before you are connected.') if lang=='en' else ('आपका ट्रांसफर जारी है।' if duplicate else 'कृपया प्रतीक्षा करें। मैं रिसेप्शन से जोड़ रही हूँ। स्टाफ को पहले आपकी जानकारी का सारांश सुनाया जाएगा।')
     result=booking.result(msg,handoff=f'H-{key}',department=dept,safety=urgent)
+    if connect and not duplicate:result['transfer']=dict(reference=f'H-{key}',summary=summary,status='Preparing')
     if draft:
         d=json.loads(draft[0])
         result.update(step=d['step'],service=d.get('service','Bed'),holdUntil=d.get('expires'))
@@ -126,7 +193,7 @@ def console(c):
     def rows(table,columns,order=()):
         cur=c.select(table,columns,order=order)
         return [dict(zip([col[0] for col in cur.description],row)) for row in cur]
-    handoffs=rows('desk_handoffs',['id','token','at','department','reason','priority','owner','status'],[('id',-1)])
+    handoffs=rows('desk_handoffs',['id','token','at','department','reason','priority','owner','status','summary','transfer'],[('id',-1)])
     for row in handoffs:row['session']=row.pop('token')[:8]
     latest={}
     turns={}

@@ -79,6 +79,21 @@ class MongoIntegration(unittest.TestCase):
         self.assertEqual({r['step'] for r in results},{'name','type'})
         self.assertEqual(self.db.bookings.count_documents({'status':'On Hold'}),1)
 
+    def test_staff_summary_and_live_transfer_outcomes(self):
+        sid='mongo-transfer'
+        for text in ('Book appointment with Sharma','yes','Example Patient','9876543210'):
+            draft=self.say(text,sid)
+        result=desk.route(sid,'connect me to reception','en',live_transfer=True)
+        ref=result['handoff']
+        desk.transfer_outcome(sid,ref,'Ringing')
+        desk.transfer_outcome(sid,ref,'Connected')
+        row=self.db.desk_handoffs.find_one({'id':int(ref[2:])})
+        self.assertEqual(row['transfer'],'Connected')
+        self.assertEqual(row['status'],'In progress')
+        self.assertIn('Example Patient',row['summary'])
+        self.assertNotIn('9876543210',row['summary'])
+        self.assertNotIn(draft['otp'],row['summary'])
+
     def test_doctor_lab_and_ambulance(self):
         for index,request in enumerate(('Book appointment with Sharma','Book a CBC','Book an ambulance')):
             sid='service-'+str(index)

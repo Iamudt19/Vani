@@ -11,8 +11,10 @@ services:
       VANI_PHONE_LANGUAGE: ${VANI_PHONE_LANGUAGE:-en}
       VANI_WHISPER_MODEL: ${VANI_WHISPER_MODEL:-base}
       VANI_WHISPER_CACHE: /models
+      VANI_TRANSFER_DIR: /handoffs
     volumes:
       - whisper-models:/models
+      - handoffs:/handoffs
     # AudioSocket is accessible only to Asterisk, never published to the LAN.
     healthcheck:
       test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1', 9092), 2).close()"]
@@ -25,6 +27,8 @@ services:
   asterisk:
     build:
       context: ./asterisk
+    environment:
+      VANI_PHONE_API_URL: ${VANI_PHONE_API_URL:-http://host.docker.internal:8770}
     ports:
       - "${VANI_SIP_BIND_IP:?Run scripts/phone.py configure first}:5060:5060/udp"
       - "${VANI_SIP_BIND_IP:?Run scripts/phone.py configure first}:10000-10019:10000-10019/udp"
@@ -36,6 +40,7 @@ services:
       - ./asterisk/logger.conf:/etc/asterisk/logger.conf:ro
       - ./asterisk/http.conf:/etc/asterisk/http.conf:ro
       - ./asterisk/manager.conf:/etc/asterisk/manager.conf:ro
+      - handoffs:/handoffs
     depends_on:
       bridge:
         condition: service_healthy
@@ -43,3 +48,4 @@ services:
 
 volumes:
   whisper-models:
+  handoffs:

@@ -52,7 +52,8 @@ class Handler(BaseHTTPRequestHandler):
         path=self.path.split('?')[0]
         if path=='/api/telephony':
             return self.payload(dict(channel='sip-demo',sms=False,payments=False,
-                                     sampleRate=8000,extension='100'))
+                                     sampleRate=8000,extension='100',
+                                     transfer='staff-summary-v1',receptionExtension='6002'))
         if path=='/api/storage':
             with care.connect() as c:
                 collections=[dict(name=name,count=c.select(name,['count(*)']).fetchone()[0])
@@ -102,6 +103,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/call':
                 desk.call(sid,'start')
                 return self.payload(dict(session=desk.token(sid)[:8]))
+            if self.path=='/api/transfer':
+                desk.transfer_outcome(sid,data['reference'],data['outcome'])
+                return self.payload({})
             if self.path=='/api/timing':
                 with care.connect() as c:
                     c.update('desk_events', {'latency': int(data['ms'])}, {'$and': [{'$and': [{'id': {'$eq': data['event']}}, {'token': {'$eq': desk.token(sid)}}]}, {'latency': {'$eq': None}}]})
@@ -133,7 +137,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.payload(booking.result('Start a new telephone demo call. SMS is disabled for this channel.'))
                 if sms and not all(os.getenv('TWILIO_'+key) for key in ('ACCOUNT_SID','AUTH_TOKEN','PHONE_NUMBER')):
                     return self.payload(booking.result('SMS is unavailable. Start a new demo call.'))
-                r=desk.route(sid,q,lang,payments=not telephone)
+                r=desk.route(sid,q,lang,payments=not telephone,
+                             live_transfer=telephone and data.get('transfer') is True)
                 if not r:
                     r=booking.turn(sid,q,topic,lang)
                     if sms:delivery.notify(sid,r,lang)

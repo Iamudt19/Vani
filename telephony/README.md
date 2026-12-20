@@ -10,8 +10,10 @@ configured SQLite or MongoDB store.
 The images have been built on this Mac's Colima engine. Protocol tests,
 HTTP booking tests, a local Kokoro-to-Whisper speech check and a SIP challenge
 through the Mac's Wi-Fi interface have been verified. An internal Asterisk
-call also reached CarePlus and cleaned up after hangup. All 14 telephone tests
-and the existing service, desk and payment-email checks passed. A physical
+call also reached CarePlus and cleaned up after hangup. Telephone, transfer
+and existing service, desk and payment-email checks passed. An isolated
+Asterisk test verifies answered, busy and unanswered SIP transfers, private
+summary audio and cleanup with a synthetic reception endpoint. A physical
 Linphone phone call still needs testing on your device.
 
 ## Before starting
@@ -105,6 +107,66 @@ Use `--language hinglish` for Hinglish. This uses multilingual Whisper with
 Hindi recognition and the existing Hindi Kokoro voice. The language applies
 to all calls on extension 100.
 
+## Live reception transfers
+
+Restart the CarePlus server with the updated code. Regenerate the phone
+configuration with your existing Mac address and language, then recreate the
+containers so both the dialplan and the bridge are updated:
+
+```sh
+.venv/bin/python scripts/phone.py configure --address 192.168.1.42
+.venv/bin/python scripts/phone.py down
+.venv/bin/python scripts/phone.py up
+```
+
+Replace the example address with the address used for your current setup.
+Both SIP passwords are retained on subsequent configurations. The private
+`.runtime/telephony/linphone-account.txt` now includes a separate reception
+account, **6002**. Register it on a second device or softphone using the same
+server, UDP transport and other settings. Keep the caller on **6001**.
+
+During a call to **100**, say “Connect me to reception”, “Talk to a person” or
+“Transfer me”. Vani prepares the summary and rings **6002** for 25 seconds.
+Staff hear the summary privately after answering; only then does Asterisk
+connect caller and staff audio. A live local conversation can then continue
+in both directions without the AI half-duplex restriction. Calls still have
+the 15-minute absolute limit. Reception cannot dial out and no carrier trunk
+is added.
+
+The summary contains known booking fields, language, the pending step and
+recent booking references. Staff can inspect it in **Front Desk Console →
+Handoffs & callbacks → Caller summary**. Codes, full mobile numbers, payment
+secrets and raw transcripts are excluded. Summaries persist with staff
+requests in SQLite or MongoDB. The private Docker volume temporarily contains
+two generated WAV files and a session/reference marker, removed by the hangup
+handler. A container crash can leave temporary files in that volume; remove
+the project's `handoffs` volume after stopping the telephone stack if needed.
+
+Answered transfers show **Connected** and move the staff request to **In
+progress**. Busy, unanswered and unavailable calls retain their queue entry,
+play a clear message and end. An audio-preparation failure keeps the caller
+with Vani. Confirmed bookings survive; unconfirmed holds are released when
+the AI session ends, so staff must recheck availability before booking.
+“Call back” creates a request without ringing, and emergency guidance keeps
+its existing priority. Browser calls create queue requests with summaries.
+
+Offline checks:
+
+```sh
+.venv/bin/python -m unittest discover -s tests -p 'test_t*.py' -v
+```
+
+The isolated Asterisk check uses a synthetic SIP reception endpoint, no host
+ports and no real calls:
+
+```sh
+docker build -t vani-reception-test telephony/asterisk
+docker run --rm -v "$PWD:/source:ro" vani-reception-test python3 /source/tests/asterisk_transfer_smoke.py
+```
+
+Validate registration, the private summary and two-way audio with your two
+physical Linphone devices before relying on this local demo.
+
 ## Check, inspect and stop
 
 ```sh
@@ -161,13 +223,14 @@ patient. Telephone mode disables SMS and payment/email delivery even if the
 browser app has provider credentials; payment is at reception. Audio is kept
 in memory and no transcript or recording files are written by the bridge.
 The existing booking database still stores fictional booking details and
-staff activity as usual. Transfers and emergency dispatch remain simulated.
+staff activity as usual. Local reception transfers are supported as described
+above; emergency dispatch remains simulated.
 
 On Docker Desktop this configuration binds SIP/RTP to the selected Mac address.
 With Colima the VM publishes its UDP ports internally and the Mac relay binds
 the selected Mac address. No AudioSocket port is exposed to the host. There
-is one password-protected SIP account and
-only extension 100; there is no outbound carrier trunk. It is intended for a
+are two separately password-protected SIP accounts, Vani extension 100 and a
+fixed reception destination 6002; there is no outbound carrier trunk. It is intended for a
 trusted local network, without SIP TLS or media encryption. Dialling Vani from
 the normal mobile Phone app requires a separate carrier/phone-number setup.
 

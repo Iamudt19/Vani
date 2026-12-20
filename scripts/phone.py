@@ -46,8 +46,13 @@ def configure(address: str, language: str = "en", runtime: Path = RUNTIME):
             raise ValueError("Invalid saved SIP password; restore the generated account file")
     else:
         password = secrets.token_hex(16)
+    reception_password=account.get('reception_password') if account_file.exists() else None
+    if not reception_password:reception_password=secrets.token_hex(16)
+    if len(reception_password)!=32 or any(c not in '0123456789abcdef' for c in reception_password):
+        raise ValueError('Invalid saved reception password')
     account = dict(server=address, username="6001", password=password, port=5060,
-                   transport="UDP", extension="100", language=language)
+                   transport="UDP", extension="100", language=language,
+                   reception_username='6002',reception_password=reception_password)
     write_private(account_file, json.dumps(account, indent=2) + "\n")
     write_private(config / "pjsip.conf", f"""[global]
 type=global
@@ -87,19 +92,59 @@ password={password}
 type=aor
 max_contacts=1
 remove_existing=yes
+
+[6002]
+type=endpoint
+transport=transport-udp
+context=reception-only
+disallow=all
+allow=ulaw,alaw
+auth=6002-auth
+aors=6002
+direct_media=no
+force_rport=yes
+rewrite_contact=yes
+rtp_symmetric=yes
+dtmf_mode=rfc4733
+
+[6002-auth]
+type=auth
+auth_type=userpass
+username=6002
+password={reception_password}
+
+[6002]
+type=aor
+max_contacts=1
+remove_existing=yes
 """, 0o644)  # Readable by Asterisk's container UID; host parent is private.
     write_private(config / "extensions.conf", """[general]
 static=yes
 writeprotect=yes
 
 [from-linphone]
-; Only this extension is reachable. No outbound trunks or public number routes.
+; Only Vani and the fixed reception endpoint are reachable. No outbound trunks.
 exten => 100,1,Answer()
  same => n,Set(TIMEOUT(absolute)=900)
  ; Ubuntu's Asterisk 20 predates UUID(). Read Linux's UUID source instead.
  same => n,Set(VANI_UUID=${FILTER(0-9a-f-,${SHELL(cat /proc/sys/kernel/random/uuid)})})
- same => n,AudioSocket(${VANI_UUID},bridge:9092)
- same => n,Hangup()
+ ; Packaged 20.6 reports socket closure as -1. TryExec lets a live channel continue.
+ same => n,TryExec(AudioSocket(${VANI_UUID},bridge:9092))
+ same => n,AGI(transfer.py,prepare,${VANI_UUID})
+ same => n,GotoIf($["${VANI_TRANSFER}" != "1"]?done)
+ ; A plays the summary to staff only. U records acceptance before bridging.
+ same => n,Dial(PJSIP/6002,25,rA(${VANI_SUMMARY})U(vani-accepted^${VANI_UUID}))
+ same => n,AGI(transfer.py,report,${VANI_UUID},${DIALSTATUS})
+ same => n,ExecIf($["${DIALSTATUS}" != "ANSWER"]?Playback(${VANI_UNAVAILABLE}))
+ same => n(done),Hangup()
+exten => h,1,AGI(transfer.py,cleanup,${VANI_UUID},${DIALSTATUS})
+
+[vani-accepted]
+exten => s,1,AGI(transfer.py,accepted,${ARG1})
+ same => n,Return()
+
+[reception-only]
+exten => _X!,1,Hangup()
 """, 0o644)
     # Compose env values use literal single-quoted paths, including spaces.
     config_path = str(config.resolve()).replace("'", "\\'")
@@ -123,6 +168,15 @@ Language: {language}
 Wait for Vani to finish before speaking. Use fictional patient details.
 For numbers and demo codes, enter digits then #. Press * to clear.
 No SMS, emailed links, online payment or public telephone number is enabled.
+
+Reception (register on a SECOND device or softphone):
+Username / authentication user: 6002
+Password: {reception_password}
+Domain / SIP server: {address}:5060
+SIP identity: sip:6002@{address}
+Use the same UDP, encryption, STUN and proxy settings as above.
+Ask Vani to connect reception. Answer within 25 seconds and listen to the
+private summary; then the caller is connected. This account cannot dial out.
 """)
     return runtime / "linphone-account.txt"
 
