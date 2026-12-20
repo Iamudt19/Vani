@@ -50,7 +50,7 @@ def call(sid,event):
         else:
             c.upsert('desk_calls',{'token':token(sid)},{'seen':now},dict(started=now,ended=None))
 
-def route(sid,q,lang):
+def route(sid,q,lang,*,payments=True):
     red=checker.check_sync(q)
     import language
     normalized=language.normalize(q,'') if lang!='en' else q
@@ -67,7 +67,7 @@ def route(sid,q,lang):
             active_step=(json.loads(active[0]).get('step'),) if active else None
         if active_step and active_step[0]=='confirm' and re.search(r'\b(pay|payment|paid|reception|link)\b|भुगतान|रिसेप्शन',q,re.I):
             return booking.result('No payment is needed to confirm. After booking, you can choose a payment link or pay at reception. Shall I confirm the booking?' if lang=='en' else 'बुकिंग के बाद लिंक या रिसेप्शन पर भुगतान कर सकते हैं। क्या बुकिंग पक्की करूँ?',step='confirm')
-        answer=(None if active_step else payment_email.route(token(sid),q,lang)) or payment_question(sid,q,lang)
+        answer=((None if active_step else payment_email.route(token(sid),q,lang)) or payment_question(sid,q,lang)) if payments else None
         if answer:return answer
     if not urgent and not re.search(r'\b(human|receptionist|talk to a person|call ?back|billing help|pre.approval|speak to staff|transfer me)\b|इंसान से|रिसेप्शनिस्ट',q,re.I):
         return None
@@ -89,7 +89,7 @@ def route(sid,q,lang):
         result.update(step=d['step'],service=d.get('service','Bed'),holdUntil=d.get('expires'))
     return result
 
-def record(sid,lang,r):
+def record(sid,lang,r,*,payments=True):
     if not sid:return r
     call(sid,'turn')
     ref=r.get('booking')
@@ -101,12 +101,12 @@ def record(sid,lang,r):
         r.update(event=event,context=[service,stage,lang])
         if ref:
             r['state']=active.get('status','Confirmed') if active else 'Cancelled'
-            checkout.prepare(c,token(sid),ref,active,r)
+            if payments:checkout.prepare(c,token(sid),ref,active,r)
             sms=active and delivery.verified(c,sid,active['mobile'])
-    if ref and r.get('deposit') and r['razorpay'] and payment_email.configured():
+    if payments and ref and r.get('deposit') and r['razorpay'] and payment_email.configured():
         prompt=payment_email.offer(token(sid),ref,r['deposit'],lang)
         r.update(step=prompt['step'],service='Payment',reply=r['reply']+' '+prompt['reply'])
-    elif ref and r.get('deposit') and sms and r['razorpay']:
+    elif payments and ref and r.get('deposit') and sms and r['razorpay']:
         try:
             checkout.link_sms(token(sid),sid,ref)
             r['reply']+=(' A test payment link was submitted by SMS. After paying, ask me to check payment.' if lang=='en' else ' टेस्ट भुगतान लिंक एसएमएस से भेजा गया। भुगतान के बाद पेमेंट स्टेटस पूछें।')

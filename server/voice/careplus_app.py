@@ -50,6 +50,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path=self.path.split('?')[0]
+        if path=='/api/telephony':
+            return self.payload(dict(channel='sip-demo',sms=False,payments=False,
+                                     sampleRate=8000,extension='100'))
         if path=='/api/storage':
             with care.connect() as c:
                 collections=[dict(name=name,count=c.select(name,['count(*)']).fetchone()[0])
@@ -116,18 +119,21 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_error(400)
                 lang=data.get('lang','en')
                 if lang not in ('en','hi','hinglish'):return self.send_error(400)
+                telephone=data.get('channel')=='sip-demo'
                 # An already-open demo tab can opt in without losing its hold.
-                upgrade=q.strip().lower().rstrip('.!')=='send real sms' and bool(sid)
+                upgrade=q.strip().lower().rstrip('.!')=='send real sms' and bool(sid) and not telephone
                 if upgrade:
                     with care.connect() as c:
                         row=c.select('booking_calls', ['state'], where={'$and': [{'session': {'$eq': sid}}, {'expires': {'$gt': booking.stamp()}}]}).fetchone()
                     if not row or json.loads(row[0])['step']!='otp':
                         return self.payload(booking.result('Use this command at the verification code step.'))
                     q='resend code'
-                sms=delivery.bind(sid,upgrade or data.get('sms') is True)
+                sms=delivery.bind(sid,False if telephone else upgrade or data.get('sms') is True)
+                if telephone and sms:
+                    return self.payload(booking.result('Start a new telephone demo call. SMS is disabled for this channel.'))
                 if sms and not all(os.getenv('TWILIO_'+key) for key in ('ACCOUNT_SID','AUTH_TOKEN','PHONE_NUMBER')):
                     return self.payload(booking.result('SMS is unavailable. Start a new demo call.'))
-                r=desk.route(sid,q,lang)
+                r=desk.route(sid,q,lang,payments=not telephone)
                 if not r:
                     r=booking.turn(sid,q,topic,lang)
                     if sms:delivery.notify(sid,r,lang)
@@ -137,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
                         row=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
                     if row:r['mobileSuffix']=json.loads(row[0]).get('mobile','')[-4:]
                 r['smsEnabled']=sms
-                return self.payload(desk.record(sid,lang,r))
+                return self.payload(desk.record(sid,lang,r,payments=not telephone))
             if self.path=='/api/voice':
                 text,voice,speed=data['text'],data['voice'],data['speed']
                 if voice not in ('af_heart','am_michael','hf_alpha','hm_omega','soft_warm','af_nicole','af_bella','af_sarah') or speed not in (.8,.85,.9,1) or not isinstance(text,str) or not 0<len(text)<=600:

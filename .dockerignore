@@ -1,0 +1,7 @@
+**
+!requirements-telephony.txt
+!server/
+server/**
+!server/telephony/
+server/telephony/**
+!server/telephony/*.py

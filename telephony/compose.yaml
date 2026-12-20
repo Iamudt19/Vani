@@ -1,0 +1,45 @@
+name: vani-phone
+
+services:
+  bridge:
+    build:
+      context: ..
+      dockerfile: telephony/Dockerfile.bridge
+    environment:
+      VANI_PHONE_HOST: 0.0.0.0
+      VANI_PHONE_API_URL: ${VANI_PHONE_API_URL:-http://host.docker.internal:8770}
+      VANI_PHONE_LANGUAGE: ${VANI_PHONE_LANGUAGE:-en}
+      VANI_WHISPER_MODEL: ${VANI_WHISPER_MODEL:-base}
+      VANI_WHISPER_CACHE: /models
+    volumes:
+      - whisper-models:/models
+    # AudioSocket is accessible only to Asterisk, never published to the LAN.
+    healthcheck:
+      test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1', 9092), 2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 15m
+    init: true
+
+  asterisk:
+    build:
+      context: ./asterisk
+    ports:
+      - "${VANI_SIP_BIND_IP:?Run scripts/phone.py configure first}:5060:5060/udp"
+      - "${VANI_SIP_BIND_IP:?Run scripts/phone.py configure first}:10000-10019:10000-10019/udp"
+    volumes:
+      - ${VANI_PHONE_CONFIG:?Run scripts/phone.py configure first}/pjsip.conf:/etc/asterisk/pjsip.conf:ro
+      - ${VANI_PHONE_CONFIG:?Run scripts/phone.py configure first}/extensions.conf:/etc/asterisk/extensions.conf:ro
+      - ./asterisk/rtp.conf:/etc/asterisk/rtp.conf:ro
+      - ./asterisk/modules.conf:/etc/asterisk/modules.conf:ro
+      - ./asterisk/logger.conf:/etc/asterisk/logger.conf:ro
+      - ./asterisk/http.conf:/etc/asterisk/http.conf:ro
+      - ./asterisk/manager.conf:/etc/asterisk/manager.conf:ro
+    depends_on:
+      bridge:
+        condition: service_healthy
+    init: true
+
+volumes:
+  whisper-models:

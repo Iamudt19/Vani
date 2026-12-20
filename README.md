@@ -1,5 +1,19 @@
 # Vani
 
+## Optional Linphone calling
+
+Call Vani from Linphone over local Wi-Fi using the new Asterisk AudioSocket
+adapter. See [the telephone setup guide](telephony/README.md), then use
+[Start Vani Phone.command](Start%20Vani%20Phone.command). It requires a running
+Docker engine (Docker Desktop or Colima) and a restarted CarePlus server. Local Whisper handles
+recognition and existing Kokoro handles speech. Dial extension **100**;
+telephone bookings share Reception and staff activity with browser calls.
+This is a single-call, half-duplex demo with fictional records, spoken demo
+codes, SMS/payment delivery disabled and payment at reception. A live SIP
+call still needs validation on your Linphone device. Container startup, local
+speech recognition, SIP reachability and an internal Asterisk call with
+hangup cleanup have been checked on this Mac's Colima engine.
+
 The React call client uses the CarePlus database with MongoDB or SQLite, Chrome speech recognition, local Kokoro and optional Ollama Qwen3 1.7B lookup routing. Use fictional data only. Chrome may send microphone audio online. This is a single-user demo. Mock OTP does not authenticate callers. There is no real transfer, billing or emergency triage. Real SMS requires explicit opt-in.
 
 ## MongoDB storage

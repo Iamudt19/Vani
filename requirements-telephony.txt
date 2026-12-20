@@ -1,0 +1,4 @@
+# Optional local telephone bridge; the browser app does not need these packages.
+faster-whisper>=1.2.1,<2
+numpy>=1.26,<3
+scipy>=1.12,<2
