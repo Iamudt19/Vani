@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id);
 let phase='idle', token='', generation=0, context, stream, microphone, input, sink, player, volume, wakeLock;
 let muted=false, soundMuted=false, started=0, readyAt=0, busy=false, pendingStart=false, finishPlayback;
 let frames=[], preroll=[], voiced=0, silence=0, utterance=1, lastPartial=0, partialBusy=false, revision=-1;
-let installPrompt, polling=false, stateSequence=0;
+let installPrompt, polling=false, stateSequence=0, connectionLost=false;
 const live=()=>!!token||pendingStart;
 const errors=message=>{ $('error').textContent=message||''; $('error').hidden=!message; };
 const gateReset=()=>{frames=[];preroll=[];voiced=silence=0;};
@@ -18,12 +18,25 @@ function renderTranscript(state){
   $('transcripts').replaceChildren(fragment);$('partial').textContent=state.partial||'';
   $('transcripts').scrollTop=$('transcripts').scrollHeight;
 }
+async function fetchJSON(url,options={},timeout=4000){
+  const controller=new AbortController();let timer;
+  const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{
+    const failure=new Error('Connection timed out. Check Wi-Fi and the last reply or Reception before retrying a booking.');
+    failure.code='REQUEST_TIMEOUT';reject(failure);controller.abort();
+  },timeout);});
+  try{
+    return await Promise.race([deadline,(async()=>{
+      const response=await fetch(url,{...options,signal:controller.signal});
+      const result=await response.json();
+      if(!response.ok){const failure=new Error(result.error||'Could not reach your laptop.');failure.status=response.status;throw failure;}
+      return result;
+    })()]);
+  }finally{clearTimeout(timer);}
+}
 async function request(path,payload,call=token,segment=0){
   const audio=payload instanceof ArrayBuffer;
-  const response=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':audio?'audio/pcm':'application/json','X-Vani-Call':call,'X-Vani-Utterance':String(segment)},body:audio?payload:JSON.stringify(payload),keepalive:path==='end'});
-  const result=await response.json();
-  if(!response.ok){const failure=new Error(result.error||'Could not reach your laptop.');failure.status=response.status;throw failure;}
-  return result;
+  const timeout=path==='state'?4000:path==='partial'?10000:path==='end'?5000:60000;
+  return fetchJSON('/api/'+path,{method:'POST',headers:{'Content-Type':audio?'audio/pcm':'application/json','X-Vani-Call':call,'X-Vani-Utterance':String(segment)},body:audio?payload:JSON.stringify(payload),keepalive:path==='end'},timeout);
 }
 function stateUpdate(){if(token)void request('state',{phase:phase==='connecting'?'thinking':phase,muted,sequence:++stateSequence}).catch(()=>{});}
 function setPhase(value){
@@ -90,18 +103,22 @@ async function start(){
     volume=ctx.createGain();volume.connect(ctx.destination);input.connect(microphone);microphone.connect(sink);sink.connect(ctx.destination);microphone.port.onmessage=onFrame;
     const result=await request('start',{number:'100'},'');
     if(id!==generation){void request('end',{},result.call).catch(()=>{});return;}
-    token=result.call;pendingStart=false;void keepAwake();await poll();await play(result,id);
+    token=result.call;pendingStart=false;void keepAwake();void poll();await play(result,id);
   }catch(failure){if(id!==generation)return;const call=token;finish();if(call)void request('end',{},call).catch(()=>{});errors(failure.name==='NotAllowedError'?'Allow microphone access, then call again.':failure.name==='NotFoundError'?'No microphone found.':failure.message);}
 }
 async function turn(path,payload,segment=0){
   if(!token||busy)return;
   errors();busy=true;gateReset();setPhase('thinking');const id=generation;
-  try{const result=await request(path,payload,token,segment);await poll();await play(result,id);}
+  try{const result=await request(path,payload,token,segment);void poll();await play(result,id);}
   catch(failure){if(id!==generation)return;if(failure.status===410)finish();else{busy=false;readyAt=performance.now()+180;setPhase('listening');}errors(failure.message);}
 }
 function finish(){
-  if(token){try{const history=JSON.parse(localStorage.getItem('vani-phone-recents')||'[]');localStorage.setItem('vani-phone-recents',JSON.stringify([{ts:started,seconds:Math.round((Date.now()-started)/1000)},...history].slice(0,20)));}catch{}}
-  generation++;token='';pendingStart=false;busy=false;releaseMic();$('number').value='100';$('timer').textContent='Call ended';setPhase('ended');
+  if(token){try{const history=readHistory();localStorage.setItem('vani-phone-recents',JSON.stringify([{ts:started,seconds:Math.max(0,Math.round((Date.now()-started)/1000))},...history].slice(0,20)));}catch{}}
+  generation++;token='';pendingStart=false;busy=false;polling=false;connectionLost=false;releaseMic();
+  if($('transcript-dialog').open)$('transcript-dialog').close();
+  $('transcripts').replaceChildren();$('partial').textContent='';$('message').value='';$('digits').value='';revision=-1;
+  $('call-keypad').hidden=true;document.body.dataset.keypad='false';$('toggle-keypad').setAttribute('aria-pressed','false');
+  $('number').value='100';$('timer').textContent='Call ended';setPhase('ended');
 }
 function end(){const call=token;finish();if(call)void request('end',{},call).catch(()=>errors('Connection lost. The laptop will close the abandoned call automatically.'));}
 function digit(value,active){
@@ -118,9 +135,9 @@ for(const [target,active] of [['keypad',false],['active-keys',true]]){
 }
 async function poll(){
   if(!token||polling)return;polling=true;const id=generation;
-  try{const state=await request('state',{});if(id===generation)renderTranscript(state);}
-  catch(failure){if(id===generation&&failure.status===410){finish();errors('Call ended. Dial 100 to reconnect.');}}
-  finally{polling=false;}
+  try{const state=await request('state',{});if(id===generation){renderTranscript(state);if(connectionLost){connectionLost=false;errors();}}}
+  catch(failure){if(id===generation){if(failure.status===410){finish();errors('Call ended. Dial 100 to reconnect.');}else{connectionLost=true;errors('Connection interrupted. Check Wi-Fi. Retrying live updates…');}}}
+  finally{if(id===generation)polling=false;}
 }
 $('call').onclick=()=>void start();$('hangup').onclick=end;
 $('backspace').onclick=()=>{$('number').value=$('number').value.slice(0,-1);};
@@ -131,8 +148,23 @@ $('show-transcript').onclick=()=>{$('transcript-dialog').showModal();void poll()
 $('text-form').onsubmit=event=>{event.preventDefault();const text=$('message').value.trim();if(text&&token&&!busy){$('message').value='';void turn('text',{text});}};
 $('number').oninput=()=>{$('number').value=$('number').value.replace(/[^0-9]/g,'');};
 function showTab(recent){$('history').hidden=!recent;$('dial-content').hidden=recent;$('tab-keypad').setAttribute('aria-pressed',String(!recent));$('tab-recent').setAttribute('aria-pressed',String(recent));if(recent)renderHistory();}
+function readHistory(){
+  try{
+    const stored=JSON.parse(localStorage.getItem('vani-phone-recents')||'[]');
+    if(!Array.isArray(stored))return [];
+    const history=[];
+    for(const row of stored){
+      if(!row||typeof row!=='object'||Array.isArray(row))continue;
+      if(!Number.isSafeInteger(row.ts)||row.ts<=0||!Number.isFinite(new Date(row.ts).getTime()))continue;
+      if(!Number.isSafeInteger(row.seconds)||row.seconds<0)continue;
+      history.push({ts:row.ts,seconds:row.seconds});
+      if(history.length===20)break;
+    }
+    return history;
+  }catch{return [];}
+}
 function renderHistory(){
-  let history=[];try{history=JSON.parse(localStorage.getItem('vani-phone-recents')||'[]');}catch{}
+  const history=readHistory();
   $('history-list').replaceChildren();if(!history.length){const p=document.createElement('p');p.className='empty-history';p.textContent='No recent calls';$('history-list').append(p);return;}
   for(const row of history){const button=document.createElement('button');button.className='recent-call';const title=document.createElement('span');title.textContent='Vani · 100';const detail=document.createElement('small');detail.textContent=new Date(row.ts).toLocaleString()+' · '+row.seconds+' sec';title.append(detail);button.append(title);button.onclick=()=>{showTab(false);$('number').value='100';void start();};$('history-list').append(button);}
 }
@@ -143,7 +175,7 @@ $('close-install').onclick=()=>$('install-help').close();window.addEventListener
 window.addEventListener('pagehide',()=>{if(live())end();});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&token)void keepAwake();});
 setInterval(()=>{if(live()){const seconds=Math.floor((Date.now()-started)/1000);$('timer').textContent=String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0');}},1000);
 setInterval(()=>void poll(),250);
-async function connectivity(){try{const response=await fetch('/api/status');if(!response.ok)throw Error();$('connection').textContent='Connected to laptop';$('connection').classList.add('ready');}catch{$('connection').textContent='Laptop offline · check Wi-Fi';$('connection').classList.remove('ready');}}
+async function connectivity(){try{const result=await fetchJSON('/api/status');if(!result.ready)throw Error();$('connection').textContent='Connected to laptop';$('connection').classList.add('ready');}catch{$('connection').textContent='Laptop offline · check Wi-Fi';$('connection').classList.remove('ready');}}
 window.addEventListener('online',()=>void connectivity());setInterval(()=>{if(!live())void connectivity();},5000);
 if('serviceWorker' in navigator)void navigator.serviceWorker.register('/sw.js').catch(()=>{});
 void connectivity();setPhase('idle');

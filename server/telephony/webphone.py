@@ -156,9 +156,14 @@ class WebPhone:
             if call["closing"]:
                 raise PhoneError("This call has ended.", 410)
             call["seen"] = self.clock()
-            if not isinstance(utterance, int) or not 0 <= utterance <= 10000:
+            minimum = 1 if pcm is not None else 0
+            if type(utterance) is not int or not minimum <= utterance <= 10000:
                 raise PhoneError("Invalid speech segment.")
             with self.state_lock:
+                if utterance > 0 and utterance <= call["finalized"]:
+                    raise PhoneError("This speech segment was already submitted. Check the last reply before continuing.", 409)
+                # Reserve before recognition or booking: even a failed audio reply
+                # must not let a retry run a potentially completed mutation again.
                 call["finalized"] = max(call["finalized"], utterance)
                 self.view.update(phase="thinking", partial="")
                 self.view["revision"] += 1
@@ -243,6 +248,12 @@ def make_server(host, port, phone):
         def do_GET(self):
             path = self.path.split("?", 1)[0]
             if path == "/api/status":
+                try:
+                    capability = phone.api.request('/api/telephony')
+                    if capability.get('channel') != 'sip-demo':
+                        raise ValueError('Telephone API unavailable')
+                except Exception:
+                    return self.payload(dict(ready=False, error='Vani on the laptop is offline.'), 503)
                 return self.payload(dict(ready=True, number="100"))
             if path == "/api/monitor":
                 return self.payload(phone.snapshot())

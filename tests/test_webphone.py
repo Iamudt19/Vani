@@ -15,6 +15,9 @@ from server.telephony.webphone import MAX_AUDIO, PhoneError, WebPhone, make_serv
 class API:
     language = "en"
 
+    def request(self, path):
+        return dict(channel="sip-demo")
+
     def __init__(self):
         self.events = []
 
@@ -59,7 +62,7 @@ class PhoneTests(unittest.TestCase):
 
     def test_audio_turn_uses_recognizer_and_returns_playable_mono_wav(self):
         call = self.phone.start("100")
-        result = self.phone.turn(call["call"], pcm=bytes(16000))
+        result = self.phone.turn(call["call"], pcm=bytes(16000), utterance=1)
         self.assertIn("open all day", result["reply"])
         with wave.open(io.BytesIO(base64.b64decode(result["audio"]))) as audio:
             self.assertEqual((audio.getnchannels(), audio.getsampwidth(), audio.getframerate()), (1, 2, 8000))
@@ -70,7 +73,7 @@ class PhoneTests(unittest.TestCase):
         call = self.phone.start("100")
         for pcm in (b"", bytes(321), bytes(MAX_AUDIO + 2)):
             with self.assertRaises(PhoneError):
-                self.phone.turn(call["call"], pcm=pcm)
+                self.phone.turn(call["call"], pcm=pcm, utterance=1)
         for text in (None, "", "x" * 401, 12):
             with self.assertRaises(PhoneError):
                 self.phone.turn(call["call"], text=text)
@@ -118,6 +121,47 @@ class PhoneTests(unittest.TestCase):
         self.assertTrue(self.phone.partial(call["call"], bytes(16000), 1)["stale"])
         self.assertEqual(self.api.events, ["start", "ask"])
         self.phone.end(call["call"])
+
+    def test_duplicate_and_older_audio_segments_never_repeat_booking_actions(self):
+        call = self.phone.start("100")
+        try:
+            self.phone.turn(call["call"], pcm=bytes(16000), utterance=1)
+            for segment in (1,):
+                with self.assertRaises(PhoneError) as caught:
+                    self.phone.turn(call["call"], pcm=bytes(16000), utterance=segment)
+                self.assertEqual(caught.exception.status, 409)
+            self.phone.turn(call["call"], pcm=bytes(16000), utterance=2)
+            with self.assertRaises(PhoneError):
+                self.phone.turn(call["call"], pcm=bytes(16000), utterance=1)
+            self.assertEqual(self.api.events.count("ask"), 2)
+            self.assertEqual(len(self.phone.snapshot()["transcripts"]), 5)
+        finally:
+            self.phone.end(call["call"])
+
+    def test_audio_requires_a_positive_segment_identifier(self):
+        call = self.phone.start("100")
+        try:
+            for segment in (0, -1, True, "1", 10001):
+                with self.assertRaises(PhoneError):
+                    self.phone.turn(call["call"], pcm=bytes(16000), utterance=segment)
+            self.assertEqual(self.api.events, ["start"])
+        finally:
+            self.phone.end(call["call"])
+
+    def test_audio_retry_after_failed_reply_does_not_resubmit_booking(self):
+        call = self.phone.start("100")
+        def failed_voice(_):
+            raise RuntimeError("Voice failed after the booking request")
+        self.api.speech = failed_voice
+        try:
+            with self.assertRaises(RuntimeError):
+                self.phone.turn(call["call"], pcm=bytes(16000), utterance=1)
+            with self.assertRaises(PhoneError) as caught:
+                self.phone.turn(call["call"], pcm=bytes(16000), utterance=1)
+            self.assertEqual(caught.exception.status, 409)
+            self.assertEqual(self.api.events.count("ask"), 1)
+        finally:
+            self.phone.end(call["call"])
 
     def test_live_transcript_masks_phone_and_code_and_heartbeat_tracks_mute(self):
         call = self.phone.start("100")
@@ -183,6 +227,13 @@ class PhoneTests(unittest.TestCase):
 
 
 class HTTPTests(unittest.TestCase):
+    def test_status_requires_the_laptop_backend(self):
+        self.assertEqual(self.request("GET", "/api/status")[0], 200)
+        self.api.request = lambda _: (_ for _ in ()).throw(ConnectionError())
+        status, body, _ = self.request("GET", "/api/status")
+        self.assertEqual(status, 503)
+        self.assertIn(b'"ready": false', body)
+
     def setUp(self):
         self.api = API()
         self.phone = WebPhone(self.api, Recognizer(), threading.Lock())
@@ -227,8 +278,11 @@ class HTTPTests(unittest.TestCase):
         token = json.loads(body)["call"]
         for path, body, mime in (("/api/text", b'{"text":"hours"}', "application/json"),
                                  ("/api/audio", bytes(16000), "audio/pcm")):
-            status, _, _ = self.request("POST", path, body, {"Content-Type": mime, "X-Vani-Call": token})
+            status, _, _ = self.request("POST", path, body, {"Content-Type": mime, "X-Vani-Call": token, "X-Vani-Utterance": "1"})
             self.assertEqual(status, 200)
+        status, _, _ = self.request("POST", "/api/audio", bytes(16000),
+                                    {"Content-Type": "audio/pcm", "X-Vani-Call": token, "X-Vani-Utterance": "1"})
+        self.assertEqual(status, 409)
         status, _, _ = self.request("POST", "/api/end", b"{}", {"Content-Type": "application/json", "X-Vani-Call": token})
         self.assertEqual(status, 200)
         self.assertEqual(self.api.events, ["start", "ask", "ask", "end"])

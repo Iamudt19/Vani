@@ -8,13 +8,16 @@ export default function PhoneCallMonitor({onVisible}:{onVisible:(value:boolean)=
  const [now,tick]=useState(Date.now());
  const box=useRef<HTMLDivElement>(null);
  useEffect(()=>{
-  let stopped=false;let timer:ReturnType<typeof setTimeout>;
+  let stopped=false;let timer:ReturnType<typeof setTimeout>;let controller:AbortController|undefined;
   const poll=async()=>{
-   try{const result=await fetch('/api/phone/state');if(result.ok&&!stopped)setState(await result.json());}catch{}
+   controller=new AbortController();const deadline=setTimeout(()=>controller?.abort(),4000);
+   try{const result=await fetch('/api/phone/state',{signal:controller.signal});if(!result.ok)throw Error();const next=await result.json();if(!stopped)setState(next);}
+   catch{if(!stopped)setState(previous=>({...previous,active:false,available:false,phase:'offline',partial:''}));}
+   finally{clearTimeout(deadline);}
    if(!stopped)timer=setTimeout(poll,200);
   };
   void poll();const clock=setInterval(()=>tick(Date.now()),1000);
-  return()=>{stopped=true;clearTimeout(timer);clearInterval(clock)};
+  return()=>{stopped=true;controller?.abort();clearTimeout(timer);clearInterval(clock)};
  },[]);
  const visible=!!state.id&&state.id!==dismissed&&(state.active||state.transcripts.length>0);
  useEffect(()=>{onVisible(visible)},[visible,onVisible]);
@@ -22,7 +25,7 @@ export default function PhoneCallMonitor({onVisible}:{onVisible:(value:boolean)=
  if(!visible)return null;
  const seconds=Math.max(0,Math.floor((now-(state.started??now))/1000));
  const duration=String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0');
- const label=!state.active?'Call ended':state.muted?'Microphone muted':state.phase==='speaking'?'Vani speaking':state.phase==='thinking'?'Thinking…':'Listening';
+ const label=state.available===false?'Connection lost · reconnecting…':!state.active?'Call ended':state.muted?'Microphone muted':state.phase==='speaking'?'Vani speaking':state.phase==='thinking'?'Thinking…':'Listening';
  return <section className="phone-monitor" aria-label="Android phone call">
   <aside className="phone-monitor-visual">
    <span className="phone-source">ANDROID · WI-FI CALL</span>
