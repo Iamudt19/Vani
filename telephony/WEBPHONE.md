@@ -1,7 +1,13 @@
 # Vani Call: direct microphone calling
 
 This caller-only app sends microphone audio directly to the local Whisper
-model and plays Vani's Kokoro replies. It has a number pad, Call, Mute,
+model and plays Vani's Kokoro replies at their native sample rate (normally
+24 kHz), without the SIP channel's 8 kHz reduction. Browser replies use normal
+1× pace, a shorter greeting and a short pause between long reply chunks.
+Open the transcript sheet and choose **Replay reply** to hear the received
+reply again without resubmitting a conversation or booking action. Replay
+audio is held only in memory and cleared on hangup.
+It has a number pad, Call, Mute,
 an Android-style in-call screen, Sound, Hang up, keypad submission and
 a live transcript sheet with a typed-message fallback. There is
 no SIP account to enter. Only the internal number **100** is connected;
@@ -16,7 +22,11 @@ this does not call SIM/mobile numbers or emergency services.
 3. Wait for Vani's reply to finish, then speak and pause. Partial transcription
    begins after 0.5 seconds of audio and refreshes about every 0.45 seconds,
    with at most one recognition request in flight. A finished turn is sent
-   after 0.44 seconds of silence; one turn is limited to 15 seconds.
+   after 0.9 seconds of silence, allowing a short pause within a sentence;
+   one turn is limited to 15 seconds. The microphone gate retains 0.3 seconds
+   of leading audio and accepts quieter replies lasting at least 0.12 seconds.
+   **Hearing you…** indicates detected speech. Tap **Speak now** to stop
+   Vani's playback and answer; this does not interrupt a pending booking action.
 4. During a call, enter numbers on the keypad and press **#** to submit.
    **\*** clears the entered digits. Verification codes are simulated and
    spoken aloud. Use fictional patient details.
@@ -52,6 +62,14 @@ configured Mac Wi-Fi address, then starts:
 
 - `http://YOUR_MAC_IP:8774/`: setup instructions and the public CA certificate.
 - `https://YOUR_MAC_IP:8773/`: the calling app, after certificate trust setup.
+
+Open the setup page on the Mac and scan its QR code with the Android camera.
+The QR opens the setup instructions on the phone, including the certificate
+download and installation steps. If the certificate is already trusted, use
+**Show the direct calling QR code** to open the dialer directly. QR images are
+generated locally with `qrcode` from the main Python requirements; no external
+QR service receives your local URL. Custom HTTPS/setup ports are included in
+the generated codes.
 
 On your own Android test phone, open the setup link, download the certificate
 and install it as a trusted CA in system settings. Search Settings for

@@ -19,6 +19,7 @@ import re
 import struct
 import threading
 import time
+import textwrap
 from urllib.request import Request, build_opener, ProxyHandler
 import uuid
 import wave
@@ -182,6 +183,33 @@ class CarePlusClient:
         return b"".join(wav_to_pcm(self.request("/api/voice", {
             "text": part, "voice": voice, "speed": .9,
         })) for part in parts)
+
+    def speech_wav(self, text: str) -> bytes:
+        """Keep native voice quality for browsers; SIP still uses 8 kHz PCM."""
+        voice = 'af_heart' if self.language == 'en' else 'hf_alpha'
+        output = io.BytesIO()
+        expected = None
+        parts = textwrap.wrap(text, 550, break_on_hyphens=False)
+        if not parts:
+            raise ValueError('Voice text is empty')
+        with wave.open(output, 'wb') as combined:
+            for part in parts:
+                data = self.request('/api/voice', dict(text=part, voice=voice, speed=1))
+                with wave.open(io.BytesIO(data), 'rb') as audio:
+                    format_ = (audio.getnchannels(), audio.getsampwidth(), audio.getframerate())
+                    if format_[:2] != (1, 2) or not 8000 <= format_[2] <= 96000:
+                        raise ValueError('Voice must return mono PCM16 WAV')
+                    if audio.getnframes() > format_[2] * 180:
+                        raise ValueError('Voice response too long')
+                    if expected is None:
+                        expected = format_
+                        combined.setparams((*format_, 0, 'NONE', ''))
+                    elif format_ != expected:
+                        raise ValueError('Voice format changed between phrases')
+                    else:
+                        combined.writeframes(bytes(format_[2] // 10 * 2))
+                    combined.writeframes(audio.readframes(audio.getnframes()))
+        return output.getvalue()
 
     def health(self):
         capability = self.request('/api/telephony')

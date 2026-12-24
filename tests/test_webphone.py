@@ -10,6 +10,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server.telephony.webphone import MAX_AUDIO, PhoneError, WebPhone, make_server
+from server.telephony.bridge import CarePlusClient
 
 
 class API:
@@ -34,10 +35,63 @@ class API:
     def speech(self, text):
         return bytes(1600)
 
+    def speech_wav(self, text):
+        output = io.BytesIO()
+        with wave.open(output, 'wb') as audio:
+            audio.setparams((1, 2, 24000, 0, 'NONE', ''))
+            audio.writeframes(self.speech(text))
+        return output.getvalue()
+
 
 class Recognizer:
     def transcribe(self, pcm):
         return "When is reception open?"
+
+
+class VoiceQualityTests(unittest.TestCase):
+    def wav(self, rate=24000):
+        output = io.BytesIO()
+        with wave.open(output, 'wb') as audio:
+            audio.setparams((1, 2, rate, 0, 'NONE', ''))
+            audio.writeframes(bytes(2400))
+        return output.getvalue()
+
+    def test_web_voice_keeps_native_samples_and_uses_normal_pace(self):
+        api = CarePlusClient('http://localhost', 'en')
+        calls = []
+        original = self.wav()
+        def request(path, body):
+            calls.append((path, body))
+            return original
+        api.request = request
+        result = api.speech_wav('Welcome to CarePlus.')
+        with wave.open(io.BytesIO(result)) as audio:
+            self.assertEqual(audio.getframerate(), 24000)
+            self.assertEqual(audio.readframes(1200), bytes(2400))
+        self.assertEqual(calls[0][1]['speed'], 1)
+        self.assertEqual(calls[0][1]['voice'], 'af_heart')
+
+    def test_long_reply_has_bounded_chunks_and_short_pause(self):
+        api = CarePlusClient('http://localhost', 'en')
+        calls = []
+        def request(path, body):
+            calls.append(body['text'])
+            return self.wav()
+        api.request = request
+        result = api.speech_wav('Hospital information. ' * 40)
+        self.assertGreater(len(calls), 1)
+        self.assertTrue(all(len(part) <= 550 for part in calls))
+        with wave.open(io.BytesIO(result)) as audio:
+            self.assertEqual(audio.getnframes(), len(calls)*1200+(len(calls)-1)*2400)
+        with self.assertRaises(ValueError):
+            api.speech_wav('  ')
+
+    def test_voice_format_cannot_change_between_phrases(self):
+        api = CarePlusClient('http://localhost', 'en')
+        replies = iter([self.wav(), self.wav(16000)])
+        api.request = lambda *_: next(replies)
+        with self.assertRaises(ValueError):
+            api.speech_wav('Hospital information. ' * 40)
 
 
 class PhoneTests(unittest.TestCase):
@@ -65,7 +119,7 @@ class PhoneTests(unittest.TestCase):
         result = self.phone.turn(call["call"], pcm=bytes(16000), utterance=1)
         self.assertIn("open all day", result["reply"])
         with wave.open(io.BytesIO(base64.b64decode(result["audio"]))) as audio:
-            self.assertEqual((audio.getnchannels(), audio.getsampwidth(), audio.getframerate()), (1, 2, 8000))
+            self.assertEqual((audio.getnchannels(), audio.getsampwidth(), audio.getframerate()), (1, 2, 24000))
         self.assertEqual(self.api.events, ["start", "ask"])
         self.phone.end(call["call"])
 

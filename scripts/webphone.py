@@ -109,7 +109,21 @@ class Proxy(BaseHTTPRequestHandler):
     do_POST = proxy
 
 
-def setup_handler(ca, address, port):
+def qr_svg(url):
+    """Generate QR locally; never send pairing URLs to an image service."""
+    import qrcode
+    from qrcode.image.svg import SvgPathFillImage
+    qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, border=4)
+    qr.add_data(url)
+    qr.make(fit=True)
+    return qr.make_image(image_factory=SvgPathFillImage).to_string()
+
+
+def setup_handler(ca, address, port, setup_port=8774):
+    setup_url = f'http://{address}:{setup_port}/'
+    call_url = f'https://{address}:{port}/'
+    pairing_qr, call_qr = qr_svg(setup_url), qr_svg(call_url)
+
     class Setup(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
@@ -117,11 +131,21 @@ def setup_handler(ca, address, port):
         def do_GET(self):
             if self.path == "/vani-local-ca.crt":
                 content, mime = ca.read_bytes(), "application/x-x509-ca-cert"
+            elif self.path in ('/pairing.svg', '/call-qr.svg'):
+                content = pairing_qr if self.path == '/pairing.svg' else call_qr
+                mime = 'image/svg+xml'
             elif self.path == "/":
                 content = ("<!doctype html><meta name=viewport content='width=device-width, initial-scale=1'>"
                            "<title>Set up Vani Call</title><style>body{font:17px system-ui;max-width:540px;"
-                           "margin:40px auto;padding:20px;line-height:1.7;color:#183b35}a{color:#245d49}</style>"
+                           "margin:40px auto;padding:20px;line-height:1.7;color:#183b35}a{color:#245d49}"
+                           ".pairing{text-align:center;background:#f2f0fa;border-radius:24px;padding:24px}"
+                           ".pairing img{display:block;width:240px;max-width:100%;height:auto;margin:12px auto;background:white}"
+                           ".pairing p{overflow-wrap:anywhere;font-size:14px}</style>"
                            "<h1>Set up Vani Call</h1><p>Keep your phone and Mac on the same trusted Wi-Fi.</p>"
+                           "<section class='pairing'><h2>Scan to set up your phone</h2>"
+                           "<img src='/pairing.svg' width='240' height='240' alt='QR code to open this setup page on your Android phone'>"
+                           f"<p>Scan with your Android camera, then follow the steps below.<br><a href='{setup_url}'>{setup_url}</a></p>"
+                           "<p>Already installed the certificate? <a href='/call-qr.svg'>Show the direct calling QR code</a>.</p></section>"
                            "<ol><li><a href='/vani-local-ca.crt' download>Download the local Vani certificate</a>."
                            "<li>In your phone’s system settings, install this certificate as a trusted CA. "
                            "On Android, search Settings for “Install a certificate” and choose “CA certificate”. "
@@ -173,9 +197,9 @@ def main():
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cert, key)
         server.socket = context.wrap_socket(server.socket, server_side=True)
-        setup = ThreadingHTTPServer((address, args.setup_port), setup_handler(ca, address, args.port))
+        setup = ThreadingHTTPServer((address, args.setup_port), setup_handler(ca, address, args.port, args.setup_port))
         threading.Thread(target=setup.serve_forever, daemon=True).start()
-        print(f"On this Mac: http://localhost:8772/\nPhone setup: http://{address}:{args.setup_port}/\n"
+        print(f"On this Mac: http://localhost:8772/\nPhone setup and QR code: http://{address}:{args.setup_port}/\n"
               f"After trusting the local certificate: https://{address}:{args.port}/\n"
               "Keep this window open. Press Ctrl+C to stop phone web access.", flush=True)
         try:

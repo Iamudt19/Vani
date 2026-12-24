@@ -1,4 +1,4 @@
-const CACHE = 'vani-phone-shell-v5';
+const CACHE = 'vani-phone-shell-v7';
 const ASSETS = ['/', '/phone.css', '/phone.js', '/microphone.js', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest'];
 self.addEventListener('install', event => { event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', event => { event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('vani-phone-') && key !== CACHE).map(key => caches.delete(key)))).then(() => self.clients.claim())); });

@@ -6,14 +6,12 @@ Audio is bounded PCM16 mono at 8 kHz and exists only in memory.
 from __future__ import annotations
 
 import base64
-import io
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import secrets
 import threading
 import time
-import wave
 
 from .bridge import END_CALL, telephone_reply
 
@@ -72,8 +70,7 @@ class WebPhone:
         with call["lock"]:
             try:
                 self.api.start(call["session"])
-                reply = ("Hello, I am Vani, the AI receptionist for the CarePlus hospital demo. "
-                         "How can I help you today?" if self.api.language == "en" else
+                reply = ("Hello. I'm Vani, the CarePlus demo AI receptionist. How can I help?" if self.api.language == "en" else
                          "नमस्ते। मैं वाणी, केयर प्लस अस्पताल की एआई डेमो रिसेप्शनिस्ट हूँ। मैं आपकी क्या मदद कर सकती हूँ?")
                 result = self.response(call, reply)
                 return dict(result, call=call["token"])
@@ -91,14 +88,10 @@ class WebPhone:
     def response(self, call, reply, ended=False):
         self.message("assistant", reply)
         self.update(phase="thinking")
-        pcm = self.api.speech(reply)
-        output = io.BytesIO()
-        with wave.open(output, "wb") as audio:
-            audio.setparams((1, 2, 8000, 0, "NONE", ""))
-            audio.writeframes(pcm)
+        audio = self.api.speech_wav(reply)
         call["reply"] = reply
         self.update(phase="speaking" if not ended else "ended")
-        return dict(reply=reply, audio=base64.b64encode(output.getvalue()).decode(), ended=ended)
+        return dict(reply=reply, audio=base64.b64encode(audio).decode(), ended=ended)
 
     def partial(self, token, pcm, utterance):
         call = self.lookup(token)

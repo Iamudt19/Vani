@@ -4,3 +4,4 @@ razorpay==2.0.1
 twilio==9.14.0
 requests==2.34.2
 pymongo>=4.10,<5
+qrcode>=8.2,<9

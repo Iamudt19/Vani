@@ -7,7 +7,7 @@ const source=readFileSync(join(__dirname,'../server/telephony/webphone/phone.js'
 const flush=()=>new Promise(setImmediate);
 async function client(){
  const nodes=new Map(),timers=new Map();let next=0;
- function node(){return {textContent:'',value:'',hidden:false,open:false,children:[],classList:{add(){},remove(){}},setAttribute(){},append(...items){this.children.push(...items)},replaceChildren(...items){this.children=items},showModal(){this.open=true},close(){this.open=false}};}
+ function node(){return {textContent:'',value:'',hidden:false,open:false,children:[],classList:{add(){},remove(){}},setAttribute(){},querySelector(){return node()},append(...items){this.children.push(...items)},replaceChildren(...items){this.children=items},showModal(){this.open=true},close(){this.open=false}};}
  const context={console,performance,AbortController,ArrayBuffer,Int16Array,Uint8Array,Date,JSON,Error,matchMedia:()=>({matches:false}),navigator:{},window:{addEventListener(){}},localStorage:{getItem(){return '[]'},setItem(){}},setInterval(){},setTimeout(fn,ms){const id=++next;timers.set(id,{fn,ms});return id},clearTimeout(id){timers.delete(id)},fetch:async()=>({ok:true,json:async()=>({ready:true})}),document:{body:{dataset:{}},getElementById(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id)},createElement:node,createDocumentFragment:node,addEventListener(){}}};
  vm.createContext(context);vm.runInContext(source,context);await flush();
  return {context,nodes,timers,run:code=>vm.runInContext(code,context),expire(ms){for(const [id,timer] of [...timers])if(timer.ms===ms){timers.delete(id);timer.fn()}}};
@@ -85,4 +85,37 @@ test('blocked browser storage does not break Recents or hangup',async()=>{
  const c=await client();c.context.localStorage.getItem=()=>{throw Error('Storage blocked')};c.context.localStorage.setItem=()=>{throw Error('Storage blocked')};
  assert.doesNotThrow(()=>c.run('renderHistory()'));assert.doesNotThrow(()=>c.run("token='call';finish();"));
  assert.equal(c.context.document.body.dataset.phase,'ended');
+});
+
+test('replay uses in-memory reply without submitting another conversation turn',async()=>{
+ const c=await client();let requests=0;c.context.fetch=()=>{requests++;throw Error('Unexpected request')};
+ c.run("token='call';busy=false;lastReplyAudio='saved-audio';globalThis.replayed='';play=async result=>{globalThis.replayed=result.audio};");
+ await c.nodes.get('replay').onclick();
+ assert.equal(c.context.replayed,'saved-audio');assert.equal(requests,0);
+});
+test('hangup clears the replay buffer and disables replay for the next caller',async()=>{
+ const c=await client();c.run("token='call';lastReplyAudio='old-reply';finish();");
+ assert.equal(c.run('lastReplyAudio'),'');assert.equal(c.nodes.get('replay').disabled,true);
+});
+
+test('quiet short replies are captured across a normal mid-sentence pause',async()=>{
+ const c=await client();c.run("token='call';phase='listening';readyAt=0;globalThis.submissions=[];turn=async(path,audio,segment)=>submissions.push({path,bytes:audio.byteLength,segment});partial=async()=>{};");
+ c.context.quietFrame=new Int16Array(160).fill(260).buffer;c.context.silentFrame=new Int16Array(160).buffer;
+ c.run("for(let i=0;i<7;i++)onFrame({data:quietFrame});for(let i=0;i<30;i++)onFrame({data:silentFrame});");
+ assert.equal(c.context.submissions.length,0);
+ c.run("for(let i=0;i<7;i++)onFrame({data:quietFrame});for(let i=0;i<45;i++)onFrame({data:silentFrame});");
+ assert.equal(c.context.submissions.length,1);assert.equal(c.context.submissions[0].segment,1);
+});
+test('background noise and a single click do not submit a spoken turn',async()=>{
+ const c=await client();c.run("token='call';phase='listening';readyAt=0;globalThis.submissions=0;turn=async()=>submissions++;partial=async()=>{};");
+ c.context.noiseFrame=new Int16Array(160).fill(100).buffer;c.context.clickFrame=new Int16Array(160).fill(1800).buffer;
+ c.run("for(let i=0;i<100;i++)onFrame({data:noiseFrame});onFrame({data:clickFrame});for(let i=0;i<50;i++)onFrame({data:noiseFrame});");
+ assert.equal(c.context.submissions,0);
+});
+test('Speak now stops playback, unmutes the mic and returns to listening',async()=>{
+ const c=await client();let stopped=false,disconnected=false;const track={enabled:false};
+ c.context.testTrack=track;c.context.testPlayer={stop(){stopped=true},disconnect(){disconnected=true}};
+ c.run("token='call';phase='speaking';busy=true;muted=true;player=testPlayer;stream={getAudioTracks:()=>[testTrack]};request=async()=>({});");
+ c.nodes.get('speak').onclick();
+ assert.equal(stopped,true);assert.equal(disconnected,true);assert.equal(track.enabled,true);assert.equal(c.run('phase'),'listening');assert.equal(c.run('busy'),false);
 });
