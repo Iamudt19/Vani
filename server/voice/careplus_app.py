@@ -4,7 +4,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from functools import lru_cache
 from kokoro_onnx import Kokoro
 import care, booking, services, desk, checkout, delivery
-import storage
+import storage, waitlist
+import reminders
 from dotenv import load_dotenv
 
 root = Path(__file__).resolve().parent
@@ -50,6 +51,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path=self.path.split('?')[0]
+        if path=='/api/phone/state':
+            from urllib.request import Request, build_opener, ProxyHandler
+            try:
+                with build_opener(ProxyHandler({})).open(Request('http://127.0.0.1:8772/api/monitor'),timeout=2) as response:
+                    state=json.loads(response.read(256*1024))
+                return self.payload(dict(state,available=True))
+            except (OSError,ValueError):
+                return self.payload(dict(active=False,available=False,transcripts=[]))
         if path=='/api/telephony':
             return self.payload(dict(channel='sip-demo',sms=False,payments=False,
                                      sampleRate=8000,extension='100',
@@ -71,7 +80,10 @@ class Handler(BaseHTTPRequestHandler):
                 if path=='/api/desk':
                     now=booking.stamp()
                     timeline=booking.schedule(c)+list(services.events(c,now))
-                    data=dict(console=desk.console(c),tables=data, schedule=sorted(timeline,key=lambda r:r['arrival']), now=now)
+                    reminders.sync(c,now)
+                    reminders.reception(c,timeline)
+                    data=dict(console=desk.console(c),tables=data, schedule=sorted(timeline,key=lambda r:r['arrival']), now=now,
+                              waitlist=waitlist.snapshot(c))
             return self.payload(data)
         file=(web/('index.html' if path=='/' else path.lstrip('/'))).resolve()
         if not file.is_relative_to(web) or not file.is_file():
@@ -89,8 +101,21 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data,dict):return self.send_error(400)
             sid=data.get('session','')
             if not isinstance(sid,str) or len(sid)>80:return self.send_error(400)
+            if self.path in ('/api/reminders','/api/reminders/respond'):
+                try:
+                    if self.path=='/api/reminders':
+                        return self.payload(reminders.inbox(data.get('mailbox')))
+                    return self.payload(reminders.respond(data.get('mailbox'),data.get('id'),
+                                                         data.get('action'),data.get('time')))
+                except ValueError as exc:
+                    return self.payload(dict(error=str(exc)),400)
             if self.path=='/api/manual':
                 return self.payload(dict(message=desk.manual(data)))
+            if self.path=='/api/waitlist':
+                try:
+                    return self.payload(waitlist.action(data))
+                except ValueError as exc:
+                    return self.payload(dict(ok=False,message=str(exc)),400)
             actions={'/api/create-order':'order','/api/verify-payment':'verify','/api/payment-status':'status'}
             if self.path in actions or self.path=='/api/payment':
                 if self.path in actions:data['action']=actions[self.path]
@@ -115,6 +140,8 @@ class Handler(BaseHTTPRequestHandler):
                 booking.end(sid)
                 return self.payload({})
             if self.path=='/api/staff':
+                if data.get('action')=='Send reminder':
+                    return self.payload(dict(message=reminders.send_now(data['id'])))
                 return self.payload(dict(message=booking.staff(data['action'],data['id'],data.get('time'))))
             if self.path=='/api/ask':
                 q=data['question']
@@ -123,6 +150,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_error(400)
                 lang=data.get('lang','en')
                 if lang not in ('en','hi','hinglish'):return self.send_error(400)
+                inbox_id=data.get('reminderMailbox')
+                if inbox_id is not None:reminders.mailbox(inbox_id)
                 telephone=data.get('channel')=='sip-demo'
                 # An already-open demo tab can opt in without losing its hold.
                 upgrade=q.strip().lower().rstrip('.!')=='send real sms' and bool(sid) and not telephone
@@ -143,6 +172,8 @@ class Handler(BaseHTTPRequestHandler):
                     r=booking.turn(sid,q,topic,lang)
                     if sms:delivery.notify(sid,r,lang)
                 if sms:r.pop('otp',None)
+                if r.get('booking') and inbox_id and not telephone:
+                    reminders.subscribe(inbox_id,r['booking'])
                 if r.get('step')=='otp':
                     with care.connect() as c:
                         row=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
@@ -160,5 +191,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400)
 
 if __name__=='__main__':
+    threading.Thread(target=reminders.watch,daemon=True).start()
     if checkout.enabled():threading.Thread(target=checkout.watch,daemon=True).start()
     ThreadingHTTPServer(('127.0.0.1',int(os.getenv('VANI_PORT','8770'))),Handler).serve_forever()

@@ -3,11 +3,12 @@ import datetime as dt
 import re
 import json
 import delivery
-import care, labs
+import care, labs, waitlist
 
 def setup(c):
     if c.is_mongo:return
     labs.setup(c)
+    waitlist.setup(c)
     c.executescript("""
     CREATE TABLE IF NOT EXISTS ambulances(id TEXT PRIMARY KEY,driver TEXT,kind TEXT,rate INTEGER);
     INSERT OR IGNORE INTO ambulances VALUES('AMB01','Ramesh','Standard',1000),('AMB02','Rajesh','Standard',1000);
@@ -76,6 +77,7 @@ def existing(c,key):
 def available(c,d,t):
     key=d.get('key','')
     if t==d.get('original'):return False
+    if waitlist.held(c,d,t):return False
     if d['service']=='Lab':return labs.available(c,d,t,local(t))
     if d['service']=='Doctor':
         day=local(t)
@@ -114,6 +116,7 @@ def apply(c,d):
         if d['action']=='cancel':
             table={'Lab':'labs','Doctor':'appointments','Bed':'bookings','Ambulance':'trips'}[service]
             c.update(table,{'status':'Cancelled'},{'id':key})
+            waitlist.release(c,service,old['resource'],old['original'],key)
             return key
     checked=dict(d)
     if t<=care.now().timestamp() or not available(c,checked,t):return None
@@ -138,6 +141,8 @@ def apply(c,d):
             c.insert('trips', {'id': key, 'vehicle': d['resource'], 'patient': d['name'], 'mobile': d['mobile'], 'pickup': d['pickup'], 'destination': d['destination'], 'start': t, 'finish': t+3600, 'fee': d['fee'], 'status': 'Confirmed'})
     else:
         c.update('bookings', {'arrival': t, 'departure': t+86400*d['days']}, {'id': {'$eq': key}})
+    if d.get('key'):
+        waitlist.release(c,service,old['resource'],old['original'],key)
     return key
 
 def route(c,sid,d,q,approved=None):

@@ -25,10 +25,15 @@ SCHEMA = {
     'ambulances': 'id driver kind rate',
     'trips': 'id vehicle patient mobile pickup destination start finish fee status',
     'appointment_contacts': 'id mobile fee',
+    'waitlist': 'id service resource patient mobile earliest latest status created booking',
+    'waitlist_slots': 'id service resource start source',
+    'waitlist_alerts': 'id entry slot expires status created booking',
     'labs': 'id test department patient mobile start fee status',
     'sms_calls': 'session enabled verified expires',
     'sms_bookings': 'reference',
     'sms_limits': 'recipient at',
+    'reminder_inboxes': 'id mailbox reference',
+    'appointment_reminders': 'id reference start lead created response responded',
     'desk_calls': 'token started seen ended',
     'desk_events': 'id token at language service stage source reference latency',
     'desk_handoffs': 'id token at department reason priority owner status summary transfer',
@@ -42,6 +47,7 @@ REFERENCES = {
     'bookings': {'bed': ('beds', 'id')},
     'trips': {'vehicle': ('ambulances', 'id')},
     'appointment_contacts': {'id': ('appointments', 'id')},
+    'waitlist_alerts': {'entry': ('waitlist', 'id'), 'slot': ('waitlist_slots', 'id')},
     'labs': {'test': ('services', 'name'), 'department': ('departments', 'name')},
 }
 
@@ -105,8 +111,12 @@ def ensure_mongo_schema(db):
     db.bookings.create_index([('bed', 1), ('status', 1), ('arrival', 1), ('departure', 1)])
     db.trips.create_index([('vehicle', 1), ('status', 1), ('start', 1), ('finish', 1)])
     db.booking_calls.create_index('expires')
+    db.waitlist.create_index([('status', 1), ('created', 1)])
+    db.waitlist_alerts.create_index([('status', 1), ('expires', 1)])
     db.desk_payments.create_index([('token', 1), ('_order', -1)])
     db.sms_limits.create_index([('recipient', 1), ('at', 1)])
+    db.reminder_inboxes.create_index('mailbox')
+    db.appointment_reminders.create_index([('reference', 1), ('start', 1)])
     db['_vani_meta'].update_one({'_id': 'transaction_guard'}, {'$setOnInsert': {'version': 0}}, upsert=True)
 
 

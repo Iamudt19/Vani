@@ -1,4 +1,5 @@
 import {command, resemblesPlayback} from "./conversation";
+import {reminderMailbox} from './reminderMailbox';
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type VoiceMode = "optimized" | "naive";
@@ -282,7 +283,7 @@ export function useVoiceCall(){
       if(!replay){
         submitting.current=true;setWaiting(true);
         message('user',step.startsWith('email')?'Email response':requestSms?'Send code by SMS':step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
-        const result=await (await post('ask',{question,lang,sms:smsEnabled||requestSms,session:session.current,topic:topic.current})).json();
+        const result=await (await post('ask',{question,lang,sms:smsEnabled||requestSms,session:session.current,topic:topic.current,reminderMailbox:reminderMailbox()})).json();
         if(id!==turn.current)return;
         submitting.current=false;setWaiting(false);
         if(result.smsEnabled || requestSms){setSmsEnabled(true);setSms([])}

@@ -3,7 +3,8 @@ import datetime as dt
 import json
 import re
 import delivery
-import care, services, conversation
+import care, services, conversation, waitlist
+import reminders
 
 TTL = 600
 KINDS = ('General','Private','ICU','Emergency')
@@ -15,6 +16,7 @@ def setup():
         if c.is_mongo: return
         services.setup(c)
         delivery.setup(c)
+        reminders.setup(c)
         c.executescript("""
         CREATE TABLE IF NOT EXISTS bookings(
             id TEXT PRIMARY KEY, bed TEXT REFERENCES beds, arrival INTEGER, departure INTEGER,
@@ -31,6 +33,7 @@ def display(t):
     return dt.datetime.fromtimestamp(t,care.now().tzinfo).strftime('%d %b %Y %I:%M %p')
 
 def expire(c):
+    waitlist.sweep(c)
     t=stamp()
     c.update('bookings', {'status': 'Expired'}, {'$or': [{'$and': [{'status': {'$eq': 'On Hold'}}, {'expires': {'$lte': t}}]}, {'$and': [{'status': {"$in": ['Reserved', 'Pending approval']}}, {'departure': {'$lte': t}}]}]})
     c.delete('booking_calls', {'expires': {'$lte': t}})

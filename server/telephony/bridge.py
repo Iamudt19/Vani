@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import io
 import json
 import logging
@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import threading
 import time
 from urllib.request import Request, build_opener, ProxyHandler
 import uuid
@@ -107,19 +108,22 @@ class SpeechBuffer:
 
 
 class WhisperRecognizer:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, low_latency: bool = False):
         from faster_whisper import WhisperModel
+        self.low_latency = low_latency
         self.language = "en" if settings.language == "en" else "hi"
         self.model = WhisperModel(settings.model, device="cpu", compute_type="int8",
-                                  download_root=settings.model_cache, cpu_threads=4)
+                                  download_root=settings.model_cache, cpu_threads=2 if low_latency else 4)
 
     def transcribe(self, pcm: bytes) -> str:
         import numpy as np
         from scipy.signal import resample_poly
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
         audio = resample_poly(samples, 2, 1).astype(np.float32)
+        options = dict(best_of=1, temperature=0, without_timestamps=True) if self.low_latency else {}
         segments, _ = self.model.transcribe(audio, language=self.language, beam_size=1,
-                                           condition_on_previous_text=False, vad_filter=True)
+                                           condition_on_previous_text=False,
+                                           vad_filter=not self.low_latency, **options)
         return " ".join(segment.text.strip() for segment in segments).strip()[:400]
 
 
@@ -416,9 +420,10 @@ class PhoneServer:
     def __init__(self, settings, api, recognizer):
         self.settings, self.api, self.recognizer = settings, api, recognizer
         self.active = False
+        self.line_lock = threading.Lock()
 
     async def handle(self, reader, writer):
-        if self.active:
+        if not self.line_lock.acquire(blocking=False):
             writer.close()
             await writer.wait_closed()
             return
@@ -443,14 +448,31 @@ class PhoneServer:
                 pass
             finally:
                 self.active = False
+                self.line_lock.release()
 
 
 async def serve(settings: Settings, api, recognizer):
     phone = PhoneServer(settings, api, recognizer)
+    web_server = None
+    if web_port := int(os.getenv("VANI_WEBPHONE_PORT", "0")):
+        from .webphone import WebPhone, start_webphone
+        web_api = CarePlusClient(settings.api_url, settings.language, transfer=False)
+        web_model = os.getenv('VANI_WEBPHONE_MODEL', 'tiny.en' if settings.language == 'en' else 'tiny')
+        web_recognizer = WhisperRecognizer(replace(settings, model=web_model), low_latency=True)
+        # Warm inference before accepting calls, rather than delaying the first word.
+        web_recognizer.transcribe(bytes(RATE * 2))
+        web_server = start_webphone(settings.host, web_port,
+                                   WebPhone(web_api, web_recognizer, phone.line_lock))
+        LOG.info("Direct audio calling ready on port %s", web_port)
     server = await asyncio.start_server(phone.handle, settings.host, settings.port)
     LOG.info("Telephone bridge ready on port %s; dial extension 100", settings.port)
-    async with server:
-        await server.serve_forever()
+    try:
+        async with server:
+            await server.serve_forever()
+    finally:
+        if web_server:
+            web_server.shutdown()
+            web_server.server_close()
 
 
 def main():

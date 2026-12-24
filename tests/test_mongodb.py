@@ -12,7 +12,9 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'server/voice'))
 sys.path.insert(0,str(ROOT/'scripts'))
 import care, booking, services, desk, delivery, checkout, storage
+import reminders
 from migrate_mongodb import migrate
+from test_waitlist import WaitlistFlows
 
 
 @unittest.skipUnless(os.getenv('VANI_TEST_MONGODB_URI'), 'Set VANI_TEST_MONGODB_URI to a test replica-set URI')
@@ -133,6 +135,26 @@ class MongoIntegration(unittest.TestCase):
                 c.insert('appointments',values)
         self.assertIsNone(self.db.appointments.find_one({'id':'A-duplicate'}))
 
+    def test_appointment_reminder_persistence_and_patient_actions(self):
+        sid='reminder-patient'
+        self.say('Book appointment with Sharma',sid)
+        self.say('yes',sid)
+        self.say('Fictional Patient',sid)
+        result=self.say('9876543210',sid)
+        self.say(result['otp'],sid)
+        ref=self.say('confirm',sid)['booking']
+        inbox_id=str(uuid.uuid4())
+        reminders.subscribe(inbox_id,ref)
+        self.assertIn('Caller Phone',reminders.send_now(ref))
+        item=reminders.inbox(inbox_id)['items'][0]
+        reminders.respond(inbox_id,item['id'],'confirm')
+        self.assertEqual(self.db.appointment_reminders.find_one({'id':item['id']})['response'],'Confirmed')
+        with storage.MongoStore(self.db) as fresh:
+            self.assertEqual(reminders.attendance(fresh,ref,item['start']),'Attending')
+        reminders.respond(inbox_id,item['id'],'cancel')
+        self.assertEqual(self.db.appointments.find_one({'id':ref})['status'],'Cancelled')
+        self.assertEqual(reminders.inbox(inbox_id)['items'],[])
+
     def test_migration_is_idempotent_and_preserves_source(self):
         with care.connect() as c:c.update('doctors',{'fee':975},{'id':'D01'})
         result=migrate(self.source,self.db)
@@ -160,6 +182,23 @@ class MongoIntegration(unittest.TestCase):
             self.assertEqual(result['counts']['doctors'],5)
             self.assertEqual(hashlib.sha256(source.read_bytes()).digest(),before)
         finally:self.db.client.drop_database(extra_name)
+
+
+@unittest.skipUnless(os.getenv('VANI_TEST_MONGODB_URI'), 'Set VANI_TEST_MONGODB_URI to a test replica-set URI')
+class MongoWaitlist(WaitlistFlows, unittest.TestCase):
+    def setUp(self):
+        import datetime as dt
+        from zoneinfo import ZoneInfo
+        self.current=dt.datetime(2026,12,21,8,tzinfo=ZoneInfo('Asia/Kolkata'))
+        self.clock=patch('care.now',side_effect=lambda:self.current)
+        self.clock.start()
+        MongoIntegration.setUp(self)
+
+    def tearDown(self):
+        try:
+            MongoIntegration.tearDown(self)
+        finally:
+            self.clock.stop()
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -2,7 +2,7 @@ import {useState} from "react";
 
 export type Stay = {
   service?:string; id:string; bed:string; type:string; room:string; patient:string|null;
-  status:string; arrival:number; departure:number; expires:number|null;
+  status:string; arrival:number; departure:number; expires:number|null; reminder?:string;
 };
 const zone = {timeZone:"Asia/Kolkata"};
 const date = new Intl.DateTimeFormat("en-GB",{...zone,day:"numeric",month:"short",year:"numeric"});
@@ -24,7 +24,7 @@ export default function Reception({schedule,now,ids,act}:{act:(action:string,id:
     if(s.status==="Admitted")return ["Discharge"];
     if(s.status==="On Hold")return ["Cancel"];
     if(s.status==="Pending approval")return s.arrival>now?["Approve","Reschedule","Cancel"]:["Approve","Cancel"];
-    if(s.arrival>now)return ["Reschedule","Cancel"];
+    if(s.arrival>now)return [...(s.reminder && !['No patient inbox','Attending'].includes(s.reminder)?['Send reminder']:[]),"Reschedule","Cancel"];
     return s.service?[]:["Admit","Cancel"];
   }
   const matches=schedule.filter(s=>{
@@ -55,13 +55,14 @@ export default function Reception({schedule,now,ids,act}:{act:(action:string,id:
     </div>
     {end<=start?<p role="alert">Choose an end time after the start time.</p>:<>
     <div className="db-scroll"><table aria-label="Reception schedule">
-      <thead><tr>{["Service","Start","Expected end","Patient","Booking","Status","Actions"].map(h=><th key={h}>{h}</th>)}</tr></thead>
+      <thead><tr>{["Service","Start","Expected end","Patient","Booking","Status","Reminder response","Actions"].map(h=><th key={h}>{h}</th>)}</tr></thead>
       <tbody>{matches.map(s=><tr key={s.id}>
         <td><small>{s.service??"Bed"}</small><b>{s.bed}</b><small>{s.type}{s.room?" · Room "+s.room:""}</small></td>
         <td>{moment(s.arrival)}</td><td>{moment(s.departure)}</td>
         <td>{s.patient??"Awaiting details"}</td><td>{s.id}</td>
         <td><span className={"tag "+s.status}>{["Reserved","Confirmed"].includes(s.status)&&s.arrival<=now?"Due now":s.status}</span>
           {s.expires&&<small>Hold until {time.format(s.expires*1000)}</small>}</td>
+        <td>{s.reminder??'—'}</td>
         <td>{actions(s).map(a=><button key={a} onClick={()=>act(a,a==="Discharge"?s.bed:s.id)}>{a}</button>)}</td>
       </tr>)}</tbody>
     </table></div>

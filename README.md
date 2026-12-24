@@ -1,5 +1,15 @@
 # Vani
 
+## Simple calling app
+
+Use the [Vani Call dialer](telephony/WEBPHONE.md) to send microphone audio
+directly to local Whisper and hear Vani's replies, without entering a SIP
+account. Start Vani and Vani Phone, then open **http://localhost:8772/** on
+the Mac and call **100**. For a phone on the same Wi-Fi, use
+**Start Vani Call.command** and follow the one-time local HTTPS certificate
+setup in the guide. The app includes a keypad, mute, repeat, hangup and
+typed messages. Only the internal Vani number is connected.
+
 ## Optional Linphone calling
 
 Call Vani from Linphone over local Wi-Fi using the new Asterisk AudioSocket
@@ -131,6 +141,31 @@ Provide a name, demo mobile and the code displayed in Caller Phone. Say confirm 
 
 Open /?dashboard=reception for the combined schedule. Use /?dashboard and choose Bookings, Appointments or Trips for staff actions. The original seed appointments have no mobile and must be managed there. All dates use India time. Run `.venv/bin/python tests/test_services.py` for isolated service tests.
 
+## Appointment reminders
+
+Doctor and lab visits booked on the call page now get a local **Caller Phone →
+Appointment reminders** inbox. Reminders appear 24 hours and 2 hours before the
+visit while Vani is running. Late bookings receive the nearest reminder only;
+restarting catches up on future visits without repeating the same reminder.
+After **Confirm**, Reception shows **Attending** and further reminders for that
+slot stop. **Reschedule** checks an IST date and time and saves only an available
+slot. **Cancel** asks for confirmation and releases the slot.
+
+In **Reception**, the **Reminder response** column shows Scheduled, Awaiting
+response or Attending. Use **Send reminder** on a future doctor or lab visit to
+make a reminder available immediately, including for a demo. Visits without a
+linked browser show **No patient inbox**. New bookings and verified appointment
+changes link the browser inbox; seed records without a mobile stay staff-managed.
+Reloading the same browser retains the inbox; clearing browser data
+removes access. Treat this browser profile as the patient's device and use only
+fictional records. The local demo has no staff authentication.
+
+Reminders and responses persist in SQLite or MongoDB. The server checks every
+30 seconds; Caller Phone refreshes every 30 seconds and has a Refresh button.
+This feature sends no SMS, WhatsApp or email and does not create operating-system
+notifications. Existing SMS opt-in continues to cover verification and payment
+flows. Run `.venv/bin/python tests/test_reminders.py` for isolated offline tests.
+
 ## Languages, reception and lab bookings
 
 Select English, हिन्दी or Hinglish on the call page. Hindi and Hinglish use Chrome hi-IN recognition, Hindi Kokoro voices and a phrase dictionary for common requests. English fallback text can appear for unsupported phrases. Use fictional patient details. Chrome may process microphone audio online.
@@ -138,6 +173,16 @@ Select English, हिन्दी or Hinglish on the call page. Hindi and Hingl
 Try “Book a CBC tomorrow at 10 AM”, “मुझे लैब टेस्ट बुक करना है” or “Mujhe blood test book karna hai”. Slots last 30 minutes with one shared slot per department. Sample tests include CBC, blood sugar, thyroid, blood test, ECG, X-ray, MRI, ultrasound and CT scan. The demo uses the stored department hours. Confirm only after reviewing the test, time and fee. Use a LAB reference to move or cancel a future appointment.
 
 Open /?dashboard=reception to search and manage all four services in one schedule. Run .venv/bin/python tests/test_labs.py for isolated checks.
+
+## Waitlist and cancelled-slot alerts
+
+Open **Reception** and scroll to **Waitlist & cancelled-slot alerts**. Add a fictional patient, their Indian mobile number, a doctor or lab test, and a preferred window in IST (earliest start through latest finish, within 90 days). Confirm the patient's agreement to join. The complete 30-minute appointment must fit inside that window.
+
+Cancelling or moving a future doctor or lab appointment, from Reception, Database or a verified call, offers the freed slot to the first matching waiting patient. Lab tests share their department's calendar. Each local demo alert holds the slot for up to ten minutes, ending sooner if the appointment starts. Other calls and staff bookings respect the hold. Choose **Patient accepted · book** after the patient agrees, **Patient declined** to pass the slot to the next patient, or **Remove** to withdraw an entry. Declined and expired offers leave the patient waiting for other slots; the same slot is not repeatedly offered to that entry. Accepted bookings appear in the shared schedule with payment at reception.
+
+Alerts, queue entries and freed slots persist in the configured SQLite or MongoDB store. Expiry and matching run during Reception's five-second refresh and booking/waitlist operations; there is no background delivery worker. Alerts are simulated inside Reception: **no SMS, email or WhatsApp message is sent**, and this waitlist does not inherit a call's SMS consent. Staff record responses in the local demo. **Show history** includes completed entries and previous alerts; mobile numbers stay masked in the waitlist response.
+
+Restart the server and rebuild the call client after updating. Existing databases gain the new tables or collections at startup. Run `.venv/bin/python tests/test_waitlist.py` for isolated SQLite lifecycle and concurrency checks. The real MongoDB integration command above also runs the same waitlist flows against disposable test databases.
 
 ## Conversation controls
 

@@ -2,6 +2,7 @@ import {useEffect, useState} from "react";
 import "./dashboard.css";
 import {Console,type Summary} from "./Console";
 import Reception, {type Stay} from "./Reception";
+import Waitlist, {type WaitlistData} from "./Waitlist";
 
 type Tables = Record<string, (string | number | null)[][]>;
 const labels: Record<string,string> = {daily:"Daily rate (₹)",fee:"Fee (₹)",rupees:"Price (₹)",id:"ID"};
@@ -12,6 +13,7 @@ export default function Dashboard({view}:{view:string}){
   const reception=view==="reception";
   const [current,select]=useState(view==="bookings"?"bookings":"beds");
   const [schedule,setSchedule]=useState<Stay[]>([]);
+  const [waitlist,setWaitlist]=useState<WaitlistData>();
   const [now,setNow]=useState(0);
   const [query,search]=useState("");
   const [updated,setUpdated]=useState("");
@@ -29,6 +31,7 @@ export default function Dashboard({view}:{view:string}){
         const data=await res.json();
         if(!data.tables?.beds)throw Error();
         setSummary(data.console);setTables(data.tables);setSchedule(data.schedule);setNow(data.now);
+        setWaitlist(data.waitlist);
         setStorage(data.storage??'');
         setUpdated(new Date().toLocaleTimeString());
         setOffline(false);
@@ -79,7 +82,8 @@ export default function Dashboard({view}:{view:string}){
         <button type="submit">Check &amp; move</button><button type="button" onClick={()=>move("")}>Keep original</button>
       </form>}
       {notice&&<p role="status">{notice}</p>}
-      {reception?<Reception act={act} schedule={schedule} now={now} ids={beds.map(row=>String(row[0]))}/>:<>
+      {reception?<><Reception act={act} schedule={schedule} now={now} ids={beds.map(row=>String(row[0]))}/>
+        {waitlist&&<Waitlist data={waitlist} now={now} offline={offline} refresh={()=>refresh(n=>n+1)}/>}</>:<>
       <p>Vacant beds can have future reservations. <a href="/?dashboard=reception">View arrival and departure times →</a></p>
       <div className="db-grid">
         <nav aria-label="Tables"><h3>Tables</h3>

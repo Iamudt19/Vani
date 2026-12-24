@@ -37,3 +37,15 @@
 .reception select{background:white;border:1px solid #dae3e8;border-radius:9px;padding:10px;font:inherit}
 .reception td small{display:block;margin-top:5px}
 .reception p{padding:12px 18px}
+.waitlist{margin-top:24px}
+.waitlist fieldset{border:1px solid #dae3e8;border-radius:12px;margin:0 18px;padding:12px 0 18px;min-width:0}
+.waitlist legend{margin-left:14px;padding:0 6px;font-weight:600}
+.waitlist .waitlist-explainer{padding-top:0;line-height:1.6;margin-top:0;color:#526577}
+.waitlist .waitlist-consent label{display:flex;align-items:center;gap:8px}
+.waitlist input[type=checkbox]{width:18px;height:18px;flex-shrink:0}
+.waitlist .waitlist-alerts{padding:0 18px;display:grid;gap:12px}
+.waitlist .waitlist-alert{border:1px solid #8bcaba;background:#f0faf6;border-radius:12px;padding:18px}
+.waitlist .waitlist-alert h3{margin:0;color:#085f50;letter-spacing:0;text-transform:none}
+.waitlist .waitlist-alert p{padding:0;line-height:1.6}
+.waitlist .waitlist-history{margin:18px;line-height:1.8}
+.db button:disabled{opacity:.55;cursor:not-allowed}

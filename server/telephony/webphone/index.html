@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f8fafd"><meta name="apple-mobile-web-app-capable" content="yes"><title>Vani Phone</title><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/phone.css"><script type="module" src="/phone.js"></script></head>
+<body data-phase="idle">
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+<symbol id="i-phone" viewBox="0 0 24 24"><path d="M6.6 10.8a15.5 15.5 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.24 11.4 11.4 0 0 0 3.6.58 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.26.2 2.47.58 3.6a1 1 0 0 1-.25 1z"/></symbol>
+<symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3m5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z"/></symbol>
+<symbol id="i-grid" viewBox="0 0 24 24"><path d="M6 2h3v3H6zm9 0h3v3h-3zM6 8h3v3H6zm9 0h3v3h-3zM6 14h3v3H6zm9 0h3v3h-3zm-4.5 6h3v3h-3z"/></symbol>
+<symbol id="i-sound" viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9zm13-4v2a6 6 0 0 1 0 10v2a8 8 0 0 0 0-14m-2 4v6a3.5 3.5 0 0 0 0-6"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 3h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7l-5 4V5a2 2 0 0 1 2-2m2 5v2h12V8zm0 4v2h9v-2z"/></symbol>
+<symbol id="i-person" viewBox="0 0 24 24"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21v-2c0-4 16-4 16 0v2z"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20m0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16m-1 2v7l5 3 1-1.7-4-2.3V6z"/></symbol>
+</defs></svg>
+<main class="phone">
+<header><h1>Phone</h1><button id="install" class="text-button">Install app</button><button id="show-transcript" class="icon-button" aria-label="Show live transcript" hidden><svg><use href="#i-chat"/></svg></button></header>
+<section id="dial-screen" class="dial-screen" aria-label="Phone keypad">
+<div id="history" hidden><h2>Recent calls</h2><div id="history-list"></div></div>
+<div id="dial-content"><div class="dial-number"><input id="number" inputmode="tel" aria-label="Number to call" maxlength="20" value="100" autocomplete="off"><button id="backspace" class="icon-button" aria-label="Delete last digit">⌫</button></div><p class="contact-hint" id="contact-hint">Vani · AI receptionist</p><div id="keypad" class="keypad" aria-label="Dial pad"></div><button id="call" class="call-button" aria-label="Call"><svg><use href="#i-phone"/></svg><span>Call</span></button></div>
+<nav><button id="tab-keypad" aria-pressed="true"><svg><use href="#i-grid"/></svg><span>Keypad</span></button><button id="tab-recent" aria-pressed="false"><svg><use href="#i-clock"/></svg><span>Recents</span></button></nav>
+</section>
+<section id="call-screen" class="call-screen" aria-label="Active phone call" hidden><p class="calling-label">Vani Phone · Wi-Fi call</p><div class="avatar"><svg><use href="#i-person"/></svg></div><h2>Vani</h2><p class="call-number">100</p><p id="timer">Connecting…</p><div class="activity"><span id="activity-dot"></span><span id="status" role="status" aria-live="polite">Connecting…</span></div><div id="call-keypad" class="in-call-keypad" hidden><input id="digits" aria-label="In-call digits" inputmode="numeric" readonly><div id="active-keys" class="keypad"></div></div><div class="call-controls"><button id="mute" aria-pressed="false"><span><svg><use href="#i-mic"/></svg></span><small>Mute</small></button><button id="toggle-keypad" aria-pressed="false"><span><svg><use href="#i-grid"/></svg></span><small>Keypad</small></button><button id="sound" aria-pressed="false"><span><svg><use href="#i-sound"/></svg></span><small>Sound</small></button></div><button id="hangup" class="hangup" aria-label="Hang up"><svg><use href="#i-phone"/></svg></button></section>
+<p id="error" class="error" role="alert" hidden></p><p id="connection" class="connection" role="status">Connecting to laptop…</p>
+</main>
+<dialog id="transcript-dialog"><div class="sheet-header"><h2>Live transcript</h2><button id="close-transcript" class="icon-button" aria-label="Close transcript">×</button></div><div id="transcripts" class="transcripts" aria-live="polite"></div><p id="partial" class="partial"></p><form id="text-form"><input id="message" aria-label="Message to Vani" placeholder="Type a message…" maxlength="400" autocomplete="off"><button id="send-text" class="text-button">Send</button></form></dialog>
+<dialog id="install-help"><div class="sheet-header"><h2>Install Vani Phone</h2><button id="close-install" class="icon-button" aria-label="Close install instructions">×</button></div><p>In Chrome, open the <strong>⋮ menu</strong>, tap <strong>Add to Home screen</strong>, then <strong>Install</strong>.</p><p>Open Vani Phone from its home-screen icon. Keep your phone and laptop on the same Wi-Fi.</p></dialog>
+</body></html>

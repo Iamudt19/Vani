@@ -2,6 +2,8 @@ import Architecture from './Architecture';
 import Dashboard from './Dashboard';
 import {VaniLogo} from './components/VaniLogo';
 import WhatsAppContact from './components/WhatsAppContact';
+import AppointmentReminders from './components/AppointmentReminders';
+import PhoneCallMonitor from './components/PhoneCallMonitor';
 import {Intro,Payment} from './Workspace';
 const route=()=>new URLSearchParams(location.search).get('dashboard')??'call';
 import React, { useState } from "react";
@@ -65,6 +67,7 @@ export function App() {
 
 
   const [tab,setTab]=useState(route);
+  const [phoneVisible,setPhoneVisible]=useState(false);
   const [intro,showIntro]=useState(()=>route()==='call'&&!matchMedia('(prefers-reduced-motion: reduce)').matches);
   const closeIntro=React.useCallback(()=>showIntro(false),[]);
   const [pending,setPending]=useState(0);
@@ -123,7 +126,8 @@ export function App() {
          <button className="btn-chip" onClick={endCall}>End call</button>
       </div>}
       {tab==="architecture"?<Architecture/>:tab!=="call"&&<Dashboard view={tab} key={tab}/>}
-      <main className="layout" style={{display:tab==="call"?"grid":"none"}}>
+      <div style={{display:tab==='call'?'block':'none'}}><PhoneCallMonitor onVisible={setPhoneVisible}/></div>
+      <main className="layout" style={{display:tab==="call"&&!phoneVisible?"grid":"none"}}>
         <section className="call-panel">
         <div className="topbar-actions">
           <div className="mode-toggle" role="group" aria-label="Pipeline mode">
@@ -444,6 +448,7 @@ export function App() {
 
             {deposit&&step!=="payment-choice"&&!step.startsWith("email")&&<Payment key={deposit.reference} {...deposit} sms={smsEnabled} pay={pay} check={()=>sendTextTurn('Check payment status')}/>}
             {paymentNote&&<div role="status">{paymentNote}</div>}
+            <AppointmentReminders revision={transcripts.length} onChange={() => void refreshJudgeProof()}/>
           </div>
         </aside>
       </main>

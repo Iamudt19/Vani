@@ -25,7 +25,7 @@ def start():
         data = RUNTIME / 'data'
         data.mkdir(exist_ok=True)
         with (RUNTIME / 'startup.log').open('ab') as log:
-            subprocess.Popen([binary, '--dbpath', str(data), '--bind_ip', '127.0.0.1',
+            subprocess.Popen([binary, '--dbpath', str(data), '--bind_ip', '127.0.0.1', '--nounixsocket',
                               '--port', '27017', '--replSet', 'vani', '--logpath', str(RUNTIME / 'mongod.log'), '--logappend'],
                              stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         launched = True

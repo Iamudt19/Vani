@@ -12,6 +12,9 @@ services:
       VANI_WHISPER_MODEL: ${VANI_WHISPER_MODEL:-base}
       VANI_WHISPER_CACHE: /models
       VANI_TRANSFER_DIR: /handoffs
+      VANI_WEBPHONE_PORT: 9093
+    ports:
+      - "127.0.0.1:8772:9093"
     volumes:
       - whisper-models:/models
       - handoffs:/handoffs

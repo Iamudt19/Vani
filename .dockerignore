@@ -5,3 +5,10 @@ server/**
 !server/telephony/
 server/telephony/**
 !server/telephony/*.py
+!server/telephony/webphone/
+!server/telephony/webphone/*.html
+!server/telephony/webphone/*.css
+!server/telephony/webphone/*.js
+!server/telephony/webphone/*.svg
+!server/telephony/webphone/*.webmanifest
+!server/telephony/webphone/*.png
