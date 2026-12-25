@@ -1,0 +1,24 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/queue-count",
+      "destination": "https://vani-rfih.onrender.com/api/queue-count"
+    },
+    {
+      "source": "/api/ask",
+      "destination": "https://vani-rfih.onrender.com/api/ask"
+    },
+    {
+      "source": "/api/voice",
+      "destination": "https://vani-rfih.onrender.com/api/voice"
+    },
+    {
+      "source": "/api/call",
+      "destination": "https://vani-rfih.onrender.com/api/call"
+    },
+    {
+      "source": "/api/end",
+      "destination": "https://vani-rfih.onrender.com/api/end"
+    }
+  ]
+}
