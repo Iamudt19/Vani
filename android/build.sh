@@ -7,7 +7,7 @@ export PATH="$JAVA_HOME/bin:$D/android-15:$PATH"
 J="$D/android-35/android.jar"
 mkdir -p "$D/res/raw" "$D/classes"
 cp .runtime/webphone/vani-local-ca.crt "$D/res/raw/vani_ca.crt"
-aapt package -f -M android/AndroidManifest.xml -S android/res -S "$D/res" -I "$J" -F "$D/base.apk"
+aapt package -f -A android/assets -M android/AndroidManifest.xml -S android/res -S "$D/res" -I "$J" -F "$D/base.apk"
 javac --release 8 -classpath "$J:$D/zxing.jar" -d "$D/classes" android/*.java
 (cd "$D"; d8 --lib "$J" --min-api 26 --output . zxing.jar classes/in/careplus/vani/*.class
 aapt add base.apk classes.dex

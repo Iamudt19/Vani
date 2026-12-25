@@ -70,7 +70,7 @@ public final class Scanner extends Activity implements SurfaceHolder.Callback {
             camera.setParameters(p);
             int angle=(info.orientation-getWindowManager().getDefaultDisplay().getRotation()*90+360)%360;
             camera.setDisplayOrientation(angle);
-            int side=((View)preview.getParent()).getWidth();
+            int side=((View)preview.getParent()).getLayoutParams().width;
             int w=angle%180==0?width:height,h=angle%180==0?height:width;
             preview.setLayoutParams(new FrameLayout.LayoutParams(side*w/Math.min(w,h),side*h/Math.min(w,h),Gravity.CENTER));
             camera.setPreviewDisplay(preview.getHolder());camera.startPreview();next(camera);
