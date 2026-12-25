@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Vani | Appointment requests</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/site.js"></script>
+  <script defer src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>
+</head>
+<body>
+<main>
+  <strong>◖))) &nbsp; Vani</strong>
+  <h1>Request an appointment</h1>
+  <p>Verify your Indian mobile number. Reception will call you to arrange a time.</p>
+  <form method="post">
+    <label for="phone">Mobile number (+91)</label>
+    <input id="phone" type="tel" autocomplete="tel-national" pattern="[6-9][0-9]{9}" maxlength="10" placeholder="10 digits" required>
+    <section hidden>
+      <label for="code">6-digit SMS code</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" disabled>
+    </section>
+    <div class="cf-turnstile" data-sitekey="REPLACE_PUBLIC_SITE_KEY" data-size="flexible"></div>
+    <button>Send verification code</button>
+    <button type="button" hidden>Change number or resend</button>
+  </form>
+  <p role="status"></p>
+  <small>By continuing you agree to receive a verification SMS and a callback. We keep your request for up to seven days. For emergencies, contact local emergency services.</small>
+</main>
+</body>
+</html>

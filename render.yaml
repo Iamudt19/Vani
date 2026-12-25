@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: vani-public
+    runtime: python
+    plan: starter
+    rootDir: cloud
+    buildCommand: pip install -r requirements.txt
+    startCommand: python api.py
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.12"
+      - key: MONGODB_URI
+        sync: false
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_VERIFY_SERVICE_SID
+        sync: false
+      - key: TURNSTILE_SECRET
+        sync: false
+      - key: SITE_HOST
+        sync: false
