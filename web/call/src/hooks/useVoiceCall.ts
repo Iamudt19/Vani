@@ -162,6 +162,13 @@ export function useVoiceCall(){
   const opening=useRef<AbortController|null>(null);
   const [connectionNote,setConnectionNote]=useState('');
   const pendingVoice=useRef<AbortController|null>(null);
+  const pendingAsk=useRef<AbortController|null>(null);
+  const utterance=useRef<SpeechSynthesisUtterance|null>(null);
+  const browserPreferred=useRef(false);
+  const voiceFailed=useRef(false);
+  const voiceText=useRef('');
+  const [browserVoice,setBrowserVoice]=useState(false);
+  const browserVoiceSupported=typeof window!=='undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
   const Recognition=getSpeechRecognitionCtor();
   const refreshJudgeProof=useCallback(async()=>{
     try {const res=await fetch('/api/records'); if(res.ok)setRecords(await res.json());}
@@ -176,8 +183,13 @@ export function useVoiceCall(){
     volume(1);setSpeaking(false);setActive(false);
   }
   function quiet(){
-
     pendingVoice.current?.abort();pendingVoice.current=null;
+    if(utterance.current){
+      utterance.current.onend=utterance.current.onerror=null;
+      utterance.current=null;
+      window.speechSynthesis.cancel();
+      echoUntil.current=performance.now()+450;
+    }
     if(source.current){
       source.current.onended=null;source.current.stop();source.current.disconnect();
       source.current=null;echoUntil.current=performance.now()+450;
@@ -190,7 +202,7 @@ export function useVoiceCall(){
   }
   function listen(){
     if(!live.current||submitting.current||muted.current||mic.current||!Recognition)return;
-    if(busy.current&&(!source.current||!allowInterrupt.current))return;
+    if(busy.current&&(!(source.current||utterance.current)||!allowInterrupt.current))return;
     const r=new Recognition();
     mic.current=r;r.lang=language.current==='en'?'en-IN':'hi-IN';
     r.continuous=false;r.interimResults=true;
@@ -199,7 +211,7 @@ export function useVoiceCall(){
     function speechStarted(){
       if(mic.current!==r)return;
       setHint('');setSpeaking(true);
-      if(!started){started=true;overlapped=!!source.current||performance.now()<echoUntil.current}
+      if(!started){started=true;overlapped=!!(source.current||utterance.current)||performance.now()<echoUntil.current}
       if(source.current){
         overlapped=true;
         // Keep the reply audible until recognition confirms a real interruption.
@@ -213,7 +225,7 @@ export function useVoiceCall(){
       if(!result)return;
       const text=result[0].transcript.trim();
       if(!text)return;
-      const echo=(overlapped||source.current||(!started&&performance.now()<echoUntil.current))
+      const echo=(overlapped||source.current||utterance.current||(!started&&performance.now()<echoUntil.current))
         && resemblesPlayback(text,lastReply.current);
       if(echo){
         volume(1);
@@ -232,7 +244,7 @@ export function useVoiceCall(){
         volume(1);
         setSpeaking(false);started=false;overlapped=false;
         setHint('I missed that. Please say it again or type your answer.');
-        if(!source.current && !silent.current && !busy.current){
+        if(!source.current && !utterance.current && !silent.current && !busy.current){
           void latest.current(language.current==='en'?'Sorry, I missed that. Could you repeat it?':'मुझे सुनाई नहीं दिया। कृपया फिर से बोलें।',undefined,true);
         }
         return;
@@ -261,6 +273,35 @@ export function useVoiceCall(){
   function finish(){
     quiet();busy.current=false;listen();
   }
+  function playBrowserReply(text:string, id:number, rate:number){
+    if(id!==turn.current || !browserVoiceSupported || silent.current)return false;
+    const item=new SpeechSynthesisUtterance(text);
+    item.lang=language.current==='en'?'en-IN':'hi-IN';
+    item.rate=rate;
+    utterance.current=item;
+    item.onend=()=>{if(utterance.current===item){utterance.current=null;finish()}};
+    item.onerror=()=>{
+      if(utterance.current!==item)return;
+      error('Browser voice is unavailable. The reply is still shown in the transcript.');
+      finish();
+    };
+    setPlaying(true);setHint('');
+    window.speechSynthesis.speak(item);
+    listen();
+    return true;
+  }
+  function toggleBrowserVoice(){
+    if(!browserVoiceSupported)return;
+    const enabled=!browserPreferred.current;
+    browserPreferred.current=enabled;setBrowserVoice(enabled);
+    // Only replace audio that is still being generated. Never replay over
+    // already-playing audio, and never replace an in-flight answer request.
+    if(enabled && (pendingVoice.current||voiceFailed.current) && voiceText.current && !submitting.current && !silent.current){
+      const id=++turn.current;
+      quiet();busy.current=true;voiceFailed.current=false;error('');
+      playBrowserReply(voiceText.current,id,speed);
+    }
+  }
   async function sendTextTurn(question:string,_lang?:string,replay=false,requestSms=false){
     if(!live.current||!question.trim())return;
     if(submitting.current){error('Please wait for the previous response.');return;}
@@ -280,14 +321,22 @@ export function useVoiceCall(){
         question=lastReply.current;replay=true;
       }
     }
-    pause();quiet();busy.current=true;error('');
+    pause();quiet();busy.current=true;voiceFailed.current=false;error('');
     const id=++turn.current, start=performance.now();
     let text=question;let event:number|undefined;
     try{
       if(!replay){
         submitting.current=true;setWaiting(true);
         message('user',step.startsWith('email')?'Email response':requestSms?'Send code by SMS':step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
-        const result=await (await post('ask',{question,lang,sms:smsEnabled||requestSms,session:session.current,topic:topic.current,reminderMailbox:reminderMailbox()})).json();
+        const request=new AbortController();pendingAsk.current=request;
+        const timeout=window.setTimeout(()=>request.abort(),120000);
+        let result;
+        try{
+          result=await (await post('ask',{question,lang,sms:smsEnabled||requestSms,session:session.current,topic:topic.current,reminderMailbox:reminderMailbox()},request.signal)).json();
+        }finally{
+          window.clearTimeout(timeout);
+          if(pendingAsk.current===request)pendingAsk.current=null;
+        }
         if(id!==turn.current)return;
         submitting.current=false;setWaiting(false);
         if(result.smsEnabled || requestSms){setSmsEnabled(true);setSms([])}
@@ -323,15 +372,17 @@ export function useVoiceCall(){
           result.handoff?{title:result.handoff,detail:result.department,kind:'handoff'}:
           result.holdUntil?{title:'Temporary hold',detail:'Expires '+new Date(result.holdUntil*1000).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})+' IST',kind:'hold'}:undefined;
         lastReply.current=text;message('assistant',text,card,result.safety);
-        void refreshJudgeProof();
+        if(import.meta.env.DEV)void refreshJudgeProof();
         const ms=Math.round(performance.now()-start);
         proof(p=>({...p,scheduling_adapter:'CarePlus '+(result.storage??'database'),booking_ref:result.booking??text.match(/A\d+|bed number \d+ for you/i)?.[0]??p.booking_ref,
           latest_turn:{ms_to_first_audio:0,time_to_useful_result_ms:ms},
           timeline:[...(p.timeline??[]),{stage:result.source,ts:new Date().toISOString(),detail:{answer:text}}]}));
       }
       if(silent.current)return finish();
+      voiceText.current=text;
+      if(browserPreferred.current && playBrowserReply(text,id,rate))return;
       const controller=new AbortController();pendingVoice.current=controller;
-      setHint('Generating voice on Render…');
+      setHint('Generating audio… You can switch to browser voice.');
       const timeout=window.setTimeout(()=>controller.abort(),90000);
       let audio:ArrayBuffer;
       try{
@@ -339,6 +390,7 @@ export function useVoiceCall(){
       }finally{window.clearTimeout(timeout)}
       if(id!==turn.current)return;
       await playReply(audio,id);
+      if(pendingVoice.current===controller)pendingVoice.current=null;
       if(id!==turn.current)return;
       const ms=Math.round(performance.now()-start);
       if(event)void post('timing',{event,session:session.current,ms}).catch(()=>{});
@@ -347,18 +399,27 @@ export function useVoiceCall(){
     }catch{
       if(id!==turn.current)return;
       const failedAsk=submitting.current;
+      voiceFailed.current=!failedAsk;
       submitting.current=false;
       setWaiting(false);
       setHint('');
-      error(failedAsk ? 'Could not get a reply. Check your connection.' : 'Voice unavailable. Select Replay to hear the reply again.');
+      error(failedAsk ? 'Could not get a reply. Check your connection before retrying.' : 'Voice unavailable. The reply is shown in the transcript; select browser voice or Replay.');
       finish();
     }
   }
 
   async function playReply(audio:ArrayBuffer,id:number){
     const context=ctx.current;
-    if(!context || id!==turn.current)return;
-    if(context.state==='suspended')await context.resume();
+    if(id!==turn.current)return;
+    if(!context)throw Error('Audio playback is unavailable.');
+    if(context.state==='suspended'){
+      let timer:number|undefined;
+      try{
+        await Promise.race([context.resume(),new Promise<never>((_,reject)=>{
+          timer=window.setTimeout(()=>reject(Error('Audio playback was blocked.')),3000);
+        })]);
+      }finally{window.clearTimeout(timer)}
+    }
     const buffer=await context.decodeAudioData(audio);
     if(id!==turn.current)return;
     if(silent.current)return finish();
@@ -379,6 +440,7 @@ export function useVoiceCall(){
   function endCall(){
     opening.current?.abort();
     opening.current=null;
+    pendingAsk.current?.abort();pendingAsk.current=null;
     setConnectionNote('');
     setSmsEnabled(false);setHint('');lastReply.current='';setDeposit(null);release();submitting.current=false;setWaiting(false);setStep('');setEmailPreview('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
     void ctx.current?.close();ctx.current=null;setStatus('ended');
@@ -407,25 +469,26 @@ export function useVoiceCall(){
     setHint('');
     error('');
     const slow=window.setTimeout(()=>{
-      if(opening.current===request)setConnectionNote('Render may be asleep. Waiting for it to wake up…');
+      if(opening.current===request)setConnectionNote('Still connecting to the hospital service…');
     },3000);
     const timeout=window.setTimeout(()=>request.abort(),120000);
-    const id=++turn.current;
+    ++turn.current;
     try{
-      const context=new AudioContext();
-      ctx.current=context;
-      const ready=context.resume();
+      // Unlock audio from the user gesture. Text and browser voice still work
+      // if this browser cannot create an AudioContext.
+      try{
+        const context=new AudioContext();ctx.current=context;
+        void context.resume().catch(()=>{});
+      }catch{/* AudioContext unavailable */}
       const sid=crypto.randomUUID();
       const text=language.current==='en'
         ? 'Hello, this is CarePlus Hospital in Patna. How can I help you today?'
         : 'केयर प्लस अस्पताल में आपका स्वागत है। मैं आपकी कैसे मदद कर सकती हूँ?';
-      const [res]=await Promise.all([post('call',{
-        session:sid,greeting:true,text,voice:activeVoice,speed
-      },request.signal),ready]);
+      // Establish the session before requesting audio. A slow synthesizer
+      // must not block the call or prevent the greeting appearing as text.
+      const res=await post('call',{session:sid},request.signal);
       if(opening.current!==request)return;
-      const hasAudio=res.headers.get('Content-Type')?.startsWith('audio/');
-      const audio=hasAudio ? await res.arrayBuffer() : null;
-      const label=hasAudio ? sid.slice(0,8) : (await res.json()).session;
+      const label=(await res.json()).session;
       if(opening.current!==request)return;
       if(!label)throw Error('Invalid call response');
       session.current=sid;
@@ -444,16 +507,11 @@ export function useVoiceCall(){
       otpError('');
       setSms([]);
       error(Recognition?'':'Use Chrome for voice input. Text is available.');
-      if(audio){
-        lastReply.current=text;
-        message('assistant',text);
-        busy.current=true;
-        await playReply(audio,id);
-      }
-      if(opening.current!==request)return;
       live.current=true;
       setStatus('active');
-      listen();
+      lastReply.current=text;
+      message('assistant',text);
+      void sendTextTurn(text,undefined,true);
     }catch{
       if(opening.current!==request)return;
       endCall();
@@ -480,6 +538,7 @@ export function useVoiceCall(){
     if(busy.current&&!allowInterrupt.current)pause();else listen();
   }
   return {connectionNote,emailPreview,activeVoice,context,deposit,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
+    browserVoice,browserVoiceSupported,toggleBrowserVoice,
     transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,
     providerInfo:{stt:'browser-speech',tts:'Kokoro'},speechRecognitionSupported:!!Recognition,
     startCall,endCall,toggleMode,sendTextTurn,voice,setVoice,speed,setSpeed,records,

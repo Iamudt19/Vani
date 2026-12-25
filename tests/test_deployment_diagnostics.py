@@ -1,0 +1,69 @@
+"""Offline regressions for public information routing and config checks."""
+
+import importlib.util
+import sys
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "server" / "voice"))
+import care
+import front_call
+
+spec = importlib.util.spec_from_file_location("config_check", ROOT / "scripts" / "check_deployment_config.py")
+config_check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(config_check)
+
+
+class FakeConnection:
+    def select(self, table, columns=None, **kwargs):
+        if table == "hospital":
+            return [("Hospital", "Test Hospital"), ("Location", "Test City")]
+        raise AssertionError(f"Unexpected table: {table}")
+
+
+class PublicInformationTests(unittest.TestCase):
+    def test_nested_information_answer_reuses_outer_connection(self):
+        openings = []
+
+        @contextmanager
+        def open_connection():
+            openings.append(1)
+            yield FakeConnection()
+
+        with patch.object(care, "connect", open_connection), patch.object(care.storage, "backend", return_value="mongodb"):
+            result = front_call.answer("", "your name")
+        self.assertIn("Test Hospital", result["reply"])
+        self.assertEqual(len(openings), 1)
+
+    def test_standalone_information_still_opens_connection(self):
+        @contextmanager
+        def open_connection():
+            yield FakeConnection()
+
+        with patch.object(care, "connect", open_connection), patch.object(care.storage, "backend", return_value="mongodb"):
+            self.assertIn("Test Hospital", care.answer("hello", readonly=True)["reply"])
+
+
+class ConfigCheckTests(unittest.TestCase):
+    def test_missing_and_invalid_values_do_not_leak_secrets(self):
+        errors, warnings = config_check.check_config(
+            {"VANI_STORAGE": "sqlite", "MONGODB_URI": "https://secret.example", "MONGODB_DATABASE": "vani"},
+            ["payments"],
+        )
+        self.assertTrue(errors)
+        self.assertNotIn("secret.example", str(errors + warnings))
+
+    def test_valid_atlas_format_and_optional_features(self):
+        errors, warnings = config_check.check_config(
+            {"VANI_STORAGE": "mongodb", "MONGODB_URI": "mongodb+srv://example.invalid/", "MONGODB_DATABASE": "vani"},
+            [],
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(warnings, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

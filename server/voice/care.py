@@ -1,5 +1,6 @@
 import datetime as dt
 import json, re, sqlite3, urllib.request
+from contextlib import nullcontext
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import storage
@@ -108,7 +109,7 @@ def match_doctor(docs,q):
     return doc
 
 
-def answer(question,previous='',readonly=False):
+def answer(question,previous='',readonly=False,connection=None):
     q=re.sub(r'[.,!?₹]','',question.lower()).replace('i c u','icu').replace('x-ray','xray').replace('x ray','xray')
     q=re.sub(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b",lambda m:str('zero one two three four five six seven eight nine ten'.split().index(m[0])),q)
     q=' '.join(q.split()).replace('i c u','icu').replace('m r i','mri')
@@ -117,7 +118,7 @@ def answer(question,previous='',readonly=False):
     source='MongoDB' if storage.backend() == 'mongodb' else 'SQLite'
     def say(msg,topic=''):
         return dict(reply=msg,topic=topic,source=source)
-    with connect() as c:
+    with (nullcontext(connection) if connection is not None else connect()) as c:
         writing=re.match(r'^(book|reserve|cancel|make|release|change|set|update|add)\b',q)
         if readonly and writing:
             return say('Please ask a hospital information question.')

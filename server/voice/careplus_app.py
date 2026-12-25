@@ -2,12 +2,12 @@ import io, wave, threading, json, os, mimetypes
 import subprocess, tempfile, time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from functools import lru_cache
 from kokoro_onnx import Kokoro
 import care, booking, services, desk, checkout, delivery
 import storage, waitlist
 import reminders
 import front_call
+from speech_queue import SpeechQueue, SpeechBusy, SpeechTimeout, SpeechFailed
 from dotenv import load_dotenv
 
 root = Path(__file__).resolve().parent
@@ -16,9 +16,10 @@ web = root.parents[1] / "web/call/dist"
 public = bool(os.getenv('PORT') or os.getenv('RENDER'))
 if os.getenv('VANI_DB'):
     care.db = Path(os.environ['VANI_DB'])
-care.setup()
-booking.setup()
-desk.setup()
+if os.getenv('VANI_SKIP_STARTUP_SETUP') != '1':
+    care.setup()
+    booking.setup()
+    desk.setup()
 def load_speech_engine():
     model = str(root / 'voice.onnx')
     voices = str(root / 'voices.bin')
@@ -48,22 +49,25 @@ def speech(text, voice, speed):
                             '-o', str(path), '--file-format=WAVE', '--data-format=LEI16@22050'],
                            input=text.encode('utf-8'), check=True, timeout=25)
             return path.read_bytes()
-    requested = time.monotonic()
     with lock:
-        started = time.monotonic()
         if voice=='soft_warm':
             style=.55*synth.get_voice_style('af_nicole')+.45*synth.get_voice_style('af_bella')
         else: style=voice
         samples, rate = synth.create(text, voice=style, speed=speed, lang='hi' if voice.startswith('h') else 'en-us')
-        if public:
-            print(f'Voice queue {started-requested:.2f}s, synthesis {time.monotonic()-started:.2f}s', flush=True)
     buf = io.BytesIO()
     with wave.open(buf, 'wb') as out:
         out.setparams((1, 2, rate, 0, 'NONE', ''))
         out.writeframes((samples.clip(-1,1)*32767).astype('<i2').tobytes())
     return buf.getvalue()
 
-cached_speech = lru_cache(maxsize=32)(speech)
+def report_speech(queue_seconds, synthesis_seconds):
+    if public:
+        print(f'Voice queue {queue_seconds:.2f}s, synthesis {synthesis_seconds:.2f}s', flush=True)
+
+
+# Identical in-flight requests share one result. Native inference stays
+# serialized to avoid unsafe concurrent use of the same ONNX session.
+speech_queue = SpeechQueue(speech, report=report_speech)
 class Handler(BaseHTTPRequestHandler):
     def send(self,data,mime,status=200):
         self.send_response(status)
@@ -71,7 +75,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','no-store')
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The client cancelled while synthesis was in progress.
 
     def payload(self,obj,status=200):
         # /api/records is a map of table names to row arrays; metadata belongs
@@ -237,8 +244,15 @@ class Handler(BaseHTTPRequestHandler):
                 text,voice,speed=data['text'],data['voice'],data['speed']
                 if voice not in ('kn_soumya','af_heart','am_michael','hf_alpha','hm_omega','soft_warm','af_nicole','af_bella','af_sarah') or speed not in (.8,.85,.9,1) or not isinstance(text,str) or not 0<len(text)<=600:
                     return self.send_error(400)
-                render=speech if data.get('mode')=='naive' else cached_speech
-                return self.send(render(text,voice,speed),'audio/wav')
+                try:
+                    audio=speech_queue.render(text,voice,speed,cache=data.get('mode')!='naive')
+                except SpeechBusy:
+                    return self.payload(dict(error='Voice is busy. Please retry or use text.'),503)
+                except SpeechTimeout:
+                    return self.payload(dict(error='Voice timed out. Please retry or use text.'),504)
+                except SpeechFailed:
+                    return self.payload(dict(error='Voice is unavailable. Please use text.'),503)
+                return self.send(audio,'audio/wav')
             self.send_error(404)
         except (ValueError,TypeError,KeyError):
             self.send_error(400)

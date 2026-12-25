@@ -45,6 +45,7 @@ export function App() {
     toggleMode,
     sendTextTurn,
     submitKeypadOtp,
+    browserVoice,browserVoiceSupported,toggleBrowserVoice,
   } = useVoiceCall();
 
   const [draft, setDraft] = useState("");
@@ -261,6 +262,7 @@ export function App() {
               {[.8,.85,.9,1].map(n=><option key={n} value={n}>{n}×</option>)}</select></label>
             <button className="btn-chip" disabled={waiting||connecting} onClick={previewVoice}>{preview||(isLive?"Replay":"Preview voice")}</button>
             <label><input type="checkbox" checked={barge} onChange={toggleBarge}/> Voice interruptions</label>
+            {browserVoiceSupported&&<label><input type="checkbox" checked={browserVoice} onChange={toggleBrowserVoice}/> Browser voice (may process text online)</label>}
           </div>
           {context.length>0&&<div className="context-strip">{context.map((c,i)=><span className="context-chip" key={i}>{c}</span>)}</div>}
           <details className="rules-card">
