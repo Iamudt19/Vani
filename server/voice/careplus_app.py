@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 root = Path(__file__).resolve().parent
 load_dotenv(root.parents[1]/".env")
 web = root.parents[1] / "web/call/dist"
+public = bool(os.getenv('PORT') or os.getenv('RENDER'))
 if os.getenv('VANI_DB'):
     care.db = Path(os.environ['VANI_DB'])
 care.setup()
@@ -22,6 +23,8 @@ lock = threading.Lock()
 
 
 def speech(text, voice, speed):
+    if voice == 'kn_soumya' and public:
+        voice = 'af_heart'
     if voice == 'kn_soumya':
         # Feed text through stdin, not command arguments or a persistent recording.
         with lock, tempfile.TemporaryDirectory() as directory:
@@ -58,8 +61,19 @@ class Handler(BaseHTTPRequestHandler):
             obj=dict(obj,storage='MongoDB' if storage.backend()=='mongodb' else 'SQLite')
         self.send(json.dumps(obj).encode(),'application/json',status)
 
+    def do_HEAD(self):
+        if self.path in ('/', '/health'):
+            self.send_response(200)
+            self.end_headers()
+        else:
+            self.send_error(404)
+
     def do_GET(self):
         path=self.path.split('?')[0]
+        if path=='/health' or (public and path=='/'):
+            return self.payload({'ready':True})
+        if public and path!='/api/queue-count':
+            return self.send_error(404)
         if path=='/api/phone/state':
             from urllib.request import Request, build_opener, ProxyHandler
             try:
@@ -100,6 +114,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send(file.read_bytes(),mimetypes.guess_type(file.name)[0] or 'application/octet-stream')
 
     def do_POST(self):
+        if public and self.path not in ('/api/call','/api/end','/api/ask','/api/voice'):
+            return self.send_error(404)
         if self.headers.get_content_type()!='application/json':
             return self.send_error(415)
         try:
@@ -110,6 +126,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data,dict):return self.send_error(400)
             sid=data.get('session','')
             if not isinstance(sid,str) or len(sid)>80:return self.send_error(400)
+            if public and self.path in ('/api/call','/api/end'):
+                return self.payload(dict(session=desk.token(sid)[:8]))
             if self.path in ('/api/reminders','/api/reminders/respond'):
                 try:
                     if self.path=='/api/reminders':
@@ -159,6 +177,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_error(400)
                 lang=data.get('lang','en')
                 if lang not in ('en','hi','hinglish'):return self.send_error(400)
+                if public:
+                    # The local booking and staff workflows share simulated identities.
+                    answer=care.answer(q, readonly=True)
+                    return self.payload(dict(reply=answer['reply'],topic=answer.get('topic',''),
+                                             source=answer['source'],smsEnabled=False))
                 inbox_id=data.get('reminderMailbox')
                 if inbox_id is not None:reminders.mailbox(inbox_id)
                 telephone=data.get('channel')=='sip-demo'
@@ -200,6 +223,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400)
 
 if __name__=='__main__':
-    threading.Thread(target=reminders.watch,daemon=True).start()
-    if checkout.enabled():threading.Thread(target=checkout.watch,daemon=True).start()
-    ThreadingHTTPServer(('127.0.0.1',int(os.getenv('VANI_PORT','8770'))),Handler).serve_forever()
+    if not public:
+        threading.Thread(target=reminders.watch,daemon=True).start()
+        if checkout.enabled():threading.Thread(target=checkout.watch,daemon=True).start()
+    host = '0.0.0.0' if public else '127.0.0.1'
+    port = int(os.getenv('PORT') or os.getenv('VANI_PORT','8770'))
+    print(f'Listening on {host}:{port}', flush=True)
+    ThreadingHTTPServer((host,port),Handler).serve_forever()

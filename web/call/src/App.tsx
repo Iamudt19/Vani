@@ -262,13 +262,15 @@ export function App() {
           </details>
           {step==="payment-choice" && <div className="email-review" role="status">
             <strong>Booking confirmed. How would you like to pay?</strong>
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("WhatsApp")}>WhatsApp link to verified mobile</button>
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Email me the link")}>Email payment link</button>
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Pay at reception")}>Pay at reception</button>
           </div>}
           {step.startsWith("email") && <div className="email-review" role="status">
-            <strong>{emailPreview?"Send the test payment link to this address?":"Where should we email the payment link?"}</strong>
+            <strong>{emailPreview?"Confirm the address for your booking email after test payment":"Which email should receive your booking confirmation?"}</strong>
             {emailPreview && <><div>{emailPreview}</div>
-              <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("yes")}>Send email</button>
+              <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("yes")}>Send payment link</button>
+              <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("yes with feedback")}>Send link and email a feedback request after the call</button>
               <button className="btn-chip" disabled={waiting} onClick={()=>{setDraft(emailPreview);void sendTextTurn("change email")}}>Edit address</button></>}
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("skip")}>Skip email</button>
           </div>}
