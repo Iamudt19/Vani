@@ -112,8 +112,18 @@ def answer(question,previous='',readonly=False):
             return identity()
         if writing: c.execute('BEGIN IMMEDIATE')
         docs=c.select('doctors', None).fetchall()
-        aliases=['heart|cardio','neuro|brain','physician|general doctor','pediatric|paediatric|child','ortho|bone']
-        doc=next((d for d,a in zip(docs,aliases) if re.search(a+'|'+d[1].lower(),q)),None)
+        aliases = {
+            'D01':'heart|cardio', 'D02':'neuro|brain', 'D03':'physician|general doctor',
+            'D04':'pediatric|paediatric|child', 'D05':'ortho|bone',
+            'D06':'skin|dermatology', 'D07':'eye|ophthalmology', 'D08':'ear|nose|throat|ent',
+            'D09':'dental|tooth|teeth', 'D10':'lung|lungs|pulmonology',
+            'D11':'stomach|gastroenterology', 'D12':'diabetes|endocrinology',
+            'D13':'urology|bladder', 'D14':'kidney|nephrology', 'D15':'gynaecologist|gynecology',
+        }
+        doc=next((d for d in docs if re.search(r"\b"+re.escape(d[1].lower())+r"(?:'s|s)?\b",q)),None)
+        if not doc and not re.search('department|hours|open|close|kidney function',q):
+            doc=next((d for d in docs if d[2].lower() in q or
+                      re.search(r'\b(?:'+aliases.get(d[0],r'(?!)')+r')\b',q)),None)
         kind=next((k for k in ('ICU','General','Private','Emergency') if k.lower() in q),None)
         if writing:
             if 'bed' in q or 'room' in q:
@@ -142,8 +152,20 @@ def answer(question,previous='',readonly=False):
             return say(f"{len(upcoming)} upcoming confirmed reservation{'s' if len(upcoming)!=1 else ''}. Next is {first['bed']} from {booking.display(first['arrival'])} to {booking.display(first['departure'])}.")
         import labs
         test=labs.identify(q)
+        if not writing and not doc and has('cost|price|fee|charge|how much|rate|combined'):
+            prices=dict(c.select('services', None))
+            terms=re.sub(r'\blipid profile\b','lipid panel',q)
+            terms=re.sub(r'\blft\b','liver function test',terms)
+            terms=re.sub(r'\bkft\b','kidney function test',terms)
+            matches=[name for name in prices if re.search(r'\b'+re.escape(name.lower().replace('-',''))+r'\b',terms)]
+            if matches and not has(r'\band\b|combined'):
+                return say(f'{matches[0]} costs {prices[matches[0]]} rupees.','services')
+            if len(matches)>1:
+                return say(' and '.join(matches)+f'. Total cost is {sum(prices[k] for k in matches)} rupees.','services')
         if test and has('cost|price|fee|charge|how much') and not has(' and |combined'):
-            fee=c.select('services', ['rupees'], where={'name': {'$eq': test}}).fetchone()[0]
+            if test not in prices:
+                return say(f'No price is listed for {test}.','services')
+            fee=prices[test]
             return say(f'{test} costs {fee} rupees.')
         if has('lab bookings|lab appointments|lab tests booked'):
             total=c.select('labs', ['count(*)'], where={'status': {'$eq': 'Confirmed'}}).fetchone()[0]
@@ -155,7 +177,7 @@ def answer(question,previous='',readonly=False):
         elif doc or has('doctor|specialist|who works|who is working'): topic='doctors'
         elif has('bed|room|vacan|occupied|occupancy|filled|empty|free|taken|up for grabs') or (previous in ('beds','used','free') and 'available' in q): topic='beds'
         elif has(r'\bpatients?\b|how many inpatients'): topic='patients'
-        elif has('department|pharmacy|pathology|lab|radiology|billing|icu|emergency') or ('blood test' in q and (hour(q)!=None or has('when|time'))): topic='departments'
+        elif has('department|pharmacy|pathology|lab|radiology|billing|icu|emergency|physiotherapy|dermatology|ophthalmology|dental') or ('blood test' in q and (hour(q)!=None or has('when|time'))): topic='departments'
         elif has('blood test|xray|ecg|ultrasound|mri|ct scan|ambulance'): topic='services'
         elif has('hospital|open|close|closing|lunch|visit|registration|located|opd|address|timing|when should i come'): topic='hospital'
         elif previous and (date or has(r'^(which ones?|available|how many|what about (now|today|tomorrow))$')): topic=previous
