@@ -19,6 +19,38 @@
     {
       "source": "/api/end",
       "destination": "https://vani-rfih.onrender.com/api/end"
+    },
+    {
+      "source": "/api/session",
+      "destination": "https://vani-rfih.onrender.com/api/session"
+    },
+    {
+      "source": "/api/create-order",
+      "destination": "https://vani-rfih.onrender.com/api/create-order"
+    },
+    {
+      "source": "/api/verify-payment",
+      "destination": "https://vani-rfih.onrender.com/api/verify-payment"
+    },
+    {
+      "source": "/api/payment-status",
+      "destination": "https://vani-rfih.onrender.com/api/payment-status"
+    },
+    {
+      "source": "/api/payment",
+      "destination": "https://vani-rfih.onrender.com/api/payment"
+    },
+    {
+      "source": "/api/reminders",
+      "destination": "https://vani-rfih.onrender.com/api/reminders"
+    },
+    {
+      "source": "/api/reminders/respond",
+      "destination": "https://vani-rfih.onrender.com/api/reminders/respond"
+    },
+    {
+      "source": "/api/notify",
+      "destination": "https://vani-rfih.onrender.com/api/notify"
     }
   ]
 }

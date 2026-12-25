@@ -1,0 +1,4 @@
+# Optional HTTP speech adapter extras; no provider is enabled by installing this.
+# VANI_TTS_MODE=cartesia|elevenlabs AND VANI_ALLOW_EXTERNAL_TTS=true are required.
+-r requirements-server.txt
+websockets>=14,<18

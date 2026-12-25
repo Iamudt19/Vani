@@ -41,7 +41,7 @@ export default function WhatsAppContact() {
     }
     try {
       localStorage.setItem(STORAGE_KEY, next);
-      setNotice('Hospital number saved in this browser.');
+      setNotice('Chat number saved. Bot activation requires a WhatsApp Business connection.');
     } catch {
       setNotice('Hospital number set for this visit. Browser storage is unavailable.');
     }
@@ -55,7 +55,7 @@ export default function WhatsAppContact() {
       <div className="whatsapp-contact-row">
         <div>
           <strong>Prefer WhatsApp?</strong>
-          <p>Chat with the hospital team. You review and send the message in WhatsApp.</p>
+          <p>Open the hospital’s WhatsApp chat. Automated replies require the hospital to connect Vani through WhatsApp Business.</p>
           {number && <span className="whatsapp-number">Hospital: +{number}</span>}
         </div>
         {number ? (
@@ -82,7 +82,7 @@ export default function WhatsAppContact() {
             <button type="submit" className="btn-whatsapp">Save number</button>
             <button type="button" className="btn-secondary" onClick={() => setEditing(false)}>Cancel</button>
           </div>
-          <p id="whatsapp-number-help">Use the hospital’s number, not the patient’s. This setting is saved only in this browser.</p>
+          <p id="whatsapp-number-help">Use the hospital’s number, not the patient’s. Saving it creates a chat link in this browser. It does not activate automated replies.</p>
           {error && <p className="whatsapp-error" role="alert">{error}</p>}
         </form>
       )}

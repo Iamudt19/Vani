@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import uuid
@@ -11,7 +12,7 @@ import uuid
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'server/voice'))
 sys.path.insert(0,str(ROOT/'scripts'))
-import care, booking, services, desk, delivery, checkout, storage
+import care, booking, services, desk, delivery, checkout, storage, front_call
 import reminders
 from migrate_mongodb import migrate
 from test_waitlist import WaitlistFlows
@@ -50,6 +51,49 @@ class MongoIntegration(unittest.TestCase):
         with care.connect() as c:
             self.assertEqual(len(booking.records(c)['beds']),11)
             self.assertEqual(len(desk.console(c)['reviews']),1)
+
+    def test_readonly_greetings_and_nested_information_do_not_write_guard(self):
+        before=self.db['_vani_meta'].find_one({'_id':'transaction_guard'})['version']
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            replies=list(pool.map(lambda _:care.answer('hello',readonly=True)['reply'],range(32)))
+        self.assertTrue(all('CarePlus Hospital' in reply for reply in replies))
+        self.assertIn('CarePlus Hospital',front_call.answer('mongo-information','who is this')['reply'])
+        self.assertIn('400',front_call.answer('mongo-information','How much is an ECG?')['reply'])
+        after=self.db['_vani_meta'].find_one({'_id':'transaction_guard'})['version']
+        self.assertEqual(before,after)
+
+    def test_nested_query_reuses_transaction_and_readers_ignore_writer_guard(self):
+        before=self.db['_vani_meta'].find_one({'_id':'transaction_guard'})['version']
+        with care.connect() as outer:
+            # This previously opened an independent transaction and conflicted
+            # with the uncommitted global guard held by outer.
+            self.assertIn('CarePlus Hospital',front_call.respond(outer,{},'who is this'))
+            with concurrent.futures.ThreadPoolExecutor(4) as pool:
+                replies=list(pool.map(lambda _:care.answer('hello',readonly=True)['reply'],range(8)))
+            self.assertTrue(all('CarePlus Hospital' in reply for reply in replies))
+        self.assertEqual(self.db['_vani_meta'].find_one({'_id':'transaction_guard'})['version'],before+1)
+
+    def test_complete_callback_retries_after_real_write_conflict(self):
+        retried=threading.Event()
+        calls=[]
+        original_backoff=storage._backoff
+        def backoff(attempt,deadline):
+            retried.set()
+            return original_backoff(attempt,deadline)
+        def operation(connection):
+            calls.append(connection)
+            fee=connection.select('doctors',['fee'],{'id':'D01'}).fetchone()[0]
+            connection.update('doctors',{'fee':fee+1},{'id':'D01'})
+            return fee+1
+        with patch('storage._backoff',side_effect=backoff):
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                with care.connect() as owner:
+                    owner.update('doctors',{'fee':801},{'id':'D01'})
+                    pending=pool.submit(care.transact,operation,guards=[],max_attempts=30,timeout=5)
+                    self.assertTrue(retried.wait(2),'Expected a transient conflict against the disposable DB')
+                self.assertEqual(pending.result(timeout=6),802)
+        self.assertGreaterEqual(len(calls),2)
+        self.assertEqual(self.db.doctors.find_one({'id':'D01'})['fee'],802)
 
     def test_booking_confirmation_payment_and_restart(self):
         for text in ('Book a private bed','now','2 days','Example Patient','32'):

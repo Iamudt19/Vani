@@ -26,8 +26,8 @@ class WaitlistHTTP(unittest.TestCase):
         cls.environment.start()
         cls.clock=patch('care.now',return_value=dt.datetime(2026,12,21,8,tzinfo=ZoneInfo('Asia/Kolkata')))
         cls.clock.start()
-        with patch('kokoro_onnx.Kokoro'):
-            cls.app=importlib.import_module('careplus_app')
+        # Text API startup no longer imports optional voice models.
+        cls.app=importlib.import_module('careplus_app')
         care.db=Path(os.environ['VANI_DB'])
         care.setup();cls.app.booking.setup();cls.app.desk.setup()
         cls.http=cls.app.ThreadingHTTPServer(('127.0.0.1',0),cls.app.Handler)

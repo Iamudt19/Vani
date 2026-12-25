@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class RenderTest(unittest.TestCase):
     def test_public_routes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = dict(os.environ, PORT="0", VANI_STORAGE="sqlite",
+            env = dict(os.environ, PORT="0", VANI_STORAGE="sqlite", VANI_TTS_MODE="browser",
+                       VANI_PUBLIC_WORKFLOW="directory",
                        VANI_DB=str(Path(tmp) / "test.sqlite"))
             script = """
 import sys, types, runpy
@@ -63,13 +64,13 @@ http.server.ThreadingHTTPServer.server_activate = activate
                     check("GET", "/health", 200)
                     check("GET", "/api/queue-count", 200)
                     opening = {"session":"test","greeting":True,"text":"Hello","voice":"af_heart","speed":0.9}
-                    self.assertTrue(check("POST","/api/call",200,opening).startswith(b"RIFF"))
-                    self.assertTrue(check("POST","/api/voice",200,opening).startswith(b"RIFF"))
+                    self.assertEqual(json.loads(check("POST","/api/call",200,opening))['tts'],'browser')
+                    self.assertEqual(json.loads(check("POST","/api/voice",409,opening))['code'],'browser_tts')
                     self.assertIn("session",json.loads(check("POST","/api/call",200,{"session":"test"})))
                     for path in ("records", "desk", "storage", "phone/state"):
-                        check("GET", "/api/" + path, 404)
+                        check("GET", "/api/" + path, 403)
                     for path in ("staff", "manual", "payment", "reminders"):
-                        check("POST", "/api/" + path, 404)
+                        check("POST", "/api/" + path, 403, {})
                     reply = check("POST", "/api/ask", 200, {"question":"How much is an ECG?"})
                     self.assertIn("400", json.loads(reply)["reply"])
                 finally:

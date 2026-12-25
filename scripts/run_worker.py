@@ -1,0 +1,52 @@
+"""Run the durable CarePlus outbox, reconciliation and reminder worker.
+
+Initialize/import storage, then run scripts/upgrade_runtime.py before starting. --once is
+suitable for a scheduler; repeat invocations safely compete through DB leases.
+"""
+import argparse
+import logging
+import os
+from pathlib import Path
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT/'server'/'voice'))
+from dotenv import load_dotenv
+load_dotenv(ROOT/'.env')
+import durable_jobs
+import care
+import storage
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--once', action='store_true')
+    args = parser.parse_args()
+    care.db = Path(os.getenv('VANI_DB', str(care.db)))
+    if storage.backend() == 'mongodb':
+        db = storage.database()
+        if (not db['_vani_meta'].find_one({'_id': 'migration:careplus'})
+                or 'durable_jobs' not in db.list_collection_names()):
+            raise RuntimeError('Initialize and upgrade the database before starting the worker.')
+    else:
+        if not care.db.is_file():
+            raise RuntimeError('Choose an initialized database with VANI_DB before starting the worker.')
+        with care.connect(readonly=True) as c:
+            if not c.has_table('durable_jobs'):
+                raise RuntimeError('Run scripts/upgrade_runtime.py before starting the worker.')
+    while True:
+        try:
+            durable_jobs.run_once()
+        except Exception as error:
+            logging.error('Worker cycle failed (%s)', type(error).__name__)
+            if args.once:
+                raise SystemExit(1) from None
+        if args.once:
+            return
+        time.sleep(15)
+
+
+if __name__ == '__main__':
+    main()

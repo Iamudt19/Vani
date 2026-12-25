@@ -1,0 +1,6 @@
+# Text-only chatbot; no Kokoro/Whisper models required.
+python-dotenv>=1.0,<2
+razorpay==2.0.1
+requests>=2.32,<3
+pymongo>=4.10,<5
+tzdata>=2024.1

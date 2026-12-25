@@ -2,6 +2,7 @@ import datetime as dt
 import json, re, sqlite3, urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from contextlib import nullcontext
 import storage
 
 db = Path(__file__).with_name('careplus.sqlite')
@@ -9,8 +10,14 @@ days = 'Monday Tuesday Wednesday Thursday Friday Saturday Sunday'.split()
 def now():
     return dt.datetime.now(ZoneInfo('Asia/Kolkata'))
 
-def connect():
-    return storage.connect(db)
+def connect(readonly=False, guards=None):
+    return storage.connect(db, readonly=readonly, guards=guards)
+
+
+def transact(callback, *, guards=None, max_attempts=8, timeout=5.0):
+    """Replay database-only work on a fresh transaction after transient errors."""
+    return storage.run_transaction(db, callback, guards=guards,
+                                   max_attempts=max_attempts, timeout=timeout)
 
 def setup():
     if storage.backend() == 'mongodb':
@@ -108,7 +115,7 @@ def match_doctor(docs,q):
     return doc
 
 
-def answer(question,previous='',readonly=False):
+def answer(question,previous='',readonly=False,connection=None):
     q=re.sub(r'[.,!?₹]','',question.lower()).replace('i c u','icu').replace('x-ray','xray').replace('x ray','xray')
     q=re.sub(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b",lambda m:str('zero one two three four five six seven eight nine ten'.split().index(m[0])),q)
     q=' '.join(q.split()).replace('i c u','icu').replace('m r i','mri')
@@ -117,8 +124,9 @@ def answer(question,previous='',readonly=False):
     source='MongoDB' if storage.backend() == 'mongodb' else 'SQLite'
     def say(msg,topic=''):
         return dict(reply=msg,topic=topic,source=source)
-    with connect() as c:
-        writing=re.match(r'^(book|reserve|cancel|make|release|change|set|update|add)\b',q)
+    writing=re.match(r'^(book|reserve|cancel|make|release|change|set|update|add)\b',q)
+    owner = nullcontext(connection) if connection is not None else connect(readonly=readonly or not writing)
+    with owner as c:
         if readonly and writing:
             return say('Please ask a hospital information question.')
         def identity():

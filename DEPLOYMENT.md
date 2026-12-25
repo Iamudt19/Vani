@@ -1,5 +1,9 @@
 # Vani deployment and rollback
 
+For the CarePlus deployment on Render, Vercel and Atlas, use
+[the production deployment guide](PRODUCTION_DEPLOYMENT.md). The instructions
+below remain the original trusted LAN/Mac release workflow.
+
 ## Release target
 
 Run the current single-call demo on a trusted Mac and private Wi-Fi. The

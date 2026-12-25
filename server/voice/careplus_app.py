@@ -1,13 +1,9 @@
-import io, wave, threading, json, os, mimetypes
-import subprocess, tempfile, time
+import threading, json, os, mimetypes, time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from functools import lru_cache
-from kokoro_onnx import Kokoro
 import care, booking, services, desk, checkout, delivery
-import storage, waitlist
-import reminders
-import front_call
+import storage, waitlist, reminders, front_call, public_api
+from tts_runtime import SpeechRuntime, SpeechUnavailable
 from dotenv import load_dotenv
 
 root = Path(__file__).resolve().parent
@@ -16,60 +12,45 @@ web = root.parents[1] / "web/call/dist"
 public = bool(os.getenv('PORT') or os.getenv('RENDER'))
 if os.getenv('VANI_DB'):
     care.db = Path(os.environ['VANI_DB'])
-care.setup()
-booking.setup()
-desk.setup()
-def load_speech_engine():
-    model = str(root / 'voice.onnx')
-    voices = str(root / 'voices.bin')
-    if not public:
-        return Kokoro(model, voices)
-    import onnxruntime as ort
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 1
-    options.inter_op_num_threads = 1
-    options.add_session_config_entry('session.intra_op.allow_spinning', '0')
-    session = ort.InferenceSession(model, sess_options=options, providers=['CPUExecutionProvider'])
-    return Kokoro.from_session(session, voices)
+if public:
+    public_api.validate_config()
+if public and storage.backend() == 'mongodb':
+    # Normal startup must not seed, migrate, create indexes or overwrite data.
+    if not storage.database()['_vani_meta'].find_one({'_id':'migration:careplus'}):
+        raise RuntimeError('Initialize the database with the explicit migration command first.')
+    if public_api.workflow()=='booking' and 'durable_jobs' not in storage.database().list_collection_names():
+        raise RuntimeError('Run scripts/upgrade_runtime.py before enabling public bookings.')
+else:
+    care.setup(); booking.setup(); desk.setup()
+runtime = SpeechRuntime(root, public=public)
 
 
-synth = load_speech_engine()
-lock = threading.Lock()
+def ready():
+    try:
+        with care.connect(readonly=True) as c:
+            c.select('hospital', ['detail'], limit=1).fetchone()
+        return {'ready':True,'database':'available','tts':runtime.mode,
+                'voiceConfigured':runtime.diagnostics()['configured']}
+    except Exception:
+        return {'ready':False,'database':'unavailable','tts':runtime.mode}
 
 
-def speech(text, voice, speed):
-    if voice == 'kn_soumya' and public:
-        voice = 'af_heart'
-    if voice == 'kn_soumya':
-        # Feed text through stdin, not command arguments or a persistent recording.
-        with lock, tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'reply.wav'
-            subprocess.run(['/usr/bin/say', '-v', 'Soumya', '-r', str(round(165 * speed)),
-                            '-o', str(path), '--file-format=WAVE', '--data-format=LEI16@22050'],
-                           input=text.encode('utf-8'), check=True, timeout=25)
-            return path.read_bytes()
-    requested = time.monotonic()
-    with lock:
-        started = time.monotonic()
-        if voice=='soft_warm':
-            style=.55*synth.get_voice_style('af_nicole')+.45*synth.get_voice_style('af_bella')
-        else: style=voice
-        samples, rate = synth.create(text, voice=style, speed=speed, lang='hi' if voice.startswith('h') else 'en-us')
-        if public:
-            print(f'Voice queue {started-requested:.2f}s, synthesis {time.monotonic()-started:.2f}s', flush=True)
-    buf = io.BytesIO()
-    with wave.open(buf, 'wb') as out:
-        out.setparams((1, 2, rate, 0, 'NONE', ''))
-        out.writeframes((samples.clip(-1,1)*32767).astype('<i2').tobytes())
-    return buf.getvalue()
-
-cached_speech = lru_cache(maxsize=32)(speech)
 class Handler(BaseHTTPRequestHandler):
-    def send(self,data,mime,status=200):
+    def log_message(self, *_):
+        pass  # No bearer sessions, request payloads or provider errors in access logs.
+
+    def send(self,data,mime,status=200,headers=None):
         self.send_response(status)
         self.send_header('Content-Type',mime)
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','no-store')
+        self.send_header('X-Content-Type-Options','nosniff')
+        origin=self.headers.get('Origin','')
+        allowed=os.getenv('VANI_ALLOWED_ORIGINS','https://vani-sepia-five.vercel.app').split(',')
+        if origin in [value.strip() for value in allowed]:
+            self.send_header('Access-Control-Allow-Origin',origin)
+            self.send_header('Vary','Origin')
+        for name,value in (headers or {}).items():self.send_header(name,value)
         self.end_headers()
         self.wfile.write(data)
 
@@ -87,12 +68,21 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def do_OPTIONS(self):
+        self.send(b'', 'text/plain', 204, {'Access-Control-Allow-Methods':'POST, GET, OPTIONS',
+                                          'Access-Control-Allow-Headers':'Content-Type, Authorization'})
+
     def do_GET(self):
         path=self.path.split('?')[0]
         if path=='/health' or (public and path=='/'):
-            return self.payload({'ready':True})
-        if public and path!='/api/queue-count':
-            return self.send_error(404)
+            return self.payload({'alive':True})
+        if path=='/ready':
+            state=ready()
+            return self.payload(state,200 if state['ready'] else 503)
+        if public and path=='/api/queue-count' and not public_api.admin(self.headers):
+            return self.payload({'count':0,'available':False})
+        if public and not public_api.admin(self.headers):
+            return self.payload({'error':'Staff authorization required.'},403)
         if path=='/api/phone/state':
             from urllib.request import Request, build_opener, ProxyHandler
             try:
@@ -133,22 +123,79 @@ class Handler(BaseHTTPRequestHandler):
         self.send(file.read_bytes(),mimetypes.guess_type(file.name)[0] or 'application/octet-stream')
 
     def do_POST(self):
-        if public and self.path not in ('/api/call','/api/end','/api/ask','/api/voice'):
-            return self.send_error(404)
+        webhook=self.path=='/api/razorpay/webhook'
+        patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/voice',
+                        '/api/create-order','/api/verify-payment','/api/payment-status','/api/payment',
+                        '/api/reminders','/api/reminders/respond','/api/notify')
+        staff=public_api.admin(self.headers) if public else True
+        if public and not webhook and self.path not in patient_routes and not staff:
+            return self.payload({'error':'Staff authorization required.'},403)
+        origin=self.headers.get('Origin','')
+        allowed=[value.strip() for value in os.getenv('VANI_ALLOWED_ORIGINS','https://vani-sepia-five.vercel.app').split(',')]
+        if public and origin and origin not in allowed and not webhook:
+            return self.payload({'error':'Origin not permitted.'},403)
         if self.headers.get_content_type()!='application/json':
             return self.send_error(415)
         try:
             size=int(self.headers.get('Content-Length','0'))
-            if not 0<size<=8192:
+            if not 0<size<=(65536 if webhook else 8192):
                 return self.send_error(400)
-            data=json.loads(self.rfile.read(size))
+            raw=self.rfile.read(size)
+            if webhook:
+                try:return self.payload(checkout.webhook(raw,self.headers.get('X-Razorpay-Signature',''),self.headers.get('X-Razorpay-Event-Id')),202)
+                except checkout.RazorpayAuthError:return self.payload({'error':'Webhook is not configured.'},503)
+                except PermissionError:return self.payload({'error':'Invalid webhook signature.'},401)
+                except RuntimeError:return self.payload({'error':'Webhook is not configured.'},503)
+            data=json.loads(raw)
             if not isinstance(data,dict):return self.send_error(400)
+            if self.path=='/api/session':
+                if not public_api.permit('new:'+self.client_address[0],count=30,seconds=60):
+                    return self.payload({'error':'Too many sessions. Please wait.'},429)
+                return self.payload(public_api.new_session(data.get('mailbox')))
             sid=data.get('session','')
             if not isinstance(sid,str) or len(sid)>80:return self.send_error(400)
+            production=public and public_api.workflow()=='booking'
+            if production and not staff and not public_api.valid_session(sid):
+                return self.payload({'error':'Session expired. Start a new call.'},401)
+            if public and not public_api.permit('turn:'+sid,count=60,seconds=60):
+                return self.payload({'error':'Too many requests. Please wait.'},429)
+            if public and not public_api.permit('ip:'+self.client_address[0],count=180,seconds=60):
+                return self.payload({'error':'Too many requests. Please wait.'},429)
+            if production:
+                # Reminder mailboxes are derived from the authenticated session;
+                # caller-supplied mailbox IDs never grant access to another inbox.
+                import uuid
+                mailbox=str(uuid.UUID(sid.split('.',1)[0]))
+                data['mailbox']=mailbox
+                data['reminderMailbox']=mailbox
+            if public and not production and self.path in ('/api/payment','/api/create-order','/api/verify-payment','/api/payment-status','/api/reminders','/api/reminders/respond','/api/notify'):
+                return self.payload({'error':'Bookings and payments are disabled in directory mode.'},403)
             opening = public and self.path == '/api/call' and data.get('greeting') is True
             if public and not opening and self.path in ('/api/call','/api/end'):
-                if self.path=='/api/end':front_call.end(sid)
-                return self.payload(dict(session=desk.token(sid)[:8]))
+                if self.path=='/api/end':
+                    front_call.end(sid)
+                    if production:
+                        booking.end(sid)
+                        desk.call(sid,'end')
+                return self.payload(dict(session=desk.token(sid)[:8],tts=runtime.mode,browserSpeechAllowed=runtime.browser_speech_allowed))
+            if self.path=='/api/notify':
+                import notifications,payment_email
+                ref,channel=data.get('reference'),data.get('channel')
+                if data.get('consent') is not True or channel not in ('email','sms','whatsapp'):
+                    return self.payload({'error':'Choose a channel and explicitly allow delivery.'},400)
+                destination=data.get('destination')
+                if channel=='email' and not payment_email.address(destination or ''):
+                    return self.payload({'error':'Enter a valid email address.'},400)
+                if channel!='email':
+                    with care.connect(readonly=True) as c:
+                        checkout.get(c,ref,desk.token(sid))
+                        active=services.existing(c,ref)
+                        if not active or not delivery.verified(c,sid,active['mobile']):
+                            return self.payload({'error':'Verify the booking mobile before requesting delivery.'},403)
+                        destination=active['mobile']
+                channel_name={'email':'Email','sms':'SMS','whatsapp':'WhatsApp'}[channel]
+                job=care.transact(lambda c: notifications.queue_link(c,ref,desk.token(sid),channel_name,destination),guards=[])
+                return self.payload({'queued':True,'job':job,'message':'Delivery queued; not yet sent.'},202)
             if self.path in ('/api/reminders','/api/reminders/respond'):
                 try:
                     if self.path=='/api/reminders':
@@ -167,6 +214,8 @@ class Handler(BaseHTTPRequestHandler):
             actions={'/api/create-order':'order','/api/verify-payment':'verify','/api/payment-status':'status'}
             if self.path in actions or self.path=='/api/payment':
                 if self.path in actions:data['action']=actions[self.path]
+                if production and data.get('action') not in ('order','verify','status','link','counter'):
+                    return self.payload({'error':'Payment action not permitted.'},403)
                 try:return self.payload(desk.payment(sid,data))
                 except checkout.RazorpayAuthError:return self.payload(dict(error='Payment authentication failed.'),401)
                 except (KeyError,TypeError,ValueError):return self.payload(dict(error='Invalid payment details or signature.'),400)
@@ -199,10 +248,13 @@ class Handler(BaseHTTPRequestHandler):
                 lang=data.get('lang','en')
                 if lang not in ('en','hi','hinglish'):return self.send_error(400)
                 if public:
-                    # The local booking and staff workflows share simulated identities.
-                    answer=front_call.answer(sid,q) if lang=='en' else care.answer(q, readonly=True)
-                    return self.payload(dict(reply=answer['reply'],topic=answer.get('topic',''),
-                                             source=answer['source'],smsEnabled=False))
+                    started=time.monotonic()
+                    if public_api.private_question(q):
+                        return self.payload(booking.result('Please contact reception for patient records.'))
+                    answer=(public_api.answer(sid,q,topic,lang,data.get('reminderMailbox')) if production else
+                            front_call.answer(sid,q) if lang=='en' else care.answer(q, readonly=True))
+                    answer['responseMs']=round((time.monotonic()-started)*1000,2)
+                    return self.payload(answer)
                 inbox_id=data.get('reminderMailbox')
                 if inbox_id is not None:reminders.mailbox(inbox_id)
                 telephone=data.get('channel')=='sip-demo'
@@ -237,11 +289,27 @@ class Handler(BaseHTTPRequestHandler):
                 text,voice,speed=data['text'],data['voice'],data['speed']
                 if voice not in ('kn_soumya','af_heart','am_michael','hf_alpha','hm_omega','soft_warm','af_nicole','af_bella','af_sarah') or speed not in (.8,.85,.9,1) or not isinstance(text,str) or not 0<len(text)<=600:
                     return self.send_error(400)
-                render=speech if data.get('mode')=='naive' else cached_speech
-                return self.send(render(text,voice,speed),'audio/wav')
+                if opening and production:desk.call(sid,'start')
+                if opening and runtime.mode in ('browser','text'):
+                    return self.payload(dict(session=desk.token(sid)[:8],reply=text,tts=runtime.mode,
+                                             browserSpeechAllowed=runtime.browser_speech_allowed))
+                try:
+                    rendered=runtime.render(text,voice,speed,cache=data.get('mode')!='naive')
+                except SpeechUnavailable as exc:
+                    if opening:
+                        return self.payload(dict(session=desk.token(sid)[:8],reply=text,tts='text',
+                                                 browserSpeechAllowed=False,voiceError=str(exc)))
+                    return self.payload(dict(error=str(exc),code=exc.code,tts=runtime.mode,
+                                             browserSpeechAllowed=runtime.browser_speech_allowed),exc.status)
+                return self.send(rendered.audio,'audio/wav',headers={'Server-Timing':rendered.server_timing})
             self.send_error(404)
         except (ValueError,TypeError,KeyError):
             self.send_error(400)
+        except storage.TransactionRetryExhausted as exc:
+            self.payload({'error':'Database busy. Check booking or payment status before retrying.',
+                          'outcomeUnknown':exc.outcome_unknown},503)
+        except Exception:
+            self.payload({'error':'A required service is temporarily unavailable. Please try again later.'},503)
 
 if __name__=='__main__':
     if not public:

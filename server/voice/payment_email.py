@@ -36,7 +36,7 @@ def settings():
     # Read local changes at booking time so initial setup doesn't interrupt a call.
     values=dotenv_values(Path(__file__).resolve().parents[2]/'.env')
     def setting(name):
-        return (os.getenv(name) or values.get(name) or '').strip()
+        return (os.environ[name] if name in os.environ else values.get(name) or '').strip()
     return setting('GMAIL_ADDRESS'),setting('GMAIL_APP_PASSWORD').replace(' ','')
 
 
@@ -101,7 +101,7 @@ def route(owner,q,lang,sid=None):
             row=c.select('desk_payments', ['reference'], where={'token': {'$eq': owner}}, order=[('_order', -1)], limit=1).fetchone()
             if row:
                 ref=current[0] if current else row[0]
-                selected=c.update('desk_payments', {'preference': 'Reception'}, {'$and': [{'$and': [{'reference': {'$eq': ref}}, {'token': {'$eq': owner}}]}, {'state': {'$eq': 'Pending'}}]}).rowcount
+                selected=c.update('desk_payments', {'preference': 'Reception', 'booking_state': 'pay_at_counter', 'hold_until': None}, {'$and': [{'$and': [{'reference': {'$eq': ref}}, {'token': {'$eq': owner}}]}, {'state': {'$eq': 'Pending'}}]}).rowcount
                 if selected:
                     clear(owner)
                     return booking.result('Of course. Your booking is confirmed. You can pay at reception when you arrive.' if en else 'ठीक है। आपकी बुकिंग पक्की है। आप आने पर रिसेप्शन पर भुगतान कर सकते हैं।',receptionReference=ref)

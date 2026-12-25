@@ -11,9 +11,17 @@ const format = new Intl.DateTimeFormat('en-IN', {
 });
 
 async function request(route:string, body:object, signal?:AbortSignal) {
+  let session='';
+  if(!import.meta.env.DEV){
+    const result=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({mailbox:reminderMailbox()}),signal});
+    const payload=await result.json();
+    if(!result.ok)throw Error(payload.error||'Could not open the reminder inbox.');
+    session=payload.session;
+  }
   const response = await fetch('/api/reminders'+route, {
     method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({...body, mailbox:reminderMailbox()}), signal,
+    body:JSON.stringify({...body, session, mailbox:reminderMailbox()}), signal,
   });
   const data = await response.json();
   if (!response.ok) throw Error(data.error || 'Reminders are unavailable. Please retry.');

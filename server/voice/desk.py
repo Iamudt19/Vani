@@ -278,8 +278,10 @@ def payment_question(sid,q,lang):
             if result['paid']:reply=f"{ref}. {result['message']}"
             elif result['state']=='Pending':
                 reply=('Payment is pending. You chose to pay at reception.' if result.get('preference')=='Reception'
-                       else 'Payment is still pending. Your booking is confirmed. You can use the link or pay at reception.')
-            elif result['state']=='Expired':reply='The payment link has expired. You can pay at reception.'
+                       else 'Payment is pending. Your slot is temporarily held while awaiting online payment.'
+                       if result.get('booking_state') in ('held','awaiting_payment')
+                       else 'Payment is still pending. Your reservation is saved; you can choose online payment or pay at reception.')
+            elif result['state']=='Expired':reply=result['message']
             if result['state']=='Pending' and re.search('how much',q,re.I):
                 reply=f"The online deposit is {result['amount']} rupees. You can also pay at reception."
             if not en:

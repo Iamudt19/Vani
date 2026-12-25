@@ -48,9 +48,7 @@ def events(c,now):
         yield dict(service='Ambulance',id=key,bed=v,type=a+' → '+b,patient=p,arrival=t,departure=end,status='Confirmed')
 
 def identify(c,q):
-    for doc,alias in zip(c.select('doctors', None, order=[('id', 1)]),
-                         ['heart|cardio','brain|neuro','general physician|general doctor','child|pediatric|paediatric','bone|ortho']):
-        if doc[1].lower() in q or re.search(alias,q): return doc
+    return care.match_doctor(c.select('doctors', None, order=[('id', 1)]).fetchall(),q)
 
 def reference(q):
     m=re.search(r'\b(van|trip|lab|a)\s*-?\s*(\d[\d ]*)',q)
@@ -162,6 +160,8 @@ def route(c,sid,d,q,approved=None):
             d=dict(service='Doctor',action='book',step='doctor')
         else:return None
         if not sid:return booking.result('Start a voice call first.')
+        preferred=care.date_for(q)
+        if preferred:d['preferred_day']=str(preferred)
     elif q in ('cancel','stop','never mind','no','cancel booking','no thanks'):
         booking.cancel(c,sid)
         return booking.result('Stopped. No changes were made.')
@@ -231,9 +231,12 @@ def route(c,sid,d,q,approved=None):
         doc=identify(c,q)
         if not doc:return ask(step,'Which doctor or specialty? For example, Doctor Sharma or a heart specialist.')
         d.update(resource=doc[0],fee=doc[6])
+        if d.get('preferred_day') and not care.date_for(q):q+=' '+d['preferred_day']
         if not booking.parse_arrival(q) and not care.date_for(q):return times()
         step='time'
     if step=='time':
+        if d.get('preferred_day') and not care.date_for(q) and care.hour(q) is not None:
+            q=d['preferred_day']+' '+q
         if d.get('pickup_day') and not care.date_for(q) and care.hour(q)!=None and not re.search(r'\d{4}-\d{2}-\d{2}',q):
             q=d['pickup_day']+' '+q
         t=d.pop('requested_time',None) if q=='requested' else d.get('offer') if q in ('yes','yes please','ok','okay','next available') else booking.parse_arrival(q)

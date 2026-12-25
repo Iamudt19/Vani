@@ -1,15 +1,20 @@
 """Document CRUD shared by the CarePlus MongoDB and offline SQLite backends.
 
 MongoDB is the persistent store in Mongo mode; no SQLite mirror is used.
-Transactions acquire a shared guard before reading availability so competing
-callers cannot confirm overlapping reservations (including across processes).
+Read-only connections never open a transaction or acquire a write guard.
+Legacy booking transactions retain their shared guard until their overlap checks
+are migrated together to resource-specific coordination. Replayable database-only
+operations should use run_transaction, rather than relying on a context manager
+to replay a caller's code.
 """
 import os
 import atexit
 import json
 import sqlite3
 import time
+import random
 from functools import lru_cache
+from pathlib import Path
 
 SCHEMA = {
     'hospital': 'detail value',
@@ -37,7 +42,8 @@ SCHEMA = {
     'desk_calls': 'token started seen ended',
     'desk_events': 'id token at language service stage source reference latency',
     'desk_handoffs': 'id token at department reason priority owner status summary transfer',
-    'desk_payments': 'reference token amount state order_id link_id link_url payment_id paid_at sms_id link_ref sent_at preference notify_email receipt survey_opt_in feedback',
+    'desk_payments': 'reference token amount state order_id link_id link_url payment_id paid_at sms_id link_ref sent_at preference notify_email receipt survey_opt_in feedback booking_state hold_until provider_request lease_until last_error mode',
+    'durable_jobs': 'id kind payload state run_at attempts lease_until lease_token last_error created completed',
 }
 SCHEMA = {name: fields.split() for name, fields in SCHEMA.items()}
 PRIMARY = {name: fields[0] for name, fields in SCHEMA.items() if name != 'sms_limits'}
@@ -117,6 +123,8 @@ def ensure_mongo_schema(db):
     db.sms_limits.create_index([('recipient', 1), ('at', 1)])
     db.reminder_inboxes.create_index('mailbox')
     db.appointment_reminders.create_index([('reference', 1), ('start', 1)])
+    db.durable_jobs.create_index([('state', 1), ('run_at', 1)])
+    db.durable_jobs.create_index([('state', 1), ('lease_until', 1)])
     db['_vani_meta'].update_one({'_id': 'transaction_guard'}, {'$setOnInsert': {'version': 0}}, upsert=True)
 
 
@@ -165,12 +173,38 @@ def sql_filter(where):
     return ' AND '.join(parts) or '1', values
 
 
+class TransactionRetryExhausted(RuntimeError):
+    """Bounded transaction retry ended; commit outcomes may need reconciliation."""
+
+    def __init__(self, stage='transaction'):
+        self.stage = stage
+        self.outcome_unknown = stage == 'commit'
+        super().__init__('Database commit outcome is not yet known. Check the booking before trying again.'
+                         if self.outcome_unknown else 'Database is busy. Please try again shortly.')
+
+
+def _labelled(exc, label):
+    return bool(getattr(exc, 'has_error_label', lambda value: False)(label))
+
+
+def _backoff(attempt, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return False
+    time.sleep(min(remaining, random.uniform(.01, min(.4, .02 * 2 ** min(attempt, 5)))))
+    return time.monotonic() < deadline
+
+
 class SQLiteStore:
     is_mongo = False
 
-    def __init__(self, path):
-        self.conn = sqlite3.connect(path, timeout=15)
+    def __init__(self, path, readonly=False):
+        self.readonly = readonly
+        target = Path(path).resolve().as_uri() + '?mode=ro' if readonly else path
+        self.conn = sqlite3.connect(target, timeout=15, uri=readonly)
         self.conn.execute('PRAGMA foreign_keys=ON')
+        if readonly:
+            self.conn.execute('PRAGMA query_only=ON')
 
     def __enter__(self):
         return self
@@ -223,52 +257,96 @@ class SQLiteStore:
 class MongoStore:
     is_mongo = True
 
-    def __init__(self, db=None):
+    def __init__(self, db=None, readonly=False, guards=None, timeout=5.0, max_attempts=8,
+                 begin_attempts=None):
         self.db = db if db is not None else database()
         self.session = None
+        self.readonly = readonly
+        self.guards = ('transaction_guard',) if guards is None else tuple(sorted(set(guards)))
+        self.timeout = timeout
+        self.max_attempts = max_attempts
+        self.begin_attempts = max_attempts if begin_attempts is None else begin_attempts
 
     def __enter__(self):
-        from pymongo.errors import OperationFailure
+        from pymongo.errors import DuplicateKeyError
         from pymongo.read_concern import ReadConcern
         from pymongo.write_concern import WriteConcern
+        if self.readonly:
+            return self
+        # Resource guards must exist before the transaction snapshot. Creating
+        # one is idempotent; the transactional increment is the actual lock.
+        for guard in self.guards:
+            if guard != 'transaction_guard':
+                try:
+                    self.db['_vani_meta'].update_one({'_id': 'guard:' + guard},
+                        {'$setOnInsert': {'version': 0}}, upsert=True)
+                except DuplicateKeyError:
+                    pass
         self.session = self.db.client.start_session()
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + self.timeout
+        self.deadline = deadline
+        attempt = 0
         while True:
-            self.session.start_transaction(read_concern=ReadConcern('snapshot'), write_concern=WriteConcern('majority'))
             try:
-                self.db['_vani_meta'].update_one({'_id': 'transaction_guard'}, {'$inc': {'version': 1}}, session=self.session)
+                self.session.start_transaction(read_concern=ReadConcern('snapshot'), write_concern=WriteConcern('majority'))
+                for guard in self.guards:
+                    key = guard if guard == 'transaction_guard' else 'guard:' + guard
+                    self.db['_vani_meta'].update_one({'_id': key}, {'$inc': {'version': 1}}, session=self.session)
                 return self
-            except OperationFailure as exc:
-                if self.session.in_transaction:
-                    self.session.abort_transaction()
-                if not exc.has_error_label('TransientTransactionError') or time.monotonic() >= deadline:
+            except Exception as exc:
+                self._abort()
+                attempt += 1
+                if not _labelled(exc, 'TransientTransactionError'):
                     self.session.end_session()
                     raise
-                time.sleep(.02)
+                if attempt >= self.begin_attempts or not _backoff(attempt, deadline):
+                    self.session.end_session()
+                    raise TransactionRetryExhausted() from exc
             except BaseException:
+                self._abort()
                 self.session.end_session()
                 raise
 
+    def _abort(self):
+        if self.session is not None and self.session.in_transaction:
+            try:
+                self.session.abort_transaction()
+            except Exception:
+                # Preserve the original operation/commit error.
+                pass
+
     def __exit__(self, typ, value, traceback):
-        from pymongo.errors import PyMongoError
+        if self.readonly:
+            return False
         try:
             if typ:
-                if self.session.in_transaction:
-                    self.session.abort_transaction()
+                self._abort()
             else:
-                deadline = time.monotonic() + 15
+                deadline = self.deadline
+                attempt = 0
                 while True:
                     try:
                         self.session.commit_transaction()
                         break
-                    except PyMongoError as exc:
-                        if not exc.has_error_label('UnknownTransactionCommitResult') or time.monotonic() >= deadline:
+                    except Exception as exc:
+                        # An unknown result may already have committed. Retry
+                        # only this commit; never rerun the transaction body.
+                        if not _labelled(exc, 'UnknownTransactionCommitResult'):
+                            self._abort()
                             raise
+                        attempt += 1
+                        if attempt >= self.max_attempts or not _backoff(attempt, deadline):
+                            raise TransactionRetryExhausted('commit') from exc
         finally:
             self.session.end_session()
 
+    def _writable(self):
+        if self.readonly:
+            raise RuntimeError('Read-only connection cannot modify records')
+
     def execute(self, sql, args=()):
         if sql.strip().upper() == 'BEGIN IMMEDIATE':
+            self._writable()
             return Result()
         raise RuntimeError('SQL is unavailable in MongoDB mode; use document CRUD')
 
@@ -298,6 +376,7 @@ class MongoStore:
                 raise ValueError(f'Unknown {target} reference')
 
     def insert(self, table, values, ignore=False, replace=False):
+        self._writable()
         from pymongo import ReturnDocument
         values = document_values(table, values)
         primary = PRIMARY.get(table)
@@ -320,19 +399,61 @@ class MongoStore:
         return Result(rowcount=1, lastrowid=values.get('id', counter))
 
     def update(self, table, values, where):
+        self._writable()
         values = document_values(table, values)
         self.validate(table, values)
         result = self.db[table].update_many(where, {'$set': values}, session=self.session)
         return Result(rowcount=result.matched_count)
 
     def delete(self, table, where):
+        self._writable()
         return Result(rowcount=self.db[table].delete_many(where, session=self.session).deleted_count)
 
     def upsert(self, table, key, values, defaults=None):
+        self._writable()
         if self.select(table, ['1'], key, limit=1).fetchone():
             return self.update(table, values, key)
         return self.insert(table, {**(defaults or {}), **key, **values})
 
 
-def connect(path):
-    return MongoStore() if backend() == 'mongodb' else SQLiteStore(path)
+def connect(path, readonly=False, guards=None):
+    return MongoStore(readonly=readonly, guards=guards) if backend() == 'mongodb' else SQLiteStore(path, readonly=readonly)
+
+
+def run_transaction(path, callback, *, guards=None, max_attempts=8, timeout=5.0):
+    """Run and, when required, replay a complete database-only callback.
+
+    Do not perform payments, messaging, or other external side effects in the
+    callback: TransientTransactionError reruns it with a fresh snapshot. Values
+    mutated outside the database must be recreated inside each attempt. Unknown
+    commit results retry the same commit and never replay the callback.
+
+    A plain ``with connect(...)`` preserves rollback/commit semantics, but cannot
+    replay Python statements after its yield. Use this function when replay is
+    required. All writers of an overlapping resource must use the same guards;
+    retain the default guard until all participating writers are migrated.
+    """
+    if max_attempts < 1 or timeout <= 0:
+        raise ValueError('Transaction retries require positive attempts and timeout')
+    if backend() != 'mongodb':
+        with SQLiteStore(path) as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            return callback(connection)
+    deadline = time.monotonic() + timeout
+    for attempt in range(max_attempts):
+        try:
+            # Only one begin attempt here: the outer loop owns the entire retry
+            # budget, including failures acquiring guards.
+            with MongoStore(guards=guards, timeout=max(.001, deadline-time.monotonic()),
+                            max_attempts=max_attempts, begin_attempts=1) as connection:
+                return callback(connection)
+        except TransactionRetryExhausted as exc:
+            if exc.outcome_unknown:
+                raise
+            transient = exc
+        except Exception as exc:
+            if not _labelled(exc, 'TransientTransactionError'):
+                raise
+            transient = exc
+        if attempt + 1 >= max_attempts or not _backoff(attempt, deadline):
+            raise TransactionRetryExhausted() from transient

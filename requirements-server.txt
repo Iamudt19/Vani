@@ -1,0 +1,7 @@
+# Render text/browser-speech runtime. Kokoro and ONNX are optional local extras.
+python-dotenv>=1.0,<2
+razorpay==2.0.1
+requests>=2.32,<3
+pymongo>=4.10,<5
+twilio>=9,<10
+tzdata>=2024.1

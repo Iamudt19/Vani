@@ -199,15 +199,17 @@ def parse_arrival(q):
     arrival=dt.datetime.combine(date,dt.time(),now.tzinfo)+dt.timedelta(minutes=round(h*60))
     return int(arrival.timestamp()) if arrival>now else None
 
-def turn(sid,question,previous,lang='en'):
+def turn(sid,question,previous,lang='en',*,readonly=False):
     import language
-    with care.connect() as c:
+    with care.connect(readonly=True) as c:
         row=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
     state=json.loads(row[0]) if row else {}
     step=state.get('step','')
     normalized=language.normalize(question,'') if lang!='en' else question
     clean=' '.join(normalized.lower().translate(str.maketrans('','','.,!?')).split())
     clean=re.sub(r'^(?:okay |ok |wait |please |forget that |forget it |and |actually (?=forget |book |i want|can i))+(?=.+)','',clean)
+    if not step and clean in ('hello','hi','hey','namaste'):
+        return language.translate(care.answer('hello',readonly=True),lang)
     if not step and re.match(r'^(how many|how much|what|which|when|where|is there|are there|do you have) ',clean):
         return language.translate(care.answer(clean,previous,readonly=True),lang)
     if clean in ('can i book','i want to book','book','can i make a booking') and not step:
@@ -233,21 +235,22 @@ def turn(sid,question,previous,lang='en'):
         clean=language.normalize(question,step)
     elif lang!='en' and step in ('age','mobile','otp') and not info:
         clean=language.normalize(question,step)
-    r=process_turn(sid,clean,previous,lang,info)
+    r=process_turn(sid,clean,previous,lang,info,readonly=readonly)
     if r.pop('localized',False):
         r['detour']=True
         return r
     return language.translate(r,lang)
 
-def process_turn(sid,question,previous,lang='en',info=None):
+def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False):
     q=' '.join(question.lower().translate(str.maketrans('','','.,!?')).split()).replace('i c u','icu')
     words='zero one two three four five six seven eight nine ten eleven twelve'.split()
     q=re.sub(r'\b('+'|'.join(words)+r')\b',lambda m:str(words.index(m[0])),q)
     try:approved=delivery.approval(sid,q)
     except RuntimeError:
         return result('Twilio could not check the code. Try again shortly.',step='otp',localized=True)
-    with care.connect() as c:
-        c.execute('BEGIN IMMEDIATE')
+    normalized=q
+    def mutate(c):
+        q=normalized
         row=c.select('booking_calls', ['state', 'expires'], where={'session': {'$eq': sid}}).fetchone()
         expire(c)
         if row and row[1]<=stamp(): return result('Your session expired. Please start a new booking.')
@@ -270,7 +273,9 @@ def process_turn(sid,question,previous,lang='en',info=None):
         if d or (re.search(r'\b(book|reserve|need|want|booking)\b',q) and re.search(r'\b(bed|room)\b',q) and not re.search(r"\b(cancel|not|never|don't|dont)\b",q)):
             if not sid: return result('Start a voice call to book a bed.')
             return advance(c,sid,d or {'step':'type'},q,approved)
-    return care.answer(question,previous)
+    r=care.transact(mutate)
+    if r is not None:return r
+    return care.answer(question,previous,readonly=readonly)
 
 def advance(c,sid,d,q,approved=None):
     def ask(prefix='',**extra):

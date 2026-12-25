@@ -311,8 +311,7 @@ class CarePlusContractTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "server/voice"))
         # Keep tests offline and avoid loading the large Kokoro model. All real
         # HTTP handlers, booking transactions and staff records still execute.
-        with patch("kokoro_onnx.Kokoro"):
-            cls.app = importlib.import_module("careplus_app")
+        cls.app = importlib.import_module("careplus_app")
         cls.app.Handler.log_message = lambda *_: None
         cls.http = cls.app.ThreadingHTTPServer(("127.0.0.1", 0), cls.app.Handler)
         cls.thread = threading.Thread(target=cls.http.serve_forever, daemon=True)

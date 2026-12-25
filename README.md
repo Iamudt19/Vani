@@ -87,6 +87,10 @@ Handovers create local queue entries with caller summaries; telephone calls can 
 
 ## Free WhatsApp contact
 
+For automated replies, shared booking workflows and test payment links, see
+the [WhatsApp chatbot setup](WHATSAPP.md). A saved chat number alone does not
+activate the chatbot.
+
 The call page includes a **Prefer WhatsApp?** card. Choose **Set up WhatsApp**, enter the hospital's WhatsApp number including its country code (for India, +91 followed by the ten-digit mobile number), then save. The number is saved only in this browser and can be changed from the card. **Chat on WhatsApp** opens a new tab with a generic appointment enquiry. The visitor reviews and sends it; staff reply manually. No transcript, patient details, OTP or payment information is added automatically. This uses a `wa.me` link and requires no messaging API or API fees.
 
 To configure one hospital number for all visitors, copy [web/call/.env.example](web/call/.env.example) to `web/call/.env.local`, set `VITE_WHATSAPP_NUMBER` to the hospital number, and rebuild with `npm run build` from `web/call`. This is a public contact number, not a secret. The build setting takes precedence over browser settings. Leave it empty to use browser setup. This contact link does not send automated notifications or connect WhatsApp messages to Vani's booking engine.

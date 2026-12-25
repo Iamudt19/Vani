@@ -1,0 +1,148 @@
+"""Public caller policy. Staff operations remain separate from patient sessions."""
+import hashlib
+import hmac
+import os
+import re
+import secrets
+import threading
+import time
+import uuid
+from collections import OrderedDict
+
+import booking
+import care
+import delivery
+import desk
+import language
+import services
+import checkout
+
+_ephemeral_secret = secrets.token_bytes(32)
+_limits = OrderedDict()
+_lock = threading.Lock()
+
+
+def workflow():
+    return os.getenv('VANI_PUBLIC_WORKFLOW', 'directory')
+
+
+def validate_config():
+    if workflow() not in ('directory', 'booking'):
+        raise ValueError('VANI_PUBLIC_WORKFLOW must be directory or booking')
+    if workflow() == 'booking' and len(os.getenv('VANI_SESSION_SECRET', '')) < 32:
+        raise ValueError('Booking mode requires VANI_SESSION_SECRET of at least 32 characters')
+    if os.getenv('VANI_DEMO_MODE') == 'true' and os.getenv('VANI_STORAGE') == 'mongodb':
+        if not os.getenv('MONGODB_DATABASE', '').startswith(('vani_demo_', 'vani_test_')):
+            raise ValueError('Public demo OTP requires a separate vani_demo_ or vani_test_ database')
+
+
+def secret():
+    return os.getenv('VANI_SESSION_SECRET', '').encode() or _ephemeral_secret
+
+
+def new_session(mailbox=None):
+    expires = int(time.time()) + 7200
+    # The browser's UUID4 is a private bearer capability for its reminder inbox.
+    # Bind it into the signed session so renewal cannot select another inbox
+    # without possession of that inbox's unguessable secret.
+    if mailbox is not None and not isinstance(mailbox,str):
+        raise ValueError('Invalid reminder capability')
+    identity=uuid.uuid4() if mailbox is None else uuid.UUID(mailbox)
+    if identity.version!=4:
+        raise ValueError('Invalid reminder capability')
+    value = identity.hex + '.' + str(expires)
+    signature = hmac.new(secret(), value.encode(), hashlib.sha256).hexdigest()[:32]
+    return dict(session=value + '.' + signature, expires=expires)
+
+
+def valid_session(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_-]{32}\.\d{10}\.[a-f0-9]{32}', value):
+        return False
+    body, signature = value.rsplit('.', 1)
+    expires = int(body.rsplit('.', 1)[1])
+    expected = hmac.new(secret(), body.encode(), hashlib.sha256).hexdigest()[:32]
+    return time.time() < expires <= time.time() + 7201 and hmac.compare_digest(signature, expected)
+
+
+def permit(key, *, count=60, seconds=60):
+    """Per-process abuse backstop; use an edge limit for multiple instances."""
+    now = time.monotonic()
+    with _lock:
+        while _limits and (next(iter(_limits.values()))[0] < now - seconds or len(_limits) > 4096):
+            _limits.popitem(last=False)
+        start, used = _limits.pop(key, (now, 0))
+        if start < now - seconds:
+            start, used = now, 0
+        _limits[key] = (start, used + 1)
+        return used < count
+
+
+def admin(headers):
+    expected = os.getenv('VANI_ADMIN_TOKEN', '')
+    supplied = headers.get('Authorization', '')
+    return bool(len(expected) >= 32 and hmac.compare_digest(supplied.encode(), ('Bearer ' + expected).encode()))
+
+
+def private_question(question):
+    text=question.lower()
+    return bool(re.search(r'\b(patient records?|patient names?|list patients|all bookings)\b|'
+                          r'\b(upcoming|future).{0,35}(reservations?|bookings?|appointments?)\b|'
+                          r'\b(how many|list|show).{0,30}(appointments?|patients?)\b',text))
+
+
+def answer(sid, question, previous='', lang='en', mailbox=None):
+    """Use persisted local booking rules without the unsafe free-form staff path."""
+    normalized = language.normalize(question, '') if lang != 'en' else question
+    clean = normalized.lower().strip(' .!?')
+    if (desk.checker.check_sync(question).matched or
+            re.search(r'^(?:an? |it.s an? |this is an? )?emergency$|\b(urgent ambulance|ambulance immediately|cannot breathe|chest pain)\b',clean)):
+        return booking.result('For a possible emergency, contact local emergency services immediately. '
+                              'This assistant cannot diagnose, provide emergency treatment or dispatch help.',safety=True)
+    blocked = re.search(r'\b(add|update|set|change).{0,35}(nurse|staff|fee|price|rate)|\b(discharge|admit|cleaned|maintenance)\b', clean)
+    private = private_question(clean)
+    if blocked or private:
+        return booking.result('Please contact reception for staff operations or patient records.')
+    with care.connect(readonly=True) as c:
+        draft = c.select('booking_calls', ['state'], {'session': sid}).fetchone()
+    if not draft and clean in ('hello', 'hi', 'hey', 'namaste', 'नमस्ते'):
+        return language.translate(care.answer('hello', readonly=True), lang)
+    if not draft and re.match(r'^(how many|how much|what|which|when|where|is there|is a|are there|do you have)\b',clean):
+        return language.translate(care.answer(normalized, previous, readonly=True),lang)
+    if not draft and re.search(r'\b(fever|cough|cold|diagnos|prescrib|medicine should)\b',clean):
+        return booking.result('I cannot diagnose symptoms or recommend treatment. Reception can help arrange a general physician visit. Would you like to book a doctor?')
+    demo = os.getenv('VANI_DEMO_MODE') == 'true'
+    sms_ready = (all(os.getenv('TWILIO_' + key) for key in ('ACCOUNT_SID', 'AUTH_TOKEN')) and
+                 bool(os.getenv('TWILIO_VERIFY_SERVICE_SID') or os.getenv('TWILIO_PHONE_NUMBER')))
+    if not demo and not sms_ready:
+        # Availability and directory questions remain usable; never silently use
+        # mock verification against public patient data.
+        if not draft and not re.search(r'\b(book|reserve|schedule|cancel|reschedule|want|need)\b', clean):
+            return language.translate(care.answer(normalized, previous, readonly=True), lang)
+        return booking.result('Booking verification is unavailable. Please contact reception; no booking was made.', unavailable=True)
+    delivery.bind(sid, not demo)
+    # Staff routing includes the deterministic emergency checker. Payment/email
+    # requests occur only after explicit user choices in the existing workflow.
+    result = desk.route(sid, question, lang)
+    if not result:
+        result = booking.turn(sid, question, previous, lang, readonly=True)
+        if not demo:
+            delivery.notify(sid, result, lang)
+    if not demo:
+        result.pop('otp', None)
+    ref = result.get('booking')
+    # Preserve booking identity in the existing payment ownership table. Do not
+    # trigger optional email/SMS automatically from desk.record here.
+    if ref:
+        # subscribe owns its transaction; avoid nesting it in this one.
+        with care.connect() as c:
+            active = services.existing(c, ref)
+            checkout.prepare(c, desk.token(sid), ref, active, result)
+        if active and mailbox:
+            import reminders
+            reminders.subscribe(mailbox, ref)
+        if active:
+            result['state'] = active.get('status', 'Confirmed')
+            result['reply'] += ' Payment is unpaid; you may pay at reception or request a test payment link.'
+    result['smsEnabled'] = not demo
+    result['demo'] = demo
+    return result

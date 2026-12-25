@@ -23,7 +23,7 @@ def answer(sid, question):
         while calls and (next(iter(calls.values()))[0] < now or len(calls) >= 1024):
             calls.popitem(last=False)
         state = calls.pop(sid, (0, {}))[1] if sid else {}
-        with care.connect() as c:
+        with care.connect(readonly=True) as c:
             reply = respond(c, state, question)
         if sid and state:
             calls[sid] = (now + 900, state)
@@ -50,7 +50,7 @@ def respond(c, state, question):
                     return row[0]
                 return 'I don’t have those details yet. Please check with reception.'
     if re.search(r'\b(hospital name|which hospital|your name|who is this|care plus|your sp plus)\b',q):
-        return care.answer('hello',readonly=True)['reply']
+        return care.answer('hello',readonly=True,connection=c)['reply']
 
     if state and q in ('hello','hi','are you there','can you hear me'):
         return 'Yes, I can hear you. '+state.get('prompt','Which specialty do you need?')
@@ -63,14 +63,14 @@ def respond(c, state, question):
     if re.search(r'\b(lab|blood test|bed|ambulance|mri|xray|x-ray|ecg)\b',q) and not doctor:
         if re.search(r'\b(book|reserve|schedule)\b',q):
             return 'Reception handles that reservation. I can check prices or department hours. What would you like to know?'
-        return care.answer(q,readonly=True)['reply']
+        return care.answer(q,readonly=True,connection=c)['reply']
     if not state and not booking and not doctor and not (day and 'doctor' in q):
         if re.search(r'\b(hello|hi|hey|namaste)\b',q):
             return 'Hello, this is CarePlus Hospital in Patna. Would you like an appointment or hospital information?'
         if re.search(r'\b(services|tests available|what tests)\b',q):
             return 'We offer '+', '.join(r[0] for r in c.select('services',['name']))+'. Which price would you like?'
         if re.search(r'\b(hours|open|close|visitor|visiting|fees?|cost|price|registration|opd|pharmacy|address|location|icu|bed|nurses?|doctors?|emergency|billing|radiology|lab|test|how much|lunch)\b',q):
-            return care.answer(q,readonly=True)['reply']
+            return care.answer(q,readonly=True,connection=c)['reply']
         return 'I missed that. Are you calling about an appointment, a test price, or visiting hours?'
 
     if 'different doctor' in q or 'another doctor' in q:
@@ -103,7 +103,7 @@ def respond(c, state, question):
     if chosen and q in ('yes','yes please','confirm','confirm it','book it','go ahead','okay','ok'):
         if chosen>now and services.available(c,resource,chosen):
             state.clear()
-            return f'Demo appointment confirmed with Dr. {doc[1]} on {services.local(chosen):%A, %d %B at %I:%M %p} IST. No live appointment was reserved. Can I help with anything else?'
+            return f'Dr. {doc[1]} is available on {services.local(chosen):%A, %d %B at %I:%M %p} IST. No appointment has been reserved in directory mode. Please contact reception to book.'
         state.pop('slot',None)
     if chosen and q in ('no','another time','later','next slot'):
         state['after']=chosen
@@ -113,7 +113,7 @@ def respond(c, state, question):
     if re.search(r'\b(fee|cost|price|how much)\b',q) and not booking:
         return f'Dr. {doc[1]} charges {doc[6]} rupees. Would you like to check another time?'
     if not day and not doctor and not booking and re.search('visiting|pharmacy|registration|parking|hospital hours',q):
-        return care.answer(q,readonly=True)['reply']
+        return care.answer(q,readonly=True,connection=c)['reply']
     if not day and not doctor and not booking and state.get('choices'):
         for index, label in enumerate(('first','second')):
             if re.search(r'\b'+label+r'\b',q) or q==str(index+1):

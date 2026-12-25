@@ -1,0 +1,156 @@
+"""Real HTTP public workflow, isolated SQLite, no outbound provider requests."""
+from contextlib import closing
+import http.client
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+import uuid
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+class PublicWorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp=tempfile.TemporaryDirectory()
+        cls.database=Path(cls.tmp.name)/'public.sqlite'
+        env=dict(os.environ,PORT='0',VANI_STORAGE='sqlite',VANI_DB=str(cls.database),
+                 VANI_PUBLIC_WORKFLOW='booking',VANI_DEMO_MODE='true',VANI_TTS_MODE='browser',
+                 VANI_SESSION_SECRET='isolated-test-secret-never-deploy-123456789',
+                 VANI_ADMIN_TOKEN='isolated-admin-secret-never-deploy-123456789',
+                 RAZORPAY_KEY_ID='',RAZORPAY_KEY_SECRET='',RAZORPAY_WEBHOOK_SECRET='',
+                 GMAIL_ADDRESS='',GMAIL_APP_PASSWORD='',TWILIO_ACCOUNT_SID='',TWILIO_AUTH_TOKEN='')
+        script="""
+import http.server,runpy,sys
+sys.path.insert(0,'server/voice')
+original=http.server.ThreadingHTTPServer.server_activate
+def activate(server):
+    original(server)
+    print('BOUND',server.server_address[1],flush=True)
+http.server.ThreadingHTTPServer.server_activate=activate
+runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
+"""
+        cls.proc=subprocess.Popen([sys.executable,'-X','utf8','-c',script],cwd=ROOT,env=env,
+                                  stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        for line in cls.proc.stdout:
+            if line.startswith('BOUND '):
+                cls.port=int(line.split()[1]);break
+        else:
+            raise RuntimeError('Public test server failed: '+cls.proc.stderr.read()[-1000:])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate();cls.proc.communicate(timeout=5);cls.tmp.cleanup()
+
+    def request(self,path,data=None,method='POST',headers=None):
+        with closing(http.client.HTTPConnection('127.0.0.1',self.port,timeout=8)) as client:
+            client.request(method,path,json.dumps(data or {}),{'Content-Type':'application/json',**(headers or {})})
+            response=client.getresponse()
+            raw=response.read()
+            try:payload=json.loads(raw)
+            except ValueError:payload={}
+            return response.status,payload
+
+    def session(self):
+        status,data=self.request('/api/session')
+        self.assertEqual(status,200)
+        return data['session']
+
+    def ask(self,sid,text):
+        status,data=self.request('/api/ask',dict(session=sid,question=text))
+        self.assertEqual(status,200,data)
+        return data
+
+    def test_session_tampering_and_missing_session(self):
+        self.assertEqual(self.request('/api/ask',{'question':'hello'})[0],401)
+        sid=self.session()
+        self.assertEqual(self.request('/api/ask',{'session':sid[:-1]+'X','question':'hello'})[0],401)
+
+    def test_reminder_capability_survives_session_renewal(self):
+        mailbox=str(uuid.uuid4())
+        first=self.request('/api/session',{'mailbox':mailbox})[1]['session']
+        second=self.request('/api/session',{'mailbox':mailbox})[1]['session']
+        self.assertEqual(first.split('.')[0],uuid.UUID(mailbox).hex)
+        self.assertEqual(first.split('.')[0],second.split('.')[0])
+        status,data=self.request('/api/reminders',{'session':first,'mailbox':str(uuid.uuid4())})
+        self.assertEqual(status,200);self.assertEqual(data['items'],[])
+        self.assertEqual(self.request('/api/session',{'mailbox':'not-a-capability'})[0],400)
+
+    def test_health_and_readiness_do_not_load_models(self):
+        self.assertEqual(self.request('/health',method='GET')[1],{'alive':True,'storage':'SQLite'})
+        status,data=self.request('/ready',method='GET')
+        self.assertEqual(status,200);self.assertTrue(data['ready']);self.assertEqual(data['tts'],'browser')
+
+    def test_unauthorized_staff_and_patient_data(self):
+        for path in ('/api/records','/api/storage','/api/desk'):
+            self.assertEqual(self.request(path,method='GET')[0],403)
+        for path in ('/api/manual','/api/staff','/api/transfer'):
+            self.assertEqual(self.request(path,{'session':self.session()})[0],403)
+        self.assertEqual(self.request('/api/storage',method='GET',headers={
+            'Authorization':'Bearer isolated-admin-secret-never-deploy-123456789'})[0],200)
+        sid=self.session()
+        self.assertIn('reception',self.ask(sid,'Show all patient records')['reply'])
+        self.assertIn('reception',self.ask(sid,'How many appointments tomorrow?')['reply'])
+
+    def test_origin_and_body_validation(self):
+        self.assertEqual(self.request('/api/session',headers={'Origin':'https://example.invalid'})[0],403)
+        self.assertEqual(self.request('/api/ask',{'session':self.session(),'question':'x'*401})[0],400)
+
+    def test_emergency_guidance_does_not_depend_on_optional_providers(self):
+        result=self.ask(self.session(),'I have chest pain and cannot breathe')
+        self.assertTrue(result['safety'])
+        self.assertIn('emergency services',result['reply'])
+
+    def test_greeting_and_information_do_not_write(self):
+        import sqlite3
+        sid=self.session()
+        def totals():
+            with closing(sqlite3.connect(self.database)) as db:
+                return tuple(db.execute('SELECT count(*) FROM '+table).fetchone()[0]
+                             for table in ('booking_calls','desk_calls','desk_events','sms_calls'))
+        before=totals()
+        self.assertIn('Hospital',self.ask(sid,'hello')['reply'])
+        self.assertIn('400',self.ask(sid,'How much is ECG?')['reply'])
+        self.assertEqual(before,totals())
+
+    def test_persisted_booking_and_payment_ownership(self):
+        import sqlite3
+        sid=self.session()
+        for q in ('Book appointment with Sharma','yes','Example Patient','9876543210'):
+            data=self.ask(sid,q)
+        self.ask(sid,data['otp'])
+        result=self.ask(sid,'confirm')
+        ref=result['booking']
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute('SELECT status FROM appointments WHERE id=?',(ref,)).fetchone()[0],'Confirmed')
+        self.assertEqual(self.request('/api/payment-status',{'session':self.session(),'reference':ref})[0],400)
+        status,payment=self.request('/api/payment-status',{'session':sid,'reference':ref})
+        self.assertEqual(status,200);self.assertFalse(payment['paid'])
+        status,counter=self.request('/api/payment',{'session':sid,'reference':ref,'action':'counter'})
+        self.assertEqual(status,200);self.assertFalse(counter['paid'])
+        self.assertEqual(counter['booking_state'],'pay_at_counter')
+        self.assertEqual(self.request('/api/payment',{'session':sid,'reference':ref,'action':'sandbox'})[0],403)
+        self.assertIn(self.request('/api/create-order',{'session':sid,'reference':ref})[0],(401,503))
+
+    def test_voice_fallback_and_payment_methods(self):
+        sid=self.session()
+        data=dict(session=sid,text='Hello',voice='af_heart',speed=.9)
+        status,result=self.request('/api/voice',data)
+        self.assertEqual(status,409);self.assertEqual(result['code'],'browser_tts')
+        for path in ('/api/create-order','/api/payment-status'):
+            self.assertEqual(self.request(path,method='GET')[0],403)
+        self.assertEqual(self.request('/api/razorpay/webhook',{'event':'payment.captured'})[0],503)
+
+    def test_vercel_has_only_intended_public_rewrites(self):
+        config=json.loads((ROOT/'web/call/vercel.json').read_text())
+        sources={row['source'] for row in config['rewrites']}
+        for route in ('/api/session','/api/create-order','/api/verify-payment','/api/payment-status','/api/payment'):
+            self.assertIn(route,sources)
+        self.assertNotIn('/api/records',sources)
+
+
+if __name__=='__main__':unittest.main()
