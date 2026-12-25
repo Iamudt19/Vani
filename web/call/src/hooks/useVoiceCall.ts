@@ -177,6 +177,13 @@ export function useVoiceCall(){
   const submitting=useRef(false);
   const [waiting,setWaiting]=useState(false);
   const ctx=useRef<AudioContext|null>(null);
+  const micStream=useRef<MediaStream|null>(null);
+  const micSource=useRef<MediaStreamAudioSourceNode|null>(null);
+  const micAnalyser=useRef<AnalyserNode|null>(null);
+  const micMuteGain=useRef<GainNode|null>(null);
+  const micFrame=useRef<number|null>(null);
+  const [micWaveform,setMicWaveform]=useState<number[]>(()=>Array(48).fill(0));
+  const [micWaveformReady,setMicWaveformReady]=useState(false);
   const source=useRef<AudioBufferSourceNode|null>(null);
   const mic=useRef<BrowserSpeechRecognition|null>(null);
   const [playing,setPlaying]=useState(false);
@@ -206,6 +213,70 @@ export function useVoiceCall(){
   },[]);
   function volume(value:number){
     if(output.current)output.current.gain.value=value;
+  }
+  function stopMicMeter(){
+    if(micFrame.current!==null){
+      cancelAnimationFrame(micFrame.current);
+      micFrame.current=null;
+    }
+    micSource.current?.disconnect();
+    micAnalyser.current?.disconnect();
+    micMuteGain.current?.disconnect();
+    micSource.current=null;
+    micAnalyser.current=null;
+    micMuteGain.current=null;
+    micStream.current?.getTracks().forEach(track=>track.stop());
+    micStream.current=null;
+    setMicWaveformReady(false);
+    setMicWaveform(Array(48).fill(0));
+  }
+  async function startMicMeter(context:AudioContext){
+    if(!navigator.mediaDevices?.getUserMedia)return;
+    try{
+      const stream=await navigator.mediaDevices.getUserMedia({
+        audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}
+      });
+      if(ctx.current!==context||!live.current){
+        stream.getTracks().forEach(track=>track.stop());
+        return;
+      }
+      stream.getAudioTracks().forEach(track=>track.enabled=!muted.current);
+      stopMicMeter();
+      const analyser=context.createAnalyser();
+      analyser.fftSize=256;
+      analyser.smoothingTimeConstant=.35;
+      const source=context.createMediaStreamSource(stream);
+      const silentGain=context.createGain();
+      silentGain.gain.value=0;
+      source.connect(analyser);
+      analyser.connect(silentGain);
+      silentGain.connect(context.destination);
+      micStream.current=stream;
+      setMicWaveformReady(true);
+      micSource.current=source;
+      micAnalyser.current=analyser;
+      micMuteGain.current=silentGain;
+      const samples=new Uint8Array(analyser.fftSize);
+      let lastUpdate=0;
+      const draw=(time:number)=>{
+        if(micAnalyser.current!==analyser||ctx.current!==context)return;
+        if(time-lastUpdate>=33){
+          analyser.getByteTimeDomainData(samples);
+          const stride=Math.max(1,Math.floor(samples.length/48));
+          const points=Array.from({length:48},(_,index)=>{
+            const value=(samples[Math.min(samples.length-1,index*stride)]-128)/128;
+            return Math.max(-1,Math.min(1,value*4));
+          });
+          setMicWaveform(points);
+          lastUpdate=time;
+        }
+        micFrame.current=requestAnimationFrame(draw);
+      };
+      micFrame.current=requestAnimationFrame(draw);
+    }catch{
+      setMicWaveformReady(false);
+      setMicWaveform(Array(48).fill(0));
+    }
   }
   function pause(){
     const r=mic.current;mic.current=null;
@@ -532,6 +603,7 @@ export function useVoiceCall(){
     opening.current=null;
     pendingAsk.current?.abort();pendingAsk.current=null;
     browserVoiceChoice.current=null;setBrowserVoice(false);voiceFailed.current=false;
+    stopMicMeter();
     setConnectionNote('');
     setSmsEnabled(false);setHint('');lastReply.current='';setDeposit(null);release();submitting.current=false;setWaiting(false);setStep('');setEmailPreview('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
     void ctx.current?.close();ctx.current=null;setStatus('ended');
@@ -605,6 +677,7 @@ export function useVoiceCall(){
       setSms([]);
       error(Recognition?'':'Use Chrome for voice input. Text is available.');
       live.current=true;
+      if(ctx.current)void startMicMeter(ctx.current);
       setStatus('active');
       const greeting=typeof openingData?.reply==='string'?openingData.reply:text;
       lastReply.current=greeting;message('assistant',greeting);
@@ -638,10 +711,15 @@ export function useVoiceCall(){
   }
   return {connectionNote,emailPreview,activeVoice,context,deposit,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
     browserVoice,browserVoiceSupported,toggleBrowserVoice,
-    transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,
+    transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,micWaveform,micWaveformReady,
     providerInfo:{stt:'browser-speech',tts:ttsLabel},speechRecognitionSupported:!!Recognition,
     startCall,endCall,toggleMode,sendTextTurn,voice,setVoice,speed,setSpeed,records,
-    toggleMicMute(){muted.current=!muted.current;setMuted(muted.current);if(muted.current)pause();else listen()},
+    toggleMicMute(){
+      muted.current=!muted.current;
+      setMuted(muted.current);
+      micStream.current?.getAudioTracks().forEach(track=>track.enabled=!muted.current);
+      if(muted.current)pause();else listen();
+    },
     toggleSpeakerMute(){silent.current=!silent.current;setSilent(silent.current);if(silent.current)interrupt()},
     talkToPerson(){void sendTextTurn('Talk to a person')},
     mobileSuffix,requestSmsCode:()=>sendTextTurn('resend code',undefined,false,true),

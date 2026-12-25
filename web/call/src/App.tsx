@@ -45,7 +45,7 @@ export function App() {
     toggleMode,
     sendTextTurn,
     submitKeypadOtp,
-    browserVoice,browserVoiceSupported,toggleBrowserVoice,
+    browserVoice,browserVoiceSupported,toggleBrowserVoice,micWaveform,micWaveformReady,
   } = useVoiceCall();
 
   const [draft, setDraft] = useState("");
@@ -229,9 +229,10 @@ export function App() {
                       ? "Listening"
                       : "Mic idle"}
               </span>
-              <div className="level-bar">
-                <div className="level-fill" style={{ width: `${Math.round(audioLevel * 100)}%` }} />
-              </div>
+              <svg className="mic-waveform" viewBox="0 0 96 28" role="img" aria-label={micMuted ? "Microphone muted" : micWaveformReady ? "Live microphone waveform" : "Microphone level unavailable. Check browser microphone permission."}>
+                <title>{micMuted ? "Microphone muted" : micWaveformReady ? "Live microphone waveform" : "Microphone level unavailable. Check browser microphone permission."}</title>
+                <path d={`M0 14 ${micWaveform.map((sample,index)=>`L ${index*2} ${14-sample*12}`).join(" ")}`} />
+              </svg>
             </div>
           </div>
 
