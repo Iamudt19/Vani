@@ -23,7 +23,7 @@ http.createServer((req,res)=>{
  const qr=new QR(-1,0);qr.addData('http://'+ip+':8777/pair#'+ticket);qr.make();
  const n=qr.getModuleCount();let path='';
  for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(qr.isDark(y,x))path+='M'+(x+4)+' '+(y+4)+'h1v1h-1z';
- html(res,'<h1>Pair Vani Call</h1><p>Install the updated APK, then scan with your Android camera on the same Wi-Fi.</p><svg viewBox="0 0 '+(n+8)+' '+(n+8)+'" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="white"/><path d="'+path+'"/></svg><p>Tap Open Vani Call if prompted. Keep this code private.</p><p id="timer"></p><script>const expiry='+until+';setInterval(()=>{let s=Math.ceil((expiry-Date.now())/1000);if(s<=0)location.reload();else document.getElementById("timer").textContent="New code in "+s+" seconds"},500)</script>');
+ html(res,'<h1>Pair Vani Call</h1><p>Open Vani Call on the same Wi-Fi and tap Scan QR.</p><svg viewBox="0 0 '+(n+8)+' '+(n+8)+'" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="white"/><path d="'+path+'"/></svg><p>Already paired? Tap Connected → Scan QR. Keep this code private.</p><p id="timer"></p><script>const expiry='+until+';setInterval(()=>{let s=Math.ceil((expiry-Date.now())/1000);if(s<=0)location.reload();else document.getElementById("timer").textContent="New code in "+s+" seconds"},500)</script>');
 }).listen(8779,'127.0.0.1',()=>console.log('Scan the QR on this Mac: http://127.0.0.1:8779/'));
 http.createServer((req,res)=>{
  if(req.url!=='/pair')return res.writeHead(404).end();
