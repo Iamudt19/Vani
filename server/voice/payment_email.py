@@ -12,6 +12,7 @@ from dotenv import dotenv_values
 import booking
 import care
 import checkout
+import notifications
 
 # Keep candidate addresses out of the database and out of staff logs.
 pending={}
@@ -47,7 +48,6 @@ def configured():
 def send(to,ref,amount,url):
     sender,password=settings()
     msg=EmailMessage()
-    msg['From']=sender
     msg['To']=to
     msg['Subject']=f'Vani test payment link for booking {ref}'
     msg.set_content(f'Your booking reference is {ref}.\n\n'
@@ -55,6 +55,12 @@ def send(to,ref,amount,url):
                     'This is a test payment. No money will be charged. '
                     'Return to your Vani call and say "Check payment status".\n'
                     'If you did not request this email, ignore it.')
+    transmit(msg)
+
+
+def transmit(msg):
+    sender,password=settings()
+    msg['From']=sender
     with smtplib.SMTP_SSL('smtp.gmail.com',465,context=ssl.create_default_context(),timeout=10) as smtp:
         smtp.login(sender,password)
         if smtp.send_message(msg):raise smtplib.SMTPException('Recipient refused')
@@ -69,6 +75,8 @@ def offer(owner,ref,amount,lang):
         pending[owner]=(ref,'',time.monotonic()+600)
     text=(f'You can pay a deposit of {amount} rupees through a link I’ll email you, or pay at reception. Which would you prefer?'
           if lang=='en' else f'आप ईमेल लिंक से {amount} रुपये एडवांस दे सकते हैं या रिसेप्शन पर भुगतान कर सकते हैं। आप क्या पसंद करेंगे?')
+    if notifications.whatsapp_ready() and lang=='en':
+        text=f'For the {amount} rupee test deposit, say WhatsApp, email, or pay at reception. After verification we will email your booking details.'
     return booking.result(text,step='payment-choice',service='Payment')
 
 
@@ -80,7 +88,7 @@ def start(owner,ref,lang):
                           step='email',service='Payment')
 
 
-def route(owner,q,lang):
+def route(owner,q,lang,sid=None):
     en=lang=='en'
     value=q.strip().lower().rstrip('?.!।')
     with lock:
@@ -106,6 +114,20 @@ def route(owner,q,lang):
         if not configured():return booking.result('Gmail is not configured. Use checkout in the caller panel.' if en else 'ईमेल उपलब्ध नहीं है। फोन पैनल में भुगतान करें।')
         return start(owner,row[0],lang)
     ref,to,expiry=current
+    if value in ('whatsapp','whats app','send on whatsapp','whatsapp link','email','email link'):
+        if value.startswith('email'):
+            return start(owner,ref,lang)
+        if not sid or not notifications.whatsapp_ready():
+            return booking.result('WhatsApp is unavailable. Say email link or pay at reception.')
+        with care.connect() as c:
+            active=checkout.services.existing(c,ref)
+            if not active or not checkout.delivery.verified(c,sid,active['mobile']):
+                return booking.result('WhatsApp needs a verified mobile. Say email link or pay at reception.')
+        with lock:pending[owner]=(ref,('whatsapp',active['mobile'],None),expiry)
+        return booking.result('What email should receive the confirmation after payment?',step='email',service='Payment')
+    via_wa=isinstance(to,tuple)
+    if via_wa:
+        _,number,to=to
     if '@' not in value and re.search(r'payment status|paid|received.*payment|check.*payment|not.*payment|done.*payment|payment.*done|how much|भुगतान हुआ|पेमेंट स्टेटस',value):
         clear(owner)
         return
@@ -125,18 +147,28 @@ def route(owner,q,lang):
         return booking.result('Would you like an email link, or will you pay at reception?' if en else 'ईमेल लिंक चाहिए या रिसेप्शन पर भुगतान करेंगे?',step='payment-choice',service='Payment')
     if '@' not in value and not re.search(r'\s(at|एट)\s',value) and (re.search(r'\b(link|online|email|e-mail|mail)\b|लिंक|ईमेल',value) or value in ('no','नहीं','nahi')):
         return start(owner,ref,lang)
-    if to and value in ('yes','yes please','confirm','send','send it','yes send it','हाँ','हां','haan','भेज दो'):
+    if to and value in ('yes with feedback','yes and feedback','yes','yes please','confirm','send','send it','yes send it','हाँ','हां','haan','भेज दो'):
         with lock:
             if pending.pop(owner,None)!=current:return booking.result('Please request the link again.')
         if not configured():return booking.result('Gmail is not configured. Use the caller panel.')
         try:
-            checkout.deliver_link(owner,ref,lambda amount,url:send(to,ref,amount,url))
-            with care.connect() as c:
-                c.update('desk_payments', {'preference': 'Email'}, {'$and': [{'$and': [{'token': {'$eq': owner}}, {'reference': {'$eq': ref}}]}, {'state': {'$eq': 'Pending'}}]})
+            channel='WhatsApp' if via_wa else 'Email'
+            def deliver(amount,url):
+                if via_wa:
+                    notifications.whatsapp(number,amount,url)
+                else:
+                    send(to,ref,amount,url)
+            checkout.deliver_link(owner,ref,deliver,sid if via_wa else None,contact={
+                'notify_email':to,'preference':channel,
+                'survey_opt_in':'yes' if 'feedback' in value else None})
             reply='I’ve sent the payment link to your email. When you’re ready, you can ask me to check the payment.' if en else 'ईमेल भेज दिया है। भुगतान के बाद पेमेंट स्टेटस पूछें।'
+            if via_wa:
+                reply='WhatsApp accepted the test link. I will email the booking details after payment verification.'
         except smtplib.SMTPAuthenticationError:
             reply='Gmail sign-in failed. Check the sender address and app password.' if en else 'जीमेल लॉगिन असफल रहा।'
         except Exception:
+            if via_wa:
+                return booking.result('WhatsApp delivery could not be confirmed. Request an email link or pay at reception.')
             reply='I could not confirm email delivery. Use the caller panel or ask to email the link again in a minute.' if en else 'ईमेल की पुष्टि नहीं हुई। फोन पैनल देखें या एक मिनट बाद कोशिश करें।'
         with care.connect() as c:
             link=c.select('desk_payments', ['link_url', 'amount'], where={'$and': [{'reference': {'$eq': ref}}, {'token': {'$eq': owner}}]}).fetchone()
@@ -147,7 +179,10 @@ def route(owner,q,lang):
     if to=='' and not address(q):
         return booking.result('Please say email link or pay at reception.' if en else 'ईमेल लिंक या रिसेप्शन कहें।',step='payment-choice',service='Payment')
     candidate=address(q)
-    with lock:pending[owner]=(ref,candidate,expiry)
+    with lock:pending[owner]=(ref,('whatsapp',number,candidate) if via_wa else candidate,expiry)
+    if candidate and en:
+        destination='WhatsApp ending in '+number[-4:] if via_wa else 'email'
+        return booking.result(f'Check the email on screen for your confirmation. Say yes to send the test link by {destination}, or yes with feedback to also receive a feedback email after this call.',step='email-confirm',service='Payment',emailPreview=candidate)
     if not candidate:
         return booking.result('Please type the full email address or say skip.' if en else 'पूरा ईमेल टाइप करें या स्किप कहें।',step='email',service='Payment')
     return booking.result('Is the email address on screen correct? Say yes to send the link, or give me the correct address.' if en else 'स्क्रीन पर ईमेल जाँचें। भेजने के लिए हाँ बोलें या सही ईमेल डालें।',

@@ -121,7 +121,7 @@ def route(sid,q,lang,*,payments=True,live_transfer=False):
         staff_request=re.search(r'\b(human|receptionist|staff|transfer|connect|speak|talk)\b|रिसेप्शनिस्ट|बात',q,re.I)
         if active_step and active_step[0]=='confirm' and not staff_request and re.search(r'\b(pay|payment|paid|reception|link)\b|भुगतान|रिसेप्शन',q,re.I):
             return booking.result('No payment is needed to confirm. After booking, you can choose a payment link or pay at reception. Shall I confirm the booking?' if lang=='en' else 'बुकिंग के बाद लिंक या रिसेप्शन पर भुगतान कर सकते हैं। क्या बुकिंग पक्की करूँ?',step='confirm')
-        answer=((None if active_step else payment_email.route(token(sid),q,lang)) or payment_question(sid,q,lang)) if payments else None
+        answer=((None if active_step else payment_email.route(token(sid),q,lang,sid)) or payment_question(sid,q,lang)) if payments else None
         if answer:return answer
     if not urgent and not re.search(r'\b(human|receptionist|talk to a person|call ?back|billing help|pre.approval|speak to staff|transfer me|(?:speak|talk|connect|transfer).{0,30}(?:reception|person|staff))\b|इंसान से|रिसेप्शनिस्ट|रिसेप्शन.{0,15}बात|reception se baat',q,re.I):
         return None

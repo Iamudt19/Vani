@@ -20,7 +20,7 @@ locks=[threading.RLock() for _ in range(64)]
 def setup(c):
     if c.is_mongo:return
     fields={row[1] for row in c.execute('PRAGMA table_info(desk_payments)')}
-    for key in ('link_id','link_url','payment_id','paid_at','sms_id','link_ref','sent_at','preference'):
+    for key in ('link_id','link_url','payment_id','paid_at','sms_id','link_ref','sent_at','preference','notify_email','receipt','survey_opt_in','feedback'):
         if key not in fields:
             c.execute(f'ALTER TABLE desk_payments ADD COLUMN {key} TEXT')
     c.execute('CREATE UNIQUE INDEX IF NOT EXISTS payment_id_unique ON desk_payments(payment_id)')
@@ -139,7 +139,7 @@ def request(owner,data):
         raise ValueError()
 
 
-def deliver_link(owner,ref,deliver,sid=None):
+def deliver_link(owner,ref,deliver,sid=None,*,contact=None):
     with locks[hash(ref)%len(locks)]:
         with care.connect() as c:
             p=get(c,ref,owner)
@@ -159,7 +159,11 @@ def deliver_link(owner,ref,deliver,sid=None):
                 c.update('desk_payments', {'link_id': p['link_id'], 'link_url': p['link_url'], 'link_ref': key}, {'reference': {'$eq': ref}})
         with care.connect() as c:
             c.update('desk_payments', {'sent_at': int(time.time())}, {'reference': {'$eq': ref}})
-        if sid:
+        if contact:
+            with care.connect() as c:
+                c.update('desk_payments', contact, {'reference':ref, 'token':owner})
+            deliver(p['amount'],p['link_url'])
+        elif sid:
             msg=delivery.send(active['mobile'],f"Vani TEST deposit INR {p['amount']}. No real charge. {p['link_url']}")
             with care.connect() as c:
                 c.update('desk_payments', {'sms_id': msg}, {'reference': {'$eq': ref}})
@@ -177,6 +181,12 @@ def watch():
         time.sleep(30)
         with care.connect() as c:
             rows=c.select('desk_payments', ['reference', 'token'], where={'$and': [{'state': {'$eq': 'Pending'}}, {'$or': [{'link_id': {"$ne": None}}, {'order_id': {"$ne": None}}]}]}).fetchall()
+        import notifications
+        try:
+            notifications.poll()
+        except Exception:
+            import logging
+            logging.warning('Notification polling unavailable')
         for ref,owner in rows:
             try:request(owner,dict(reference=ref,action='status'))
             except Exception:continue  # temporary failure, never assume success
