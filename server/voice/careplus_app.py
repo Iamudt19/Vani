@@ -1,5 +1,5 @@
 import io, wave, threading, json, os, mimetypes
-import subprocess, tempfile
+import subprocess, tempfile, time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from functools import lru_cache
@@ -7,6 +7,7 @@ from kokoro_onnx import Kokoro
 import care, booking, services, desk, checkout, delivery
 import storage, waitlist
 import reminders
+import front_call
 from dotenv import load_dotenv
 
 root = Path(__file__).resolve().parent
@@ -18,7 +19,21 @@ if os.getenv('VANI_DB'):
 care.setup()
 booking.setup()
 desk.setup()
-synth = Kokoro(str(root/'voice.onnx'), str(root/'voices.bin'))
+def load_speech_engine():
+    model = str(root / 'voice.onnx')
+    voices = str(root / 'voices.bin')
+    if not public:
+        return Kokoro(model, voices)
+    import onnxruntime as ort
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry('session.intra_op.allow_spinning', '0')
+    session = ort.InferenceSession(model, sess_options=options, providers=['CPUExecutionProvider'])
+    return Kokoro.from_session(session, voices)
+
+
+synth = load_speech_engine()
 lock = threading.Lock()
 
 
@@ -33,11 +48,15 @@ def speech(text, voice, speed):
                             '-o', str(path), '--file-format=WAVE', '--data-format=LEI16@22050'],
                            input=text.encode('utf-8'), check=True, timeout=25)
             return path.read_bytes()
+    requested = time.monotonic()
     with lock:
+        started = time.monotonic()
         if voice=='soft_warm':
             style=.55*synth.get_voice_style('af_nicole')+.45*synth.get_voice_style('af_bella')
         else: style=voice
         samples, rate = synth.create(text, voice=style, speed=speed, lang='hi' if voice.startswith('h') else 'en-us')
+        if public:
+            print(f'Voice queue {started-requested:.2f}s, synthesis {time.monotonic()-started:.2f}s', flush=True)
     buf = io.BytesIO()
     with wave.open(buf, 'wb') as out:
         out.setparams((1, 2, rate, 0, 'NONE', ''))
@@ -126,7 +145,9 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data,dict):return self.send_error(400)
             sid=data.get('session','')
             if not isinstance(sid,str) or len(sid)>80:return self.send_error(400)
-            if public and self.path in ('/api/call','/api/end'):
+            opening = public and self.path == '/api/call' and data.get('greeting') is True
+            if public and not opening and self.path in ('/api/call','/api/end'):
+                if self.path=='/api/end':front_call.end(sid)
                 return self.payload(dict(session=desk.token(sid)[:8]))
             if self.path in ('/api/reminders','/api/reminders/respond'):
                 try:
@@ -152,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     auth=any(x in str(exc).lower() for x in ('authentication','unauthorized','401'))
                     return self.payload(dict(error='Payment provider unavailable.'),401 if auth else 500)
-            if self.path=='/api/call':
+            if self.path=='/api/call' and not opening:
                 desk.call(sid,'start')
                 return self.payload(dict(session=desk.token(sid)[:8]))
             if self.path=='/api/transfer':
@@ -179,7 +200,7 @@ class Handler(BaseHTTPRequestHandler):
                 if lang not in ('en','hi','hinglish'):return self.send_error(400)
                 if public:
                     # The local booking and staff workflows share simulated identities.
-                    answer=care.answer(q, readonly=True)
+                    answer=front_call.answer(sid,q) if lang=='en' else care.answer(q, readonly=True)
                     return self.payload(dict(reply=answer['reply'],topic=answer.get('topic',''),
                                              source=answer['source'],smsEnabled=False))
                 inbox_id=data.get('reminderMailbox')
@@ -212,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
                     if row:r['mobileSuffix']=json.loads(row[0]).get('mobile','')[-4:]
                 r['smsEnabled']=sms
                 return self.payload(desk.record(sid,lang,r,payments=not telephone))
-            if self.path=='/api/voice':
+            if self.path=='/api/voice' or opening:
                 text,voice,speed=data['text'],data['voice'],data['speed']
                 if voice not in ('kn_soumya','af_heart','am_michael','hf_alpha','hm_omega','soft_warm','af_nicole','af_bella','af_sarah') or speed not in (.8,.85,.9,1) or not isinstance(text,str) or not 0<len(text)<=600:
                     return self.send_error(400)

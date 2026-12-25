@@ -38,6 +38,14 @@ def seed():
         for name, hours in [("Dental", "10 AM to 2 PM"), ("Ophthalmology", "9 AM to 1 PM"),
                             ("Dermatology", "10 AM to 2 PM"), ("Physiotherapy", "9 AM to 5 PM")]:
             c.insert("departments", dict(name=name, hours=hours), ignore=True)
+        for detail, value in [
+            ("Cafeteria", "Our demo cafeteria is beside reception. Breakfast runs from 7 to 10 AM, lunch from noon to 3 PM, and dinner from 7 to 9 PM."),
+            ("Parking", "Demo visitor parking is beside Gate 2. The first hour is free, then it costs 20 rupees per hour."),
+            ("Wheelchairs", "Ask the reception team at the main entrance for a free wheelchair in this demo."),
+            ("Registration documents", "For this demo visit, bring a photo ID, your appointment reference and any previous reports."),
+            ("Directions", "In this demo, enter through Gate 1 and go straight to the ground-floor reception in Patna."),
+        ]:
+            c.insert("hospital", dict(detail=detail, value=value), ignore=True)
         for table in ("doctors", "services", "departments"):
             print(table, c.select(table, ["count(*)"]).fetchone()[0])
 
