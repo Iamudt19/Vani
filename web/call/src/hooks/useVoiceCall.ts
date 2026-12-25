@@ -159,6 +159,8 @@ export function useVoiceCall(){
   const output=useRef<GainNode|null>(null);
   const lastReply=useRef('');
   const echoUntil=useRef(0);
+  const opening=useRef<AbortController|null>(null);
+  const [connectionNote,setConnectionNote]=useState('');
   const pendingVoice=useRef<AbortController|null>(null);
   const Recognition=getSpeechRecognitionCtor();
   const refreshJudgeProof=useCallback(async()=>{
@@ -174,6 +176,7 @@ export function useVoiceCall(){
     volume(1);setSpeaking(false);setActive(false);
   }
   function quiet(){
+
     pendingVoice.current?.abort();pendingVoice.current=null;
     if(source.current){
       source.current.onended=null;source.current.stop();source.current.disconnect();
@@ -183,11 +186,11 @@ export function useVoiceCall(){
   }
   function interrupt(){
     if(submitting.current||!busy.current)return;
-    turn.current++;quiet();busy.current=false;listen();
+    turn.current++;quiet();busy.current=false;setHint('');listen();
   }
   function listen(){
     if(!live.current||submitting.current||muted.current||mic.current||!Recognition)return;
-    if(busy.current&&!allowInterrupt.current)return;
+    if(busy.current&&(!source.current||!allowInterrupt.current))return;
     const r=new Recognition();
     mic.current=r;r.lang=language.current==='en'?'en-IN':'hi-IN';
     r.continuous=false;r.interimResults=true;
@@ -199,9 +202,9 @@ export function useVoiceCall(){
       if(!started){started=true;overlapped=!!source.current||performance.now()<echoUntil.current}
       if(source.current){
         overlapped=true;
-        // Silence playback immediately while waiting for words to distinguish echo.
-        volume(0);
-      }else if(busy.current)interrupt();
+        // Keep the reply audible until recognition confirms a real interruption.
+        volume(.65);
+      }
     }
     r.addEventListener('speechstart',speechStarted);
     r.onresult=e=>{
@@ -238,7 +241,8 @@ export function useVoiceCall(){
       void latest.current(text);
     };
     r.onerror=e=>{
-      if(e.error==='no-speech'){
+      if(e.error==='aborted'||e.error==='no-speech'){
+        volume(1);
         if(!busy.current)setHint('Still listening. Say “repeat that” to hear the last answer.');
         return;
       }
@@ -326,51 +330,142 @@ export function useVoiceCall(){
           timeline:[...(p.timeline??[]),{stage:result.source,ts:new Date().toISOString(),detail:{answer:text}}]}));
       }
       if(silent.current)return finish();
-      listen();
       const controller=new AbortController();pendingVoice.current=controller;
-      const audio=await (await post('voice',{voice:activeVoice,speed:rate,text,mode},controller.signal)).arrayBuffer();
+      setHint('Generating voice on Render…');
+      const timeout=window.setTimeout(()=>controller.abort(),90000);
+      let audio:ArrayBuffer;
+      try{
+        audio=await (await post('voice',{voice:activeVoice,speed:rate,text,mode},controller.signal)).arrayBuffer();
+      }finally{window.clearTimeout(timeout)}
       if(id!==turn.current)return;
-      const context=ctx.current!;
-      const buffer=await context.decodeAudioData(audio);
+      await playReply(audio,id);
       if(id!==turn.current)return;
-      if(silent.current)return finish();
-      const player=context.createBufferSource();
-      output.current=context.createGain();output.current.connect(context.destination);
-      player.buffer=buffer;player.connect(output.current);source.current=player;setPlaying(true);
-      player.onended=()=>{if(source.current===player)finish()};player.start();
       const ms=Math.round(performance.now()-start);
       if(event)void post('timing',{event,session:session.current,ms}).catch(()=>{});
       latency({turnId:String(id),clientDeltaMs:ms,mode});
       proof(p=>({...p,latest_turn:{...p.latest_turn,ms_to_first_audio:ms}}));
     }catch{
-      if(id===turn.current){submitting.current=false;setWaiting(false);error('Could not complete the turn. Check the records before retrying a booking.');finish();}
+      if(id!==turn.current)return;
+      const failedAsk=submitting.current;
+      submitting.current=false;
+      setWaiting(false);
+      setHint('');
+      error(failedAsk ? 'Could not get a reply. Check your connection.' : 'Voice unavailable. Select Replay to hear the reply again.');
+      finish();
     }
+  }
+
+  async function playReply(audio:ArrayBuffer,id:number){
+    const context=ctx.current;
+    if(!context || id!==turn.current)return;
+    if(context.state==='suspended')await context.resume();
+    const buffer=await context.decodeAudioData(audio);
+    if(id!==turn.current)return;
+    if(silent.current)return finish();
+    const player=context.createBufferSource();
+    output.current=context.createGain();
+    output.current.connect(context.destination);
+    player.buffer=buffer;
+    player.connect(output.current);
+    source.current=player;
+    setPlaying(true);
+    setHint('');
+    player.onended=()=>{if(source.current===player)finish()};
+    player.start();
+    listen();
   }
   const latest=useRef(sendTextTurn);
   latest.current=sendTextTurn;
   function endCall(){
+    opening.current?.abort();
+    opening.current=null;
+    setConnectionNote('');
     setSmsEnabled(false);setHint('');lastReply.current='';setDeposit(null);release();submitting.current=false;setWaiting(false);setStep('');setEmailPreview('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
     void ctx.current?.close();ctx.current=null;setStatus('ended');
   }
   useEffect(()=>{
-    void refreshJudgeProof();
-    window.addEventListener("pagehide",release);
-    const timer=setInterval(refreshJudgeProof,5000);
-    const beat=setInterval(()=>{if(session.current)void post('call',{session:session.current}).catch(()=>{})},30000);
-    return ()=>{window.removeEventListener("pagehide",release);clearInterval(timer);clearInterval(beat);if(live.current)endCall()};
+    const leave=()=>{if(live.current || opening.current)endCall()};
+    window.addEventListener("pagehide",leave);
+    const timer=import.meta.env.DEV ? setInterval(refreshJudgeProof,5000) : undefined;
+    const beat=import.meta.env.DEV ? setInterval(()=>{
+      if(session.current)void post('call',{session:session.current}).catch(()=>{});
+    },30000) : undefined;
+    return ()=>{
+      window.removeEventListener("pagehide",leave);
+      clearInterval(timer);
+      clearInterval(beat);
+      leave();
+    };
   },[refreshJudgeProof]);
-  function startCall(){
-    ctx.current=new AudioContext();void ctx.current.resume();
-    session.current=crypto.randomUUID();setId(session.current.slice(0,8));setLog([]);proof({});latency(null);topic.current='';
-    setContext([]);setDeposit(null);setPaymentNote('');
-    const startedSession=session.current;
-    void post('call',{session:startedSession}).then(r=>r.json()).then(data=>{
-      if(session.current===startedSession && data.session)setId(data.session);
-    }).catch(()=>{});
-    muted.current=silent.current=false;setMuted(false);setSilent(false);
-    verify('');otpError('');setSms([]);
-    live.current=true;setStatus('active');error(Recognition?'':'Use Chrome for voice input. Text is available.');
-    listen();
+
+  async function startCall(){
+    if(opening.current || live.current)return;
+    const request=new AbortController();
+    opening.current=request;
+    setStatus('connecting');
+    setConnectionNote('Connecting to Render…');
+    setHint('');
+    error('');
+    const slow=window.setTimeout(()=>{
+      if(opening.current===request)setConnectionNote('Render may be asleep. Waiting for it to wake up…');
+    },3000);
+    const timeout=window.setTimeout(()=>request.abort(),120000);
+    const id=++turn.current;
+    try{
+      const context=new AudioContext();
+      ctx.current=context;
+      const ready=context.resume();
+      const sid=crypto.randomUUID();
+      const text=language.current==='en'
+        ? 'Hello, this is CarePlus Hospital in Patna. How can I help you today?'
+        : 'केयर प्लस अस्पताल में आपका स्वागत है। मैं आपकी कैसे मदद कर सकती हूँ?';
+      const [res]=await Promise.all([post('call',{
+        session:sid,greeting:true,text,voice:activeVoice,speed
+      },request.signal),ready]);
+      if(opening.current!==request)return;
+      const hasAudio=res.headers.get('Content-Type')?.startsWith('audio/');
+      const audio=hasAudio ? await res.arrayBuffer() : null;
+      const label=hasAudio ? sid.slice(0,8) : (await res.json()).session;
+      if(opening.current!==request)return;
+      if(!label)throw Error('Invalid call response');
+      session.current=sid;
+      setId(label);
+      setLog([]);
+      proof({});
+      latency(null);
+      topic.current='';
+      setContext([]);
+      setDeposit(null);
+      setPaymentNote('');
+      muted.current=silent.current=false;
+      setMuted(false);
+      setSilent(false);
+      verify('');
+      otpError('');
+      setSms([]);
+      error(Recognition?'':'Use Chrome for voice input. Text is available.');
+      if(audio){
+        lastReply.current=text;
+        message('assistant',text);
+        busy.current=true;
+        await playReply(audio,id);
+      }
+      if(opening.current!==request)return;
+      live.current=true;
+      setStatus('active');
+      listen();
+    }catch{
+      if(opening.current!==request)return;
+      endCall();
+      error('Could not start the call on Render. Please try again.');
+    }finally{
+      window.clearTimeout(slow);
+      window.clearTimeout(timeout);
+      if(opening.current===request){
+        opening.current=null;
+        setConnectionNote('');
+      }
+    }
   }
   function changeLanguage(value:string){
     language.current=value;setLang(value);
@@ -384,7 +479,7 @@ export function useVoiceCall(){
     allowInterrupt.current=!allowInterrupt.current;setBarge(allowInterrupt.current);
     if(busy.current&&!allowInterrupt.current)pause();else listen();
   }
-  return {emailPreview,activeVoice,context,deposit,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
+  return {connectionNote,emailPreview,activeVoice,context,deposit,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
     transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,
     providerInfo:{stt:'browser-speech',tts:'Kokoro'},speechRecognitionSupported:!!Recognition,
     startCall,endCall,toggleMode,sendTextTurn,voice,setVoice,speed,setSpeed,records,

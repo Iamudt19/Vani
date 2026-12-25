@@ -20,7 +20,7 @@ export function App() {
   const {
     emailPreview,activeVoice,context,deposit,paymentNote,pay,smsEnabled,setSmsEnabled,mobileSuffix,requestSmsCode,
     playing,barge,toggleBarge,hint,interrupt,lang, changeLanguage, service, waiting, step, holdUntil, records, voice, setVoice, speed, setSpeed, sessionId,
-    status,
+    status,connectionNote,
     mode,
     micActive,
     micMuted,
@@ -56,7 +56,8 @@ export function App() {
     const el=transcriptRef.current;
     if(el)el.scrollTop=el.scrollHeight;
   },[transcripts]);
-  const isLive = status === "active" || status === "connecting" || status === "escalated";
+  const connecting = status === "connecting";
+  const isLive = status === "active" || status === "escalated";
 
   const handleOtpSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -113,6 +114,7 @@ export function App() {
   React.useEffect(()=>{
     const change=()=>setTab(route());window.addEventListener('popstate',change);
     const count=async()=>{try{const r=await fetch('/api/queue-count');if(r.ok)setPending((await r.json()).count)}catch{}};
+    if(!import.meta.env.DEV)return ()=>window.removeEventListener('popstate',change);
     void count();const id=setInterval(count,5000);
     return ()=>{clearInterval(id);window.removeEventListener('popstate',change)};
   },[]);
@@ -189,7 +191,12 @@ export function App() {
             <span><strong>Send real SMS</strong> · {smsEnabled?"On for this call. Verification codes go to your +91 number.":"Off. Demo codes appear here only."} Messaging charges may apply.</span>
           </label>
           <div className="call-controls">
-            {!isLive ? (
+            {connecting ? (
+              <>
+                <span role="status" aria-live="polite">{connectionNote}</span>
+                <button type="button" className="btn-secondary" onClick={endCall}>Cancel</button>
+              </>
+            ) : !isLive ? (
               <button type="button" className="btn-primary" onClick={() => {stopPreview();startCall()}}>
                 Start Voice Call
               </button>
@@ -252,7 +259,7 @@ export function App() {
             </label>
             <label className="voice-field">Pace<select aria-label="Speed" value={speed} onChange={e=>setSpeed(Number(e.target.value))}>
               {[.8,.85,.9,1].map(n=><option key={n} value={n}>{n}×</option>)}</select></label>
-            <button className="btn-chip" disabled={waiting} onClick={previewVoice}>{preview||(isLive?"Replay":"Preview voice")}</button>
+            <button className="btn-chip" disabled={waiting||connecting} onClick={previewVoice}>{preview||(isLive?"Replay":"Preview voice")}</button>
             <label><input type="checkbox" checked={barge} onChange={toggleBarge}/> Voice interruptions</label>
           </div>
           {context.length>0&&<div className="context-strip">{context.map((c,i)=><span className="context-chip" key={i}>{c}</span>)}</div>}

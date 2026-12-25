@@ -21,7 +21,17 @@ class RenderTest(unittest.TestCase):
 import sys, types, runpy
 sys.path.insert(0, 'server/voice')
 sys.modules['razorpay'] = types.ModuleType('razorpay')
-sys.modules['kokoro_onnx'] = types.SimpleNamespace(Kokoro=lambda *args: None)
+class Options:
+    def add_session_config_entry(self, *args):
+        pass
+sys.modules['onnxruntime'] = types.SimpleNamespace(SessionOptions=Options, InferenceSession=lambda *args,**kw: None)
+class Samples:
+    def clip(self,*args):return self
+    def __mul__(self,n):return self
+    def astype(self,t):return self
+    def tobytes(self):return bytes(100)
+engine = types.SimpleNamespace(create=lambda *args,**kw: (Samples(),24000))
+sys.modules['kokoro_onnx'] = types.SimpleNamespace(Kokoro=types.SimpleNamespace(from_session=lambda *args:engine))
 runpy.run_path('server/voice/careplus_app.py', run_name='__main__')
 """
             # Bind an ephemeral port and report the actual address to the parent.
@@ -52,6 +62,10 @@ http.server.ThreadingHTTPServer.server_activate = activate
                     check("HEAD", "/", 200)
                     check("GET", "/health", 200)
                     check("GET", "/api/queue-count", 200)
+                    opening = {"session":"test","greeting":True,"text":"Hello","voice":"af_heart","speed":0.9}
+                    self.assertTrue(check("POST","/api/call",200,opening).startswith(b"RIFF"))
+                    self.assertTrue(check("POST","/api/voice",200,opening).startswith(b"RIFF"))
+                    self.assertIn("session",json.loads(check("POST","/api/call",200,{"session":"test"})))
                     for path in ("records", "desk", "storage", "phone/state"):
                         check("GET", "/api/" + path, 404)
                     for path in ("staff", "manual", "payment", "reminders"):

@@ -92,6 +92,22 @@ def hour(q):
     if m and 1<=int(m[1])<=12 and int(m[2] or 0)<60:
         return int(m[1])%12+(12 if m[3] in ('pm','in the evening','in the afternoon') else 0)+int(m[2] or 0)/60
 
+def match_doctor(docs,q):
+    aliases = {
+        'D01':'heart|cardio', 'D02':'neuro|brain', 'D03':'physician|general doctor',
+        'D04':'pediatric|paediatric|child', 'D05':'ortho|bone',
+        'D06':'skin|dermatology', 'D07':'eye|ophthalmology', 'D08':'ear|nose|throat|ent',
+        'D09':'dental|tooth|teeth', 'D10':'lung|lungs|pulmonology',
+        'D11':'stomach|gastroenterology', 'D12':'diabetes|endocrinology',
+        'D13':'urology|bladder', 'D14':'kidney|nephrology', 'D15':'gynaecologist|gynecology',
+    }
+    doc=next((d for d in docs if re.search(r"\b"+re.escape(d[1].lower())+r"(?:'s|s)?\b",q)),None)
+    if not doc and 'kidney function' not in q:
+        doc=next((d for d in docs if d[2].lower() in q or
+                  re.search(r'\b(?:'+aliases.get(d[0],r'(?!)')+r')\b',q)),None)
+    return doc
+
+
 def answer(question,previous='',readonly=False):
     q=re.sub(r'[.,!?₹]','',question.lower()).replace('i c u','icu').replace('x-ray','xray').replace('x ray','xray')
     q=re.sub(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b",lambda m:str('zero one two three four five six seven eight nine ten'.split().index(m[0])),q)
@@ -112,18 +128,7 @@ def answer(question,previous='',readonly=False):
             return identity()
         if writing: c.execute('BEGIN IMMEDIATE')
         docs=c.select('doctors', None).fetchall()
-        aliases = {
-            'D01':'heart|cardio', 'D02':'neuro|brain', 'D03':'physician|general doctor',
-            'D04':'pediatric|paediatric|child', 'D05':'ortho|bone',
-            'D06':'skin|dermatology', 'D07':'eye|ophthalmology', 'D08':'ear|nose|throat|ent',
-            'D09':'dental|tooth|teeth', 'D10':'lung|lungs|pulmonology',
-            'D11':'stomach|gastroenterology', 'D12':'diabetes|endocrinology',
-            'D13':'urology|bladder', 'D14':'kidney|nephrology', 'D15':'gynaecologist|gynecology',
-        }
-        doc=next((d for d in docs if re.search(r"\b"+re.escape(d[1].lower())+r"(?:'s|s)?\b",q)),None)
-        if not doc and not re.search('department|hours|open|close|kidney function',q):
-            doc=next((d for d in docs if d[2].lower() in q or
-                      re.search(r'\b(?:'+aliases.get(d[0],r'(?!)')+r')\b',q)),None)
+        doc=match_doctor(docs,q) if not re.search('department|hours|open|close',q) else None
         kind=next((k for k in ('ICU','General','Private','Emergency') if k.lower() in q),None)
         if writing:
             if 'bed' in q or 'room' in q:
