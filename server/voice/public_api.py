@@ -1,6 +1,7 @@
 """Public caller policy. Staff operations remain separate from patient sessions."""
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -90,8 +91,21 @@ def private_question(question):
                           r'\b(how many|list|show).{0,30}(appointments?|patients?)\b',text))
 
 
+def normalize_bed(text, previous=''):
+    # Correct the transcription only in an explicit bed reservation phrase.
+    text = re.sub(r'\b(book|reserve|need|want)\s+((?:(?:one|a|an|the|this|general|private|icu|emergency)\s+)*)bit\b',
+                  r'\1 \2bed', text, flags=re.I)
+    clean = text.lower().strip()
+    if previous in ('beds', 'free', 'used') and re.fullmatch(r'(?:please )?(?:book|reserve)(?: it| this| one)?(?: for me)?[.!?]?', clean):
+        return 'book a bed'
+    if previous == 'beds' and any(clean in (kind.lower(), kind.lower() + ' bed') for kind in booking.KINDS):
+        return 'book a ' + clean + ' bed'
+    return text
+
+
 def answer(sid, question, previous='', lang='en', mailbox=None):
     """Use persisted local booking rules without the unsafe free-form staff path."""
+    question = normalize_bed(question, previous)
     normalized = language.normalize(question, '') if lang != 'en' else question
     clean = normalized.lower().strip(' .!?')
     if (desk.checker.check_sync(question).matched or
@@ -102,12 +116,26 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
     private = private_question(clean)
     if blocked or private:
         return booking.result('Please contact reception for staff operations or patient records.')
+    all_bed_rates = (re.search(r'\bbeds?\b',clean) and
+                     re.search(r'\b(prices?|rates?|costs?|charges?)\b|how much',clean) and
+                     not any(re.search(r'\b'+kind.lower()+r'\b',clean) for kind in booking.KINDS))
+    rates = {}
     with care.connect(readonly=True) as c:
         draft = c.select('booking_calls', ['state'], {'session': sid}).fetchone()
+        if all_bed_rates:
+            for kind,rate in c.select('beds',['type','daily']):
+                if kind in booking.KINDS and rate is not None:
+                    rates.setdefault(kind,set()).add(rate)
+    if rates:
+        values = ', '.join(f'{kind} {min(rates[kind])}' if len(rates[kind])==1 else
+                           f'{kind} {min(rates[kind])} to {max(rates[kind])}'
+                           for kind in booking.KINDS if kind in rates)
+        step = json.loads(draft[0]).get('step','') if draft else ''
+        return language.translate(booking.result(f'Daily bed rates in rupees are {values}. Which type would you like?',step=step),lang)
     if not draft and clean in ('hello', 'hi', 'hey', 'namaste', 'नमस्ते'):
-        return language.translate(care.answer('hello', readonly=True), lang)
+        return language.translate(care.answer('hello', readonly=True,public=True), lang)
     if not draft and re.match(r'^(how many|how much|what|which|when|where|is there|is a|are there|do you have)\b',clean):
-        return language.translate(care.answer(normalized, previous, readonly=True),lang)
+        return language.translate(care.answer(normalized, previous, readonly=True,public=True),lang)
     if not draft and re.search(r'\b(fever|cough|cold|diagnos|prescrib|medicine should)\b',clean):
         return booking.result('I cannot diagnose symptoms or recommend treatment. Reception can help arrange a general physician visit. Would you like to book a doctor?')
     demo = os.getenv('VANI_DEMO_MODE') == 'true'
@@ -117,7 +145,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
         # Availability and directory questions remain usable; never silently use
         # mock verification against public patient data.
         if not draft and not re.search(r'\b(book|reserve|schedule|cancel|reschedule|want|need)\b', clean):
-            return language.translate(care.answer(normalized, previous, readonly=True), lang)
+            return language.translate(care.answer(normalized, previous, readonly=True,public=True), lang)
         return booking.result('Booking verification is unavailable. Please contact reception; no booking was made.', unavailable=True)
     delivery.bind(sid, not demo)
     # Staff routing includes the deterministic emergency checker. Payment/email

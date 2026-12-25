@@ -146,7 +146,7 @@ export function useVoiceCall(){
   const [paymentNote,setPaymentNote]=useState('');
   async function pay(action:string,extra:object={}){
     if(!deposit)return;
-    const route=action==='order'?'create-order':action==='verify'?'verify-payment':'payment';
+    const route=action==='order'?'create-order':action==='verify'?'verify-payment':action==='status'?'payment-status':'payment';
     const sid=session.current;
     const result=await (await post(route,{...extra,session:sid,reference:deposit.reference,action})).json();
     if(result.message && sid===session.current){
@@ -194,6 +194,9 @@ export function useVoiceCall(){
   const browserSpeechReject=useRef<((reason:Error)=>void)|null>(null);
   const browserStartTimer=useRef<number|undefined>(undefined);
   const browserVoiceChoice=useRef<boolean|null>(null);
+  const voiceFailed=useRef(false);
+  const [browserVoice,setBrowserVoice]=useState(false);
+  const browserVoiceSupported=typeof window!=='undefined'&&'speechSynthesis' in window&&typeof SpeechSynthesisUtterance!=='undefined';
   const selectedTts=useRef('server');
   const [ttsLabel,setTtsLabel]=useState('Server voice');
   const Recognition=getSpeechRecognitionCtor();
@@ -215,6 +218,7 @@ export function useVoiceCall(){
     if(browserUtterance.current){
       browserUtterance.current.onend=browserUtterance.current.onerror=null;
       window.speechSynthesis?.cancel();browserUtterance.current=null;
+      echoUntil.current=performance.now()+450;
     }
     window.clearTimeout(browserStartTimer.current);browserStartTimer.current=undefined;
     browserSpeechReject.current?.(new DOMException('Voice cancelled','AbortError'));browserSpeechReject.current=null;
@@ -230,7 +234,7 @@ export function useVoiceCall(){
   }
   function listen(){
     if(!live.current||submitting.current||muted.current||mic.current||!Recognition)return;
-    if(busy.current&&(!source.current||!allowInterrupt.current))return;
+    if(busy.current&&(!(source.current||browserUtterance.current)||!allowInterrupt.current))return;
     const r=new Recognition();
     mic.current=r;r.lang=language.current==='en'?'en-IN':'hi-IN';
     r.continuous=false;r.interimResults=true;
@@ -239,7 +243,7 @@ export function useVoiceCall(){
     function speechStarted(){
       if(mic.current!==r)return;
       setHint('');setSpeaking(true);
-      if(!started){started=true;overlapped=!!source.current||performance.now()<echoUntil.current}
+      if(!started){started=true;overlapped=!!(source.current||browserUtterance.current)||performance.now()<echoUntil.current}
       if(source.current){
         overlapped=true;
         // Keep the reply audible until recognition confirms a real interruption.
@@ -253,7 +257,7 @@ export function useVoiceCall(){
       if(!result)return;
       const text=result[0].transcript.trim();
       if(!text)return;
-      const echo=(overlapped||source.current||(!started&&performance.now()<echoUntil.current))
+      const echo=(overlapped||source.current||browserUtterance.current||(!started&&performance.now()<echoUntil.current))
         && resemblesPlayback(text,lastReply.current);
       if(echo){
         volume(1);
@@ -272,7 +276,7 @@ export function useVoiceCall(){
         volume(1);
         setSpeaking(false);started=false;overlapped=false;
         setHint('I missed that. Please say it again or type your answer.');
-        if(!source.current && !silent.current && !busy.current){
+        if(!source.current && !browserUtterance.current && !silent.current && !busy.current){
           void latest.current(language.current==='en'?'Sorry, I missed that. Could you repeat it?':'मुझे सुनाई नहीं दिया। कृपया फिर से बोलें।',undefined,true);
         }
         return;
@@ -301,12 +305,18 @@ export function useVoiceCall(){
   function finish(){
     quiet();busy.current=false;listen();
   }
-  async function playBrowserReply(text:string,id:number,rate:number){
-    if(!('speechSynthesis' in window))throw Error('Browser voice is unavailable. Read the reply in chat.');
+  function allowBrowserVoice(){
     if(browserVoiceChoice.current===null){
       browserVoiceChoice.current=window.confirm('Enable browser voice for this call? Your browser or device speech service may process the reply text. Choose Cancel to keep using text only.');
+      setBrowserVoice(browserVoiceChoice.current);
       message('system',browserVoiceChoice.current?'Browser voice enabled for this call. Your device or browser speech service may process spoken replies.':'Text mode enabled. Replies remain available in this chat.');
     }
+    return browserVoiceChoice.current;
+  }
+  async function playBrowserReply(text:string,id:number,rate:number){
+    if(id!==turn.current||silent.current)return null;
+    if(!browserVoiceSupported)throw Error('Browser voice is unavailable. Read the reply in chat.');
+    allowBrowserVoice();
     if(!browserVoiceChoice.current){setTtsLabel('Text');finish();return null}
     setTtsLabel('Browser voice');
     return await new Promise<number>((resolve,reject)=>{
@@ -323,7 +333,7 @@ export function useVoiceCall(){
       utterance.onstart=()=>{
         window.clearTimeout(browserStartTimer.current);browserStartTimer.current=undefined;
         if(id!==turn.current)return;
-        started=true;browserSpeechReject.current=null;setPlaying(true);setHint('');resolve(performance.now());
+        started=true;browserSpeechReject.current=null;setPlaying(true);setHint('');resolve(performance.now());listen();
       };
       utterance.onend=()=>{if(browserUtterance.current===utterance&&id===turn.current)finish()};
       utterance.onerror=()=>{
@@ -333,6 +343,30 @@ export function useVoiceCall(){
       };
       window.speechSynthesis.speak(utterance);
     });
+  }
+  function toggleBrowserVoice(){
+    if(!browserVoiceSupported)return;
+    if(!live.current){setHint('Start a call to choose browser voice.');return}
+    if(browserVoiceChoice.current===true){
+      browserVoiceChoice.current=false;setBrowserVoice(false);
+      if(browserUtterance.current){turn.current++;quiet();busy.current=false;listen()}
+      setTtsLabel(selectedTts.current==='browser'||selectedTts.current==='text'?'Text':'Server voice');
+      setHint('Browser voice disabled for this call. Replies remain available in chat.');
+      return;
+    }
+    // Turning the explicit control on asks again after a prior decline.
+    browserVoiceChoice.current=null;
+    if(!allowBrowserVoice())return;
+    setTtsLabel('Browser voice');
+    // Replace only pending/failed speech; never replay over current audio or
+    // cancel a booking request that is still awaiting its authoritative reply.
+    if((pendingVoice.current||voiceFailed.current)&&!source.current&&lastReply.current&&!submitting.current&&!silent.current){
+      const text=lastReply.current,id=++turn.current;
+      quiet();busy.current=true;voiceFailed.current=false;error('');
+      void playBrowserReply(text,id,speed).catch(()=>{
+        if(id===turn.current){error('Browser audio unavailable. Read the reply in chat.');finish()}
+      });
+    }
   }
   async function sendTextTurn(question:string,_lang?:string,replay=false,requestSms=false){
     if(!live.current||!question.trim())return;
@@ -353,7 +387,7 @@ export function useVoiceCall(){
         question=lastReply.current;replay=true;
       }
     }
-    pause();quiet();busy.current=true;error('');
+    pause();quiet();busy.current=true;voiceFailed.current=false;error('');
     const id=++turn.current, start=performance.now();
     let text=question;let event:number|undefined;
     try{
@@ -407,7 +441,7 @@ export function useVoiceCall(){
           timeline:[...(p.timeline??[]),{stage:result.source,ts:new Date().toISOString(),detail:{answer:text}}]}));
       }
       if(silent.current)return finish();
-      if(selectedTts.current==='browser'){
+      if(browserVoiceChoice.current===true||selectedTts.current==='browser'){
         const voiceRequested=performance.now();
         const started=await playBrowserReply(text,id,rate);
         if(started!==null&&id===turn.current){
@@ -434,6 +468,7 @@ export function useVoiceCall(){
       if(id!==turn.current)return;
       const audioReady=performance.now();
       await playReply(audio,id);
+      if(pendingVoice.current===controller)pendingVoice.current=null;
       if(id!==turn.current)return;
       const ms=Math.round(performance.now()-start);
       if(event)void post('timing',{event,session:session.current,ms}).catch(()=>{});
@@ -449,6 +484,7 @@ export function useVoiceCall(){
         return;
       }
       const failedAsk=submitting.current;
+      voiceFailed.current=!failedAsk;
       submitting.current=false;
       setWaiting(false);
       setHint('');
@@ -467,7 +503,12 @@ export function useVoiceCall(){
     if(id!==turn.current)return;
     if(!context)throw Error('Audio unavailable. Use the reply in chat.');
     if(context.state==='suspended'){
-      await Promise.race([context.resume(),new Promise<never>((_,reject)=>window.setTimeout(()=>reject(Error('Audio playback is blocked. Use Replay to retry.')),3000))]);
+      let timer:number|undefined;
+      try{
+        await Promise.race([context.resume(),new Promise<never>((_,reject)=>{
+          timer=window.setTimeout(()=>reject(Error('Audio playback is blocked. Use Replay to retry.')),3000);
+        })]);
+      }finally{window.clearTimeout(timer)}
     }
     const buffer=await context.decodeAudioData(audio);
     if(id!==turn.current)return;
@@ -490,6 +531,7 @@ export function useVoiceCall(){
     opening.current?.abort();
     opening.current=null;
     pendingAsk.current?.abort();pendingAsk.current=null;
+    browserVoiceChoice.current=null;setBrowserVoice(false);voiceFailed.current=false;
     setConnectionNote('');
     setSmsEnabled(false);setHint('');lastReply.current='';setDeposit(null);release();submitting.current=false;setWaiting(false);setStep('');setEmailPreview('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
     void ctx.current?.close();ctx.current=null;setStatus('ended');
@@ -521,7 +563,7 @@ export function useVoiceCall(){
       if(opening.current===request)setConnectionNote('Still waiting for the server. It may be starting or the connection may be slow.');
     },3000);
     const timeout=window.setTimeout(()=>request.abort(),65000);
-    const id=++turn.current;
+    ++turn.current;
     try{
       try{
         const context=new AudioContext();ctx.current=context;
@@ -535,18 +577,16 @@ export function useVoiceCall(){
         sid=issued.session;
       }
       session.current=sid;
-      browserVoiceChoice.current=null;selectedTts.current='server';setTtsLabel('Server voice');
+      browserVoiceChoice.current=null;setBrowserVoice(false);voiceFailed.current=false;selectedTts.current='server';setTtsLabel('Server voice');
       const text=language.current==='en'
         ? 'Hello, this is CarePlus Hospital in Patna. How can I help you today?'
         : 'केयर प्लस अस्पताल में आपका स्वागत है। मैं आपकी कैसे मदद कर सकती हूँ?';
-      const res=await post('call',{
-        session:sid,greeting:true,text,voice:activeVoice,speed
-      },request.signal);
+      // Establish the call independently of synthesis so a slow voice cannot
+      // hold the text conversation on the connecting screen.
+      const res=await post('call',{session:sid},request.signal);
       if(opening.current!==request)return;
-      const hasAudio=res.headers.get('Content-Type')?.startsWith('audio/');
-      const audio=hasAudio ? await res.arrayBuffer() : null;
-      const openingData=hasAudio?null:await res.json();
-      const label=hasAudio ? sid.slice(0,8) : openingData.session;
+      const openingData=await res.json();
+      const label=openingData.session;
       if(opening.current!==request)return;
       if(!label)throw Error('Invalid call response');
       setId(label);
@@ -570,14 +610,7 @@ export function useVoiceCall(){
       lastReply.current=greeting;message('assistant',greeting);
       selectedTts.current=openingData?.tts==='browser'&&openingData?.browserSpeechAllowed===true?'browser':openingData?.tts==='text'?'text':'server';
       if(selectedTts.current==='text')setTtsLabel('Text');
-      try{
-        if(audio){busy.current=true;await playReply(audio,id)}
-        else if(selectedTts.current==='browser'){busy.current=true;await playBrowserReply(greeting,id,speed)}
-      }catch{
-        if(id===turn.current){error('Audio could not start. Use Replay to retry, or continue with text.');finish()}
-      }
-      if(opening.current!==request)return;
-      listen();
+      void sendTextTurn(greeting,undefined,true);
     }catch{
       if(opening.current!==request)return;
       endCall();
@@ -604,6 +637,7 @@ export function useVoiceCall(){
     if(busy.current&&!allowInterrupt.current)pause();else listen();
   }
   return {connectionNote,emailPreview,activeVoice,context,deposit,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
+    browserVoice,browserVoiceSupported,toggleBrowserVoice,
     transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,
     providerInfo:{stt:'browser-speech',tts:ttsLabel},speechRecognitionSupported:!!Recognition,
     startCall,endCall,toggleMode,sendTextTurn,voice,setVoice,speed,setSpeed,records,

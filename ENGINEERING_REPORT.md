@@ -1,7 +1,7 @@
 # Vani deployment repair report
 
-Base commit: `738067f`. Working branch: `main`. Changes are uncommitted and
-unpushed. The local WhatsApp adapter, manual tester, README addition and UI
+Repair base commit: `738067f`. Target branch: `main`. The final integration
+combines the reviewed repair with upstream `57a450f` and `dcfc029`. The local WhatsApp adapter, manual tester, README addition and UI
 wording that existed before this task have been preserved. The private `.env`
 was not copied into any report or committed.
 
@@ -77,7 +77,8 @@ were retained; all new examples are placeholders or non-secret defaults.
   production build, 44 transformed modules.
 * Existing care/booking/services, checkout and email assertion scripts passed
   in isolated SQLite/mocked-provider checks. Waitlist HTTP checks passed.
-* `git diff --check` passed. Nothing was staged, committed, pushed or deployed.
+* `git diff --check` passed. These initial results preceded repository integration;
+  see the final integration checks below. No production settings were changed.
 
 The Windows failures also reproduce using the original test source from
 `738067f`, with the same two selected tests (one failure, one error):
@@ -141,12 +142,42 @@ Vercel settings, the environment-variable audit, additive Atlas migration
 steps, Razorpay test-webhook subscriptions, worker setup, fictional-patient
 manual checks and a non-destructive rollback plan.
 
-Suggested single commit title if the changes are reviewed together:
+## Integration with newer main commits
 
-```text
-fix: restore persisted public booking and harden storage, payments and voice
-```
+The local repair was saved in `76c4b18` before merging upstream `dcfc029`.
+Both histories are retained; the integration uses a normal merge and normal
+push. Private `.env`, runtime databases, generated audio, models, dependency
+folders and build output remain excluded from Git.
 
-Prefer the logical storage/API/payments/voice/deployment groups in the guide
-when creating reviewable commits. Review preserved WhatsApp work separately.
-Do not stage private environments, database/audio/model files or `.runtime`.
+The merge preserves the newer call UI, asynchronous greeting, transcription
+normalization, missing-bed and missing-transaction-guard checks, configuration
+diagnostics and launcher compatibility. Browser voice controls retain explicit
+per-call consent and signed sessions. Public routing shares one signed-session
+policy; unsigned browser UUIDs cannot authorize bookings. Public appointment
+and patient listings are restricted while staff reads remain available through
+separate authorization. Authenticated staff POST actions do not require a
+patient session.
+
+Payment links remain available with test keys. Upstream's implicit provider
+email delivery on Render was reconciled with the explicit delivery workflow:
+hosted link creation does not send a message, the caller chooses a channel,
+and durable jobs record consented delivery. The public web process does not
+start a competing payment polling thread; run the separate worker described
+in the deployment guide.
+
+Final integration validation is recorded below. These offline results do not
+establish real Atlas, provider or deployed browser readiness.
+
+* Final merged Python discovery: **201 tests, 169 passed, 30 skipped, one
+  failure and one error**, in 50.169 seconds. The two failures are the same
+  pre-existing Windows permission/Proactor cases documented above; the skip
+  group still requires a disposable Mongo replica set.
+* Signed public-booking/privacy tests **7 passed**; real HTTP public workflow
+  **11 passed**, including authenticated staff POST without a patient session.
+* Storage regressions **18 passed**, deployment diagnostics **5 passed**,
+  payment/job regressions **21 passed** and production launcher **2 passed**.
+* Final Node checks **32 passed**, including four additional browser voice
+  switch/consent checks. TypeScript and Vite production build passed.
+* Final whitespace/conflict checks passed. A value-only comparison against
+  local environment secrets found **zero matches** in tracked files; secret
+  values were neither printed nor copied into reports.

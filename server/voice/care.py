@@ -1,8 +1,8 @@
 import datetime as dt
 import json, re, sqlite3, urllib.request
+from contextlib import nullcontext
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from contextlib import nullcontext
 import storage
 
 db = Path(__file__).with_name('careplus.sqlite')
@@ -115,7 +115,7 @@ def match_doctor(docs,q):
     return doc
 
 
-def answer(question,previous='',readonly=False,connection=None):
+def answer(question,previous='',readonly=False,connection=None,public=False):
     q=re.sub(r'[.,!?₹]','',question.lower()).replace('i c u','icu').replace('x-ray','xray').replace('x ray','xray')
     q=re.sub(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b",lambda m:str('zero one two three four five six seven eight nine ten'.split().index(m[0])),q)
     q=' '.join(q.split()).replace('i c u','icu').replace('m r i','mri')
@@ -124,6 +124,12 @@ def answer(question,previous='',readonly=False,connection=None):
     source='MongoDB' if storage.backend() == 'mongodb' else 'SQLite'
     def say(msg,topic=''):
         return dict(reply=msg,topic=topic,source=source)
+    def private():
+        return say('Please contact reception for patient records.')
+    # Public information access never grants staff mutation privileges. The
+    # data policy also applies after topic resolution, including previous-topic
+    # hints and local classifier output; wording alone is not authorization.
+    readonly = readonly or public
     writing=re.match(r'^(book|reserve|cancel|make|release|change|set|update|add)\b',q)
     owner = nullcontext(connection) if connection is not None else connect(readonly=readonly or not writing)
     with owner as c:
@@ -157,6 +163,8 @@ def answer(question,previous='',readonly=False,connection=None):
         date=date_for(q)
         topic=''
         if has('upcoming|future') and has('reserv|book'):
+            if public:
+                return private()
             import booking
             upcoming=[r for r in booking.schedule(c) if r['arrival']>booking.stamp() and r['status']=='Reserved'
                       and (not kind or kind==r['type'])]
@@ -181,6 +189,8 @@ def answer(question,previous='',readonly=False,connection=None):
             fee=prices[test]
             return say(f'{test} costs {fee} rupees.')
         if has('lab bookings|lab appointments|lab tests booked'):
+            if public:
+                return private()
             total=c.select('labs', ['count(*)'], where={'status': {'$eq': 'Confirmed'}}).fetchone()[0]
             return say(f'{total} lab bookings.')
         if has(r'capacity for|space for|room for|can you accommodate|take another patient'): topic='free'
@@ -198,6 +208,8 @@ def answer(question,previous='',readonly=False,connection=None):
         else:
             topic=lookup(q)
             source='qwen3:1.7b'
+        if public and topic in ('appointments','patients'):
+            return private()
         if topic=='identity':return identity()
         if topic in ('beds','free','used'):
             import booking

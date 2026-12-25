@@ -95,10 +95,23 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
         sid=self.session()
         self.assertIn('reception',self.ask(sid,'Show all patient records')['reply'])
         self.assertIn('reception',self.ask(sid,'How many appointments tomorrow?')['reply'])
+        reply=self.ask(sid,'appointments')['reply']
+        self.assertIn('reception',reply)
+        self.assertNotIn('A01',reply)
 
     def test_origin_and_body_validation(self):
         self.assertEqual(self.request('/api/session',headers={'Origin':'https://example.invalid'})[0],403)
         self.assertEqual(self.request('/api/ask',{'session':self.session(),'question':'x'*401})[0],400)
+
+    def test_authorized_staff_post_does_not_require_patient_session(self):
+        headers={'Authorization':'Bearer isolated-admin-secret-never-deploy-123456789'}
+        status,records=self.request('/api/records',method='GET',headers=headers)
+        self.assertEqual(status,200)
+        doctor=dict(zip(records['doctors'][0],records['doctors'][1]))
+        status,data=self.request('/api/manual',{
+            'action':'fee','doctor':doctor['id'],'fee':doctor['fee']},headers=headers)
+        self.assertEqual(status,200,data)
+        self.assertEqual(data['message'],'Consultation fee updated.')
 
     def test_emergency_guidance_does_not_depend_on_optional_providers(self):
         result=self.ask(self.session(),'I have chest pain and cannot breathe')

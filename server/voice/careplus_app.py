@@ -20,7 +20,7 @@ if public and storage.backend() == 'mongodb':
         raise RuntimeError('Initialize the database with the explicit migration command first.')
     if public_api.workflow()=='booking' and 'durable_jobs' not in storage.database().list_collection_names():
         raise RuntimeError('Run scripts/upgrade_runtime.py before enabling public bookings.')
-else:
+elif os.getenv('VANI_SKIP_STARTUP_SETUP') != '1':
     care.setup(); booking.setup(); desk.setup()
 runtime = SpeechRuntime(root, public=public)
 
@@ -52,7 +52,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Vary','Origin')
         for name,value in (headers or {}).items():self.send_header(name,value)
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The client cancelled while synthesis was in progress.
 
     def payload(self,obj,status=200):
         # /api/records is a map of table names to row arrays; metadata belongs
@@ -161,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload({'error':'Too many requests. Please wait.'},429)
             if public and not public_api.permit('ip:'+self.client_address[0],count=180,seconds=60):
                 return self.payload({'error':'Too many requests. Please wait.'},429)
-            if production:
+            if production and public_api.valid_session(sid):
                 # Reminder mailboxes are derived from the authenticated session;
                 # caller-supplied mailbox IDs never grant access to another inbox.
                 import uuid
@@ -172,6 +175,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload({'error':'Bookings and payments are disabled in directory mode.'},403)
             opening = public and self.path == '/api/call' and data.get('greeting') is True
             if public and not opening and self.path in ('/api/call','/api/end'):
+                if self.path=='/api/call' and production:
+                    desk.call(sid,'start')
                 if self.path=='/api/end':
                     front_call.end(sid)
                     if production:
@@ -252,7 +257,7 @@ class Handler(BaseHTTPRequestHandler):
                     if public_api.private_question(q):
                         return self.payload(booking.result('Please contact reception for patient records.'))
                     answer=(public_api.answer(sid,q,topic,lang,data.get('reminderMailbox')) if production else
-                            front_call.answer(sid,q) if lang=='en' else care.answer(q, readonly=True))
+                            front_call.answer(sid,q) if lang=='en' else care.answer(q, readonly=True,public=True))
                     answer['responseMs']=round((time.monotonic()-started)*1000,2)
                     return self.payload(answer)
                 inbox_id=data.get('reminderMailbox')

@@ -45,6 +45,7 @@ export function App() {
     toggleMode,
     sendTextTurn,
     submitKeypadOtp,
+    browserVoice,browserVoiceSupported,toggleBrowserVoice,
   } = useVoiceCall();
 
   const [draft, setDraft] = useState("");
@@ -93,23 +94,10 @@ export function App() {
   const [intro,showIntro]=useState(()=>route()==='call'&&!matchMedia('(prefers-reduced-motion: reduce)').matches);
   const closeIntro=React.useCallback(()=>showIntro(false),[]);
   const [pending,setPending]=useState(0);
-  const [preview,setPreview]=useState('');
-  const player=React.useRef<HTMLAudioElement|null>(null);
-  function stopPreview(){
-    if(player.current){player.current.pause();URL.revokeObjectURL(player.current.src);player.current=null}
-    setPreview('');
-  }
-  async function previewVoice(){
-    if(preview){stopPreview();return}
+  function previewVoice(){
+    if(!isLive)return;
     const greeting=lang==='en'?'Welcome to CarePlus Hospital.':'केयर प्लस अस्पताल में आपका स्वागत है।';
-    if(isLive){void sendTextTurn([...transcripts].reverse().find(t=>t.role==='assistant')?.text??greeting,lang,true);return}
-    const audio=new Audio();player.current=audio;setPreview('Synthesizing…');
-    try{
-      const r=await fetch('/api/voice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({voice:activeVoice,speed,text:greeting})});
-      if(!r.ok)throw Error();
-      const blob=await r.blob();if(audio!==player.current)return;
-      audio.src=URL.createObjectURL(blob);audio.onended=stopPreview;setPreview('Stop preview');await audio.play();
-    }catch{if(audio===player.current)setPreview('Preview unavailable · Reset')}
+    void sendTextTurn([...transcripts].reverse().find(t=>t.role==='assistant')?.text??greeting,lang,true);
   }
   React.useEffect(()=>{
     const change=()=>setTab(route());window.addEventListener('popstate',change);
@@ -119,7 +107,7 @@ export function App() {
     return ()=>{clearInterval(id);window.removeEventListener('popstate',change)};
   },[]);
   function navigate(next:string){
-    stopPreview();history.pushState({},'',next==='call'?'/':'/?dashboard='+next);setTab(next);
+    history.pushState({},'',next==='call'?'/':'/?dashboard='+next);setTab(next);
   }
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -197,7 +185,7 @@ export function App() {
                 <button type="button" className="btn-secondary" onClick={endCall}>Cancel</button>
               </>
             ) : !isLive ? (
-              <button type="button" className="btn-primary" onClick={() => {stopPreview();startCall()}}>
+              <button type="button" className="btn-primary" onClick={() => void startCall()}>
                 Start Voice Call
               </button>
             ) : (
@@ -259,8 +247,9 @@ export function App() {
             </label>
             <label className="voice-field">Pace<select aria-label="Speed" value={speed} onChange={e=>setSpeed(Number(e.target.value))}>
               {[.8,.85,.9,1].map(n=><option key={n} value={n}>{n}×</option>)}</select></label>
-            <button className="btn-chip" disabled={waiting||connecting} onClick={previewVoice}>{preview||(isLive?"Replay":"Preview voice")}</button>
+            <button className="btn-chip" disabled={waiting||connecting||!isLive} title={isLive?'Replay the last reply':'Start a call, then choose Replay to hear the selected voice.'} onClick={previewVoice}>{isLive?'Replay':'Start call for voice'}</button>
             <label><input type="checkbox" checked={barge} onChange={toggleBarge}/> Voice interruptions</label>
+            {browserVoiceSupported&&<label><input type="checkbox" disabled={!isLive} checked={browserVoice} onChange={toggleBrowserVoice}/> Browser voice (may process text online)</label>}
           </div>
           {context.length>0&&<div className="context-strip">{context.map((c,i)=><span className="context-chip" key={i}>{c}</span>)}</div>}
           <details className="rules-card">

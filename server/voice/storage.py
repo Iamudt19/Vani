@@ -291,7 +291,9 @@ class MongoStore:
                 self.session.start_transaction(read_concern=ReadConcern('snapshot'), write_concern=WriteConcern('majority'))
                 for guard in self.guards:
                     key = guard if guard == 'transaction_guard' else 'guard:' + guard
-                    self.db['_vani_meta'].update_one({'_id': key}, {'$inc': {'version': 1}}, session=self.session)
+                    result = self.db['_vani_meta'].update_one({'_id': key}, {'$inc': {'version': 1}}, session=self.session)
+                    if not result.matched_count:
+                        raise RuntimeError('Booking transaction guard missing from the configured database.')
                 return self
             except Exception as exc:
                 self._abort()

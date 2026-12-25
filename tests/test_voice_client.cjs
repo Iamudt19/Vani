@@ -115,6 +115,8 @@ test('an explicit browser fallback keeps consent and avoids repeated server synt
     if(route==='/api/voice')return json({error:'Use browser voice',browserSpeechAllowed:true},409);
   }});
   await h.call.startCall();
+  // Greeting synthesis now runs after the call is already active.
+  await new Promise(resolve=>setImmediate(resolve));
   await h.call.sendTextTurn('Where is the pharmacy?');
   await h.call.sendTextTurn('What are visiting hours?');
   assert.equal(h.confirmations,1);
@@ -195,5 +197,66 @@ test('controlled session errors tell the caller to start a new call', async()=>{
   await h.call.startCall();
   await h.call.sendTextTurn('Where is the pharmacy?');
   assert.ok(h.errors().includes('Session expired. Start a new call.'));
+  h.call.endCall();
+});
+
+test('browser voice control requires consent before replacing pending server speech', async()=>{
+  let voiceSignal;
+  const h=harness({tts:'server',consent:true,fetch(route,init){
+    if(route==='/api/voice')return new Promise((resolve,reject)=>{
+      voiceSignal=init.signal;
+      init.signal.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')),{once:true});
+    });
+  }});
+  await h.call.startCall();
+  assert.ok(voiceSignal);
+  assert.ok(h.errors().includes('active'));
+  h.call.toggleBrowserVoice();
+  assert.equal(h.confirmations,1);
+  assert.equal(voiceSignal.aborted,true);
+  assert.equal(h.spoken.length,1);
+  assert.equal(h.requests.filter(r=>r.route==='/api/ask').length,0);
+  h.call.endCall();
+});
+
+test('declining browser voice control keeps replies in text', async()=>{
+  const h=harness({tts:'text'});
+  await h.call.startCall();
+  h.call.toggleBrowserVoice();
+  await h.call.sendTextTurn('Where is the pharmacy?');
+  assert.equal(h.confirmations,1);
+  assert.equal(h.spoken.length,0);
+  assert.ok(h.transcripts().some(item=>item.text.includes('ground floor')));
+  h.call.endCall();
+});
+
+test('disabling browser voice cancels speech and consent resets for the next call', async()=>{
+  const h=harness({consent:true});
+  await h.call.startCall();
+  h.call.toggleBrowserVoice();
+  assert.ok(h.cancelled>0);
+  await h.call.sendTextTurn('Where is the pharmacy?');
+  assert.equal(h.spoken.length,1);
+  h.call.endCall();
+  await h.call.startCall();
+  assert.equal(h.confirmations,2);
+  assert.equal(h.spoken.length,2);
+  h.call.endCall();
+});
+
+test('enabling browser voice preserves an in-flight booking request', async()=>{
+  let askSignal,complete;
+  const h=harness({tts:'text',consent:true,fetch(route,init){
+    if(route==='/api/ask')return new Promise(resolve=>{askSignal=init.signal;complete=resolve});
+  }});
+  await h.call.startCall();
+  const pending=h.call.sendTextTurn('Book an appointment');
+  h.call.toggleBrowserVoice();
+  assert.equal(askSignal.aborted,false);
+  assert.equal(h.spoken.length,0);
+  complete(json({reply:'Please choose a doctor.',source:'booking',topic:'doctor'}));
+  await pending;
+  assert.equal(h.spoken.length,1);
+  assert.equal(h.requests.filter(r=>r.route==='/api/ask').length,1);
   h.call.endCall();
 });

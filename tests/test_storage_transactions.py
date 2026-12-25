@@ -169,7 +169,7 @@ class MongoTransactionRegression(unittest.TestCase):
 
     def test_guard_contention_is_bounded_and_retried_before_callback(self):
         self.db.__getitem__.return_value.update_one.side_effect = [
-            LabelledError('TransientTransactionError'), None]
+            LabelledError('TransientTransactionError'), MagicMock(matched_count=1)]
         callback = MagicMock(return_value='ok')
         self.assertEqual(care.transact(callback), 'ok')
         self.assertEqual(callback.call_count, 1)

@@ -1,10 +1,12 @@
 # Vani: Render, Vercel and Atlas deployment
 
-This change targets the CarePlus runtime at commit `738067f`. It is **not a
+This change targets the CarePlus runtime, starting from `738067f` and integrating
+upstream `57a450f` and `dcfc029`. It is **not a
 production-readiness certification**. Code and offline checks are available;
 real Atlas contention, provider delivery, browser audio and deployed latency
 still need the staging checks below. No deployment settings, live data or
-provider accounts have been changed. No changes have been committed or pushed.
+provider accounts have been changed as part of the repair. Publishing these
+commits may trigger the repository's existing automatic deployment pipeline.
 
 ## Runtime and diagnosis
 
@@ -44,7 +46,9 @@ Git history was reviewed from Piyush's `ade7985` backend implementation through
 the deployment/directory (`c0d0ade`, `63a7802`), natural-call (`792c98a`) and
 notification (`d441bd5`) changes. The history includes a deployment PR revert;
 the actual checked-out CarePlus entry point is authoritative. Existing local
-WhatsApp changes were preserved. All implementation work is on local `main`.
+WhatsApp changes were preserved. The integration targets `origin/main`. The
+older `scripts/run_production.py` command delegates to `scripts/serve.py`, so
+both launchers use the same configuration validation and startup policy.
 
 ## Render web service
 
