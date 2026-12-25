@@ -1,11 +1,9 @@
 # Vani Call: direct microphone calling
 
-This caller-only app sends microphone audio directly to the local Whisper
-model and plays Vani's Kokoro replies at their native sample rate (normally
-24 kHz), without the SIP channel's 8 kHz reduction. Browser replies use normal
-1× pace, a shorter greeting and a short pause between long reply chunks.
-Open the transcript sheet and choose **Replay reply** to hear the received
-reply again without resubmitting a conversation or booking action. Replay
+The caller-only app recognizes speech locally. Choose English, हिन्दी or ಕನ್ನಡ
+before dialing. The phone remembers the selection. Kokoro voices handle English
+and Hindi; Kannada uses the Mac's installed Soumya voice. Use **Replay** on the
+call screen to hear an answer without submitting another action. Replay
 audio is held only in memory and cleared on hangup.
 It has a number pad, Call, Mute,
 an Android-style in-call screen, Sound, Hang up, keypad submission and
@@ -16,11 +14,11 @@ this does not call SIM/mobile numbers or emergency services.
 ## Start
 
 1. Start Vani, then start/rebuild Vani Phone using the existing launcher.
-   Both SIP and web calls use the configured CarePlus API and language.
+   SIP keeps its configured language; web calls choose their own.
 2. On the Mac, open **http://localhost:8772/**, allow the microphone and
-   tap **Call**. The number is already 100.
+   tap **Call**. An empty dial pad also calls 100.
 3. Wait for Vani's reply to finish, then speak and pause. Partial transcription
-   begins after 0.5 seconds of audio and refreshes about every 0.45 seconds,
+   begins after 0.9 seconds of audio and refreshes about every 1.4 seconds,
    with at most one recognition request in flight. A finished turn is sent
    after 0.9 seconds of silence, allowing a short pause within a sentence;
    one turn is limited to 15 seconds. The microphone gate retains 0.3 seconds
@@ -103,14 +101,18 @@ phone `down` command when finished.
 
 ## Checks
 
-The web dialer uses a warmed `tiny.en` Whisper model for English and `tiny`
-for Hindi; SIP retains its existing model. Set `VANI_WEBPHONE_MODEL` to
-override the web model. Smaller models trade recognition accuracy for speed.
-Measured local HTTP caption requests were 0.66–1.08 seconds when warm and
-about 3 seconds for the first request. Capturing audio and refreshing the
-laptop add delay. One-second word-to-screen latency is a target, not a
-guarantee. Physical Android microphone, installation and Wi-Fi testing remain
-necessary; browser tests use a synthetic microphone.
+The web dialer uses multilingual Whisper base for English and as a fallback.
+VANI_WEBPHONE_MODEL can override it with another multilingual model. Hindi
+and Kannada use the OpenVoiceOS int8 ONNX exports of AI4Bharat IndicConformer
+(downloaded once into the shared models volume). No caller audio is uploaded
+to the model host. Kannada speech output requires the Mac backend and Soumya
+voice. The language adapter covers hospital and booking vocabulary, not general
+translation. Some names and database details may remain in English.
+
+During a booking, “cancel” or **Stop request** stops the current draft. An
+uncertain sound-alike asks for clarification. To manage an existing appointment,
+say “cancel my appointment” and follow the verification and review prompts.
+Browser tests use synthetic input; check the actual handset on Wi-Fi too.
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -p 'test_webphone.py' -v

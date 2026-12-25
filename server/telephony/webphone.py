@@ -6,6 +6,7 @@ Audio is bounded PCM16 mono at 8 kHz and exists only in memory.
 from __future__ import annotations
 
 import base64
+from copy import copy
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -13,7 +14,8 @@ import secrets
 import threading
 import time
 
-from .bridge import END_CALL, telephone_reply
+from .bridge import END_CALL
+from .dialogue import greeting, interpret, local, spoken_reply
 
 ASSETS = Path(__file__).with_name("webphone")
 MAX_AUDIO = 8000 * 2 * 15
@@ -55,24 +57,32 @@ class WebPhone:
         return "Verification code entered" if call.get("step") == "otp" else (
             "Mobile number provided" if call.get("step") == "mobile" else text)
 
-    def start(self, number):
+    def start(self, number, language=None):
+        lang = self.api.language if language is None else language
+        if lang not in ("en", "hi", "kn", "hinglish"):
+            raise PhoneError("Choose English, Hindi or Kannada.")
+        api = self.api
+        if lang != api.language:
+            # Running bridge as __main__ creates a different class identity.
+            # A shallow copy shares the HTTP opener but not the language setting.
+            api = copy(api)
+            api.language = lang
         if number != "100":
             raise PhoneError("Dial 100 to reach Vani. Other numbers are not connected.")
         with self.state_lock:
             if self.call is not None or not self.line_lock.acquire(blocking=False):
                 raise PhoneError("Vani is on another call. Please try again shortly.", 409)
             now = self.clock()
-            call = dict(token=secrets.token_urlsafe(32), session="web-" + secrets.token_hex(16),
+            call = dict(lang=lang, api=api, token=secrets.token_urlsafe(32), session="web-" + secrets.token_hex(16),
                         lock=threading.Lock(), closing=False, started=now, seen=now, reply="", step="", finalized=0, state_sequence=0)
             self.call = call
             self.view = dict(id=secrets.token_hex(8), active=True, phase="connecting", transcripts=[], partial="",
                              muted=False, started=int(time.time()*1000), transcriptionMs=0, revision=self.view["revision"]+1)
         with call["lock"]:
             try:
-                self.api.start(call["session"])
-                reply = ("Hello. I'm Vani, the CarePlus demo AI receptionist. How can I help?" if self.api.language == "en" else
-                         "नमस्ते। मैं वाणी, केयर प्लस अस्पताल की एआई डेमो रिसेप्शनिस्ट हूँ। मैं आपकी क्या मदद कर सकती हूँ?")
-                result = self.response(call, reply)
+                api.start(call["session"])
+                call["prompt"] = greeting(lang)
+                result = self.response(call, call["prompt"])
                 return dict(result, call=call["token"])
             except Exception:
                 self.close_locked(call)
@@ -88,10 +98,15 @@ class WebPhone:
     def response(self, call, reply, ended=False):
         self.message("assistant", reply)
         self.update(phase="thinking")
-        audio = self.api.speech_wav(reply)
+        audio = call["api"].speech_wav(reply)
         call["reply"] = reply
         self.update(phase="speaking" if not ended else "ended")
-        return dict(reply=reply, audio=base64.b64encode(audio).decode(), ended=ended)
+        return dict(reply=reply, requestActive=bool(call["step"]), audio=base64.b64encode(audio).decode(), ended=ended)
+
+    def recognize(self, call, pcm, partial=False):
+        if hasattr(self.recognizer, "phone_transcribe"):
+            return self.recognizer.phone_transcribe(pcm, call["lang"], partial)
+        return self.recognizer.transcribe(pcm)
 
     def partial(self, token, pcm, utterance):
         call = self.lookup(token)
@@ -105,7 +120,7 @@ class WebPhone:
             raise PhoneError("Transcription busy.", 409)
         try:
             started = self.clock()
-            text = self.recognizer.transcribe(pcm)
+            text = self.recognize(call, pcm, partial=True)
             elapsed = round((self.clock()-started)*1000)
             call["seen"] = self.clock()
             display = self.display_question(call, text)
@@ -163,25 +178,28 @@ class WebPhone:
             started = self.clock()
             if pcm is not None:
                 with self.recognizer_lock:
-                    question = self.recognizer.transcribe(pcm)
+                    question = self.recognize(call, pcm)
                 self.update(transcriptionMs=round((self.clock()-started)*1000))
             else:
                 question = text.strip()
             if call["closing"]:
                 raise PhoneError("This call has ended.", 410)
+            lang = call["lang"]
             if not question:
-                return self.response(call, "I missed that. Please repeat after I finish speaking.")
+                return self.response(call, local(lang, "Sorry, could you say that again?",
+                    "माफ़ कीजिए, फिर से कहेंगे?", "ಕ್ಷಮಿಸಿ, ಇನ್ನೊಮ್ಮೆ ಹೇಳುತ್ತೀರಾ?"))
             self.message("user", self.display_question(call, question))
-            if END_CALL.fullmatch(question):
-                result = self.response(call, "Goodbye.", ended=True)
+            if END_CALL.fullmatch(question) or question.strip(" .।") in ("ಕರೆ ಮುಗಿಸಿ", "ಕರೆ ನಿಲ್ಲಿಸಿ", "कॉल काट दो"):
+                result = self.response(call, local(lang, "Goodbye.", "धन्यवाद, नमस्ते।", "ಧನ್ಯವಾದಗಳು. ನಮಸ್ಕಾರ."), ended=True)
                 self.close_locked(call)
                 return result
-            if question.lower().strip(" .!?") in ("repeat", "repeat that", "फिर से बोलो"):
-                return self.response(call, call["reply"])
-            result = self.api.ask(call["session"], question[:400])
+            query, direct = interpret(call, question, pcm is not None)
+            if direct:
+                return self.response(call, direct)
+            result = call["api"].ask(call["session"], query[:400])
             call["step"] = result.get("step", "")
-            # Web calls create staff requests; only SIP calls can ring reception.
-            reply = telephone_reply(result, self.api.language)
+            reply = spoken_reply(result, lang)
+            call["prompt"] = reply
             return self.response(call, reply)
         finally:
             call["seen"] = self.clock()
@@ -190,7 +208,7 @@ class WebPhone:
     def close_locked(self, call):
         call["closing"] = True
         try:
-            self.api.end(call["session"])
+            call["api"].end(call["session"])
         finally:
             with self.state_lock:
                 if self.call is call:
@@ -285,7 +303,7 @@ def make_server(host, port, phone):
                 token = self.headers.get("X-Vani-Call", "")
                 utterance = int(self.headers.get("X-Vani-Utterance", "0"))
                 if self.path == "/api/start":
-                    return self.payload(phone.start(data.get("number")))
+                    return self.payload(phone.start(data.get("number"), data.get("language")))
                 if self.path == "/api/end":
                     phone.end(token)
                     return self.payload(dict(ended=True))

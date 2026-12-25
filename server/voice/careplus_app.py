@@ -1,4 +1,5 @@
 import io, wave, threading, json, os, mimetypes
+import subprocess, tempfile
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from functools import lru_cache
@@ -21,6 +22,14 @@ lock = threading.Lock()
 
 
 def speech(text, voice, speed):
+    if voice == 'kn_soumya':
+        # Feed text through stdin, not command arguments or a persistent recording.
+        with lock, tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'reply.wav'
+            subprocess.run(['/usr/bin/say', '-v', 'Soumya', '-r', str(round(165 * speed)),
+                            '-o', str(path), '--file-format=WAVE', '--data-format=LEI16@22050'],
+                           input=text.encode('utf-8'), check=True, timeout=25)
+            return path.read_bytes()
     with lock:
         if voice=='soft_warm':
             style=.55*synth.get_voice_style('af_nicole')+.45*synth.get_voice_style('af_bella')
@@ -182,7 +191,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload(desk.record(sid,lang,r,payments=not telephone))
             if self.path=='/api/voice':
                 text,voice,speed=data['text'],data['voice'],data['speed']
-                if voice not in ('af_heart','am_michael','hf_alpha','hm_omega','soft_warm','af_nicole','af_bella','af_sarah') or speed not in (.8,.85,.9,1) or not isinstance(text,str) or not 0<len(text)<=600:
+                if voice not in ('kn_soumya','af_heart','am_michael','hf_alpha','hm_omega','soft_warm','af_nicole','af_bella','af_sarah') or speed not in (.8,.85,.9,1) or not isinstance(text,str) or not 0<len(text)<=600:
                     return self.send_error(400)
                 render=speech if data.get('mode')=='naive' else cached_speech
                 return self.send(render(text,voice,speed),'audio/wav')

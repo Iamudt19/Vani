@@ -249,7 +249,7 @@ def route(c,sid,d,q,approved=None):
         return ask('name',f"{d['label']} at {when(t)}. What is the patient's full name?")
     if step=='name':
         name=re.sub(r"^(?:my name is|patient name is|the patient is|i am) ",'',q)
-        if not re.fullmatch(r"[a-zऀ-ॿ][a-zऀ-ॿ '-]{1,59}",name):return ask(step,'Please repeat the patient name.')
+        if not re.fullmatch(r"[a-zऀ-ॿಅ-ೣ][a-zऀ-ॿಅ-ೣ '-]{1,59}",name):return ask(step,'Please repeat the patient name.')
         d['name']=name.title()
         return ask('mobile','What’s your 10-digit mobile number?')
     if step=='mobile':
