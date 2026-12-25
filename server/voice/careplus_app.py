@@ -7,6 +7,7 @@ import care, booking, services, desk, checkout, delivery
 import storage, waitlist
 import reminders
 import front_call
+import public_booking
 from speech_queue import SpeechQueue, SpeechBusy, SpeechTimeout, SpeechFailed
 from dotenv import load_dotenv
 
@@ -140,7 +141,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send(file.read_bytes(),mimetypes.guess_type(file.name)[0] or 'application/octet-stream')
 
     def do_POST(self):
-        if public and self.path not in ('/api/call','/api/end','/api/ask','/api/voice'):
+        if public and self.path not in ('/api/call','/api/end','/api/ask','/api/voice','/api/create-order','/api/verify-payment','/api/payment-status'):
             return self.send_error(404)
         if self.headers.get_content_type()!='application/json':
             return self.send_error(415)
@@ -154,7 +155,12 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(sid,str) or len(sid)>80:return self.send_error(400)
             opening = public and self.path == '/api/call' and data.get('greeting') is True
             if public and not opening and self.path in ('/api/call','/api/end'):
-                if self.path=='/api/end':front_call.end(sid)
+                if self.path=='/api/end':
+                    front_call.end(sid)
+                    owner=public_booking.owner(sid)
+                    if owner:
+                        booking.end(owner)
+                        desk.call(owner,'end')
                 return self.payload(dict(session=desk.token(sid)[:8]))
             if self.path in ('/api/reminders','/api/reminders/respond'):
                 try:
@@ -173,6 +179,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.payload(dict(ok=False,message=str(exc)),400)
             actions={'/api/create-order':'order','/api/verify-payment':'verify','/api/payment-status':'status'}
             if self.path in actions or self.path=='/api/payment':
+                if public:
+                    sid=public_booking.owner(sid)
+                    if not sid:return self.send_error(400)
                 if self.path in actions:data['action']=actions[self.path]
                 try:return self.payload(desk.payment(sid,data))
                 except checkout.RazorpayAuthError:return self.payload(dict(error='Payment authentication failed.'),401)
@@ -206,10 +215,7 @@ class Handler(BaseHTTPRequestHandler):
                 lang=data.get('lang','en')
                 if lang not in ('en','hi','hinglish'):return self.send_error(400)
                 if public:
-                    # The local booking and staff workflows share simulated identities.
-                    answer=front_call.answer(sid,q) if lang=='en' else care.answer(q, readonly=True)
-                    return self.payload(dict(reply=answer['reply'],topic=answer.get('topic',''),
-                                             source=answer['source'],smsEnabled=False))
+                    return self.payload(public_booking.answer(sid,q,topic,lang))
                 inbox_id=data.get('reminderMailbox')
                 if inbox_id is not None:reminders.mailbox(inbox_id)
                 telephone=data.get('channel')=='sip-demo'
@@ -260,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=='__main__':
     if not public:
         threading.Thread(target=reminders.watch,daemon=True).start()
-        if checkout.enabled():threading.Thread(target=checkout.watch,daemon=True).start()
+    if checkout.enabled():threading.Thread(target=checkout.watch,daemon=True).start()
     host = '0.0.0.0' if public else '127.0.0.1'
     port = int(os.getenv('PORT') or os.getenv('VANI_PORT','8770'))
     print(f'Listening on {host}:{port}', flush=True)

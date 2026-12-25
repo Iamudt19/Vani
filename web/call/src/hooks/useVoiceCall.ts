@@ -119,7 +119,7 @@ export function useVoiceCall(){
   const [paymentNote,setPaymentNote]=useState('');
   async function pay(action:string,extra:object={}){
     if(!deposit)return;
-    const route=action==='order'?'create-order':action==='verify'?'verify-payment':'payment';
+    const route=action==='order'?'create-order':action==='verify'?'verify-payment':action==='status'?'payment-status':'payment';
     const sid=session.current;
     const result=await (await post(route,{...extra,session:sid,reference:deposit.reference,action})).json();
     if(result.message && sid===session.current){

@@ -40,9 +40,13 @@ def settings():
     return setting('GMAIL_ADDRESS'),setting('GMAIL_APP_PASSWORD').replace(' ','')
 
 
+def provider_email_enabled():
+    return bool(os.getenv("RENDER")) and checkout.enabled()
+
+
 def configured():
     sender,password=settings()
-    return bool(address(sender) and password)
+    return provider_email_enabled() or bool(address(sender) and password)
 
 
 def send(to,ref,amount,url):
@@ -160,8 +164,11 @@ def route(owner,q,lang,sid=None):
                     send(to,ref,amount,url)
             checkout.deliver_link(owner,ref,deliver,sid if via_wa else None,contact={
                 'notify_email':to,'preference':channel,
-                'survey_opt_in':'yes' if 'feedback' in value else None})
+                'survey_opt_in':'yes' if 'feedback' in value else None},
+                provider_email=to if provider_email_enabled() and not via_wa else None)
             reply='I’ve sent the payment link to your email. When you’re ready, you can ask me to check the payment.' if en else 'ईमेल भेज दिया है। भुगतान के बाद पेमेंट स्टेटस पूछें।'
+            if provider_email_enabled() and not via_wa:
+                reply='Razorpay accepted the email request. You can also open the test payment link in your caller panel.' if en else 'रेज़रपे ने ईमेल अनुरोध स्वीकार किया। टेस्ट भुगतान लिंक आपकी स्क्रीन पर भी है।'
             if via_wa:
                 reply='WhatsApp accepted the test link. I will email the booking details after payment verification.'
         except smtplib.SMTPAuthenticationError:

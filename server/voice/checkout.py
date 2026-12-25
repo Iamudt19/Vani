@@ -139,7 +139,7 @@ def request(owner,data):
         raise ValueError()
 
 
-def deliver_link(owner,ref,deliver,sid=None,*,contact=None):
+def deliver_link(owner,ref,deliver,sid=None,*,contact=None,provider_email=None):
     with locks[hash(ref)%len(locks)]:
         with care.connect() as c:
             p=get(c,ref,owner)
@@ -149,9 +149,12 @@ def deliver_link(owner,ref,deliver,sid=None,*,contact=None):
         if p['link_id'] and reconcile(p)['state']!='Pending':raise ValueError()
         if not p['link_id']:
             key=uuid.uuid4().hex
-            link=client().payment_link.create(dict(amount=p['amount']*100,currency='INR',reference_id=key,
+            request_data=dict(amount=p['amount']*100,currency='INR',reference_id=key,
                  description='Vani test deposit',expire_by=int(time.time())+3600,
-                 notify=dict(sms=False,email=False),accept_partial=False),timeout=8)
+                 notify=dict(sms=False,email=False),accept_partial=False)
+            if provider_email:
+                request_data["customer"] = {"email": provider_email}
+            link=client().payment_link.create(request_data,timeout=8)
             if not re.fullmatch(r'https://(?:[a-zA-Z0-9-]+\.)*(?:rzp\.io|rzp\.co|razorpay\.com)/[^\s]+',link['short_url']):
                 raise RazorpayAPIError()
             p.update(link_url=link['short_url'],link_id=link['id'])
@@ -162,7 +165,14 @@ def deliver_link(owner,ref,deliver,sid=None,*,contact=None):
         if contact:
             with care.connect() as c:
                 c.update('desk_payments', contact, {'reference':ref, 'token':owner})
-            deliver(p['amount'],p['link_url'])
+            if provider_email:
+                api = client().payment_link
+                details = api.fetch(p['link_id'],timeout=8)
+                if (details.get('customer') or {}).get('email','').lower() != provider_email.lower():
+                    raise ValueError('The existing payment link belongs to another recipient.')
+                api.notifyBy(p['link_id'],'email',timeout=8)
+            else:
+                deliver(p['amount'],p['link_url'])
         elif sid:
             msg=delivery.send(active['mobile'],f"Vani TEST deposit INR {p['amount']}. No real charge. {p['link_url']}")
             with care.connect() as c:

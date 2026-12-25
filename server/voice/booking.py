@@ -199,7 +199,7 @@ def parse_arrival(q):
     arrival=dt.datetime.combine(date,dt.time(),now.tzinfo)+dt.timedelta(minutes=round(h*60))
     return int(arrival.timestamp()) if arrival>now else None
 
-def turn(sid,question,previous,lang='en'):
+def turn(sid,question,previous,lang='en',*,public=False):
     import language
     with care.connect() as c:
         row=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
@@ -233,13 +233,13 @@ def turn(sid,question,previous,lang='en'):
         clean=language.normalize(question,step)
     elif lang!='en' and step in ('age','mobile','otp') and not info:
         clean=language.normalize(question,step)
-    r=process_turn(sid,clean,previous,lang,info)
+    r=process_turn(sid,clean,previous,lang,info,public=public)
     if r.pop('localized',False):
         r['detour']=True
         return r
     return language.translate(r,lang)
 
-def process_turn(sid,question,previous,lang='en',info=None):
+def process_turn(sid,question,previous,lang='en',info=None,*,public=False):
     q=' '.join(question.lower().translate(str.maketrans('','','.,!?')).split()).replace('i c u','icu')
     words='zero one two three four five six seven eight nine ten eleven twelve'.split()
     q=re.sub(r'\b('+'|'.join(words)+r')\b',lambda m:str(words.index(m[0])),q)
@@ -264,13 +264,15 @@ def process_turn(sid,question,previous,lang='en',info=None):
             d,q=decision
         if not d and conversation.target(q) and re.search(r'\b(get|make|arrange|schedule)\b',q) and not re.search(r'\b(cancel|reschedule|book)\b',q):
             q='book '+q
+        if public and not d and re.search(r'\b(cancel|reschedule|move|postpone)\b',q):
+            return result('Please contact reception to change an existing reservation.')
         if not d or 'service' in d:
             reply=services.route(c,sid,d,q,approved)
             if reply:return reply
         if d or (re.search(r'\b(book|reserve|need|want|booking)\b',q) and re.search(r'\b(bed|room)\b',q) and not re.search(r"\b(cancel|not|never|don't|dont)\b",q)):
             if not sid: return result('Start a voice call to book a bed.')
             return advance(c,sid,d or {'step':'type'},q,approved)
-    return care.answer(question,previous)
+    return care.answer(question,previous,readonly=public)
 
 def advance(c,sid,d,q,approved=None):
     def ask(prefix='',**extra):
@@ -293,7 +295,11 @@ def advance(c,sid,d,q,approved=None):
             d.update(changed)
             return ask(f"Switched to {kind} for {d['total']} rupees. ")
         d.update(kind=kind,step='arrival')
-        rate=c.select('beds', ['daily'], where={'type': {'$eq': kind}}).fetchone()[0]
+        rate_row=c.select('beds', ['daily'], where={'type': {'$eq': kind}}).fetchone()
+        if not rate_row:
+            d['step']='type'
+            return ask(f'No {kind} beds are listed. ')
+        rate=rate_row[0]
         available=sum(r[4]=='Vacant' for r in beds(c,kind))
         availability=f'{available} available now. I’ll check your full stay once I have the dates.' if available else f'All {kind} beds are full right now. You can check a future date.'
         return ask(f'{kind} costs {rate} rupees per day. {availability} ')
