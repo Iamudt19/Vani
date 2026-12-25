@@ -119,3 +119,19 @@ test('Speak now stops playback, unmutes the mic and returns to listening',async(
  c.nodes.get('speak').onclick();
  assert.equal(stopped,true);assert.equal(disconnected,true);assert.equal(track.enabled,true);assert.equal(c.run('phase'),'listening');assert.equal(c.run('busy'),false);
 });
+
+test('greeting and two quieter replies resume output and return to listening',async()=>{
+ const c=await client();
+ c.context.atob=atob;
+ c.run(`token='call';volume={};globalThis.levels=[];
+ context={state:'running',resume:async()=>{context.state='running'},
+ decodeAudioData:async()=>({duration:1,getChannelData:()=>new Float32Array([levels.length?0.08:0.8])}),
+ createBufferSource:()=>({connect(){},disconnect(){},start(){levels.push(context.state);this.onended()}})};`);
+ for(let n=0;n<3;n++){
+  await c.run("busy=true;play({audio:'YQ=='},generation)");
+  assert.equal(c.run('phase'),'listening');
+  assert.equal(c.run('busy'),false);
+  c.run("context.state='suspended'");
+ }
+ assert.deepEqual([...c.context.levels],['running','running','running']);
+});

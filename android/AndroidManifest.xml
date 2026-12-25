@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="in.careplus.vani" android:versionCode="3" android:versionName="2.1">
+<uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+<uses-permission android:name="android.permission.INTERNET"/>
+<uses-permission android:name="android.permission.CAMERA"/>
+<uses-feature android:name="android.hardware.camera" android:required="false"/>
+<uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
+<uses-permission android:name="android.permission.RECORD_AUDIO"/>
+<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+<application android:label="Vani Call" android:icon="@drawable/vani" android:allowBackup="false" android:networkSecurityConfig="@xml/trust" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+<activity android:name=".Scanner" android:exported="false" android:screenOrientation="portrait" android:theme="@android:style/Theme.Material.NoActionBar"/>
+<activity android:launchMode="singleTask" android:name=".Main" android:exported="true" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden">
+<intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+<intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="vanicall" android:host="pair"/></intent-filter>
+</activity></application></manifest>

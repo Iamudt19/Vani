@@ -68,6 +68,27 @@ export function App() {
 
   const [tab,setTab]=useState(route);
   const [phoneVisible,setPhoneVisible]=useState(false);
+  React.useEffect(()=>{
+    if(tab!=='call') return;
+    let stopped=false, timer=0;
+    async function publish(){
+      const panel=document.querySelector<HTMLElement>('.phone-frame');
+      if(panel){
+        // Send only displayed caller information, never keypad input or staff data.
+        const text=Array.from(panel.querySelectorAll<HTMLElement>(
+          '.phone-header span:last-child,.sms-bubble,.sms-empty,[role="status"],article,.android-summary'
+        )).map(el=>{const copy=el.cloneNode(true) as HTMLElement;copy.querySelectorAll('button,input,select').forEach(n=>n.remove());return Array.from(copy.childNodes,n=>n.textContent?.trim()).filter(Boolean).join(' · ')}).filter(Boolean).join('\n\n');
+        try {
+          await fetch('http://127.0.0.1:8776/panel',{method:'POST',
+            headers:{'Content-Type':'application/json'},body:JSON.stringify({panel:text}),
+            signal:AbortSignal.timeout(2500)});
+        } catch { /* The optional Android bridge is not running. */ }
+      }
+      if(!stopped)timer=window.setTimeout(publish,2000);
+    }
+    void publish();
+    return ()=>{stopped=true;window.clearTimeout(timer)};
+  },[tab]);
   const [intro,showIntro]=useState(()=>route()==='call'&&!matchMedia('(prefers-reduced-motion: reduce)').matches);
   const closeIntro=React.useCallback(()=>showIntro(false),[]);
   const [pending,setPending]=useState(0);
@@ -446,7 +467,7 @@ export function App() {
               )}
             </div>
 
-            {deposit&&step!=="payment-choice"&&!step.startsWith("email")&&<Payment key={deposit.reference} {...deposit} sms={smsEnabled} pay={pay} check={()=>sendTextTurn('Check payment status')}/>}
+            {deposit&&step!=="payment-choice"&&!step.startsWith("email")&&<div className="android-summary"><Payment key={deposit.reference} {...deposit} sms={smsEnabled} pay={pay} check={()=>sendTextTurn('Check payment status')}/></div>}
             {paymentNote&&<div role="status">{paymentNote}</div>}
             <AppointmentReminders revision={transcripts.length} onChange={() => void refreshJudgeProof()}/>
           </div>

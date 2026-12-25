@@ -32,3 +32,11 @@ voices.bin
 
 # Local MongoDB binaries, data and development logs
 .runtime/
+
+# Machine-specific Android packages and signing material
+*.apk
+*.apk.idsig
+*.jks
+*.keystore
+/Vani-WhatsApp.zip
+/.vscode/settings.json

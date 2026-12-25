@@ -3,6 +3,14 @@ let phase='idle', token='', generation=0, context, stream, microphone, input, si
 let muted=false, soundMuted=false, started=0, readyAt=0, busy=false, pendingStart=false, finishPlayback;
 let frames=[], preroll=[], voiced=0, silence=0, utterance=1, lastPartial=0, partialBusy=false, revision=-1;
 let installPrompt, polling=false, stateSequence=0, connectionLost=false;
+let requestActive=false;
+const language=$('language');
+try{
+  const saved=localStorage.getItem('vani-language');
+  if(['en','hi','kn'].includes(saved))language.value=saved;
+}catch{}
+language.onchange=()=>{try{localStorage.setItem('vani-language',language.value);}catch{}};
+$('stop-request').onclick=()=>{if(requestActive&&!busy)void turn('text',{text:'cancel'});};
 let lastReplyAudio='';
 const live=()=>!!token||pendingStart;
 const errors=message=>{ $('error').textContent=message||''; $('error').hidden=!message; };
@@ -47,7 +55,9 @@ function setPhase(value){
   $('status').textContent=({connecting:'Calling…',listening:muted?'Microphone muted':'Listening',thinking:'Thinking…',speaking:'Vani is speaking',ended:'Call ended'})[value]||'';
   $('send-text').disabled=!token||busy;
   $('replay').disabled=!token||busy||!lastReplyAudio;
-  $('speak').disabled=!token||(busy&&!player);
+  $('stop-request').hidden=!requestActive||value!=='listening';
+  $('stop-request').textContent=({hi:'प्रक्रिया रोकें',kn:'ವಿನಂತಿ ನಿಲ್ಲಿಸಿ'})[language.value]||'Stop request';
+  $('speak').hidden=value!=='speaking';$('speak').disabled=!token||(busy&&!player);
   if(token&&['listening','speaking'].includes(value))stateUpdate();
 }
 function stopAudio(){if(player){player.onended=null;try{player.stop();}catch{}player.disconnect();player=null;}finishPlayback?.();finishPlayback=undefined;}
@@ -60,14 +70,34 @@ function releaseMic(){
 async function keepAwake(){try{if('wakeLock' in navigator)wakeLock=await navigator.wakeLock.request('screen');}catch{}}
 async function play(result,id){
   if(id!==generation)return;
+  if(typeof result.requestActive==='boolean')requestActive=result.requestActive;
+  if(!result.ended)lastReplyAudio=result.audio;
   const bytes=Uint8Array.from(atob(result.audio),character=>character.charCodeAt(0));
   const audioContext=context;
   const buffer=await audioContext.decodeAudioData(bytes.buffer);
   if(id!==generation)return;
-  if(!result.ended)lastReplyAudio=result.audio;
+  // Each mono reply has its own level; never inherit a quiet synthesis level.
+  const samples=buffer.getChannelData(0);
+  let peak=0;
+  for(const sample of samples)peak=Math.max(peak,Math.abs(sample));
+  if(peak<0.0001)throw Error('Silent reply. Open Transcript to read it.');
+  const gain=Math.min(12,0.95/peak);
+  for(let i=0;i<samples.length;i++)samples[i]*=gain;
+  if(audioContext.state!=='running')void audioContext.resume().catch(()=>{});
   const node=audioContext.createBufferSource();player=node;node.buffer=buffer;node.connect(volume);setPhase('speaking');
-  await new Promise(resolve=>{finishPlayback=resolve;node.onended=resolve;node.start();});finishPlayback=undefined;
-  if(id!==generation)return;
+  let deadline;
+  try{
+    await new Promise((resolve,reject)=>{
+      finishPlayback=resolve;node.onended=resolve;
+      deadline=setTimeout(()=>reject(Error('Audio interrupted. Tap Replay.')),buffer.duration*1000+3500);
+      node.start();
+    });
+  }catch(error){
+    if(player===node)stopAudio();
+    throw error;
+  }finally{clearTimeout(deadline);}
+  if(id!==generation||player!==node)return;
+  finishPlayback=undefined;
   node.disconnect();player=null;
   if(result.ended){finish();return;}
   busy=false;readyAt=performance.now()+180;gateReset();setPhase('listening');
@@ -83,23 +113,34 @@ async function partial(){
 function onFrame(event){
   if(phase!=='listening'||muted||busy||performance.now()<readyAt){gateReset();return;}
   const frame=new Int16Array(event.data);let energy=0;for(const sample of frame)energy+=sample*sample;
-  const loud=Math.sqrt(energy/frame.length)>=220;
+  const loud=Math.sqrt(energy/frame.length)>=145;
   if(!frames.length){preroll.push(frame);if(preroll.length>15)preroll.shift();if(!loud)return;frames=[...preroll];preroll=[];lastPartial=0;}
   else frames.push(frame);
   if(loud){voiced++;silence=0;$('status').textContent='Hearing you…';}else silence++;
   if(silence>=45||frames.length>=750){
     if(voiced>=6){const pcm=pcmBuffer(),segment=utterance++;gateReset();void turn('audio',pcm,segment);}
     else{gateReset();$('status').textContent='Listening · speak now';}
-  }else if(voiced>=6&&frames.length>=25&&performance.now()-lastPartial>=450)void partial();
+  }else if(voiced>=6&&silence===0&&frames.length>=45&&performance.now()-lastPartial>=1400)void partial();
 }
 async function start(){
-  errors();if($('number').value!=='100'){errors('Only Vani at 100 is connected.');return;}
+  errors();if(!$('number').value)$('number').value='100';if($('number').value!=='100'){errors('Only Vani at 100 is connected.');return;}
   if(!isSecureContext||!navigator.mediaDevices?.getUserMedia){errors('Use the trusted HTTPS calling link on your phone. Open the setup link on your Mac if the certificate has not been installed.');return;}
-  const id=++generation;pendingStart=true;busy=true;muted=soundMuted=false;utterance=1;partialBusy=false;revision=-1;lastReplyAudio='';started=Date.now();
+  const id=++generation;pendingStart=true;busy=true;muted=soundMuted=false;utterance=1;partialBusy=false;revision=-1;lastReplyAudio='';started=Date.now();$('timer').textContent='00:00';
   $('mute').setAttribute('aria-pressed','false');$('mute').querySelector('small').textContent='Mute';$('sound').setAttribute('aria-pressed','false');$('sound').querySelector('small').textContent='Sound';
   $('digits').value='';$('call-keypad').hidden=true;document.body.dataset.keypad='false';$('toggle-keypad').setAttribute('aria-pressed','false');setPhase('connecting');
   try{
     const ctx=new AudioContext();context=ctx;await ctx.resume();
+    ctx.onstatechange=()=>{
+      if(ctx!==context)return;
+      if(ctx.state==='suspended'||ctx.state==='interrupted'){
+        errors('Audio paused. Tap here to resume.');
+        $('error').onclick=()=>{if(ctx===context)void ctx.resume().then(()=>errors());};
+        void ctx.resume().catch(()=>{});
+      }else if(ctx.state==='running'&&$('error').onclick){
+        $('error').onclick=null;
+        if($('error').textContent==='Audio paused. Tap here to resume.')errors();
+      }
+    };
     const acquired=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
     if(id!==generation){acquired.getTracks().forEach(track=>track.stop());return;}stream=acquired;
     for(const track of stream.getAudioTracks())track.addEventListener('ended',()=>{
@@ -110,7 +151,7 @@ async function start(){
     await ctx.audioWorklet.addModule('/microphone.js');if(id!==generation)return;
     input=ctx.createMediaStreamSource(stream);microphone=new AudioWorkletNode(ctx,'vani-microphone');sink=ctx.createGain();sink.gain.value=0;
     volume=ctx.createGain();volume.connect(ctx.destination);input.connect(microphone);microphone.connect(sink);sink.connect(ctx.destination);microphone.port.onmessage=onFrame;
-    const result=await request('start',{number:'100'},'');
+    const result=await request('start',{number:'100',language:language.value||'en'},'');
     if(id!==generation){void request('end',{},result.call).catch(()=>{});return;}
     token=result.call;pendingStart=false;void keepAwake();void poll();await play(result,id);
   }catch(failure){if(id!==generation)return;const call=token;finish();if(call)void request('end',{},call).catch(()=>{});errors(failure.name==='NotAllowedError'?'Allow microphone access, then call again.':failure.name==='NotFoundError'?'No microphone found.':failure.message);}
@@ -123,18 +164,18 @@ async function turn(path,payload,segment=0){
 }
 function finish(){
   if(token){try{const history=readHistory();localStorage.setItem('vani-phone-recents',JSON.stringify([{ts:started,seconds:Math.max(0,Math.round((Date.now()-started)/1000))},...history].slice(0,20)));}catch{}}
-  generation++;token='';pendingStart=false;busy=false;polling=false;connectionLost=false;lastReplyAudio='';releaseMic();
+  requestActive=false;generation++;token='';pendingStart=false;busy=false;polling=false;connectionLost=false;lastReplyAudio='';releaseMic();
   if($('transcript-dialog').open)$('transcript-dialog').close();
   $('transcripts').replaceChildren();$('partial').textContent='';$('message').value='';$('digits').value='';revision=-1;
   $('call-keypad').hidden=true;document.body.dataset.keypad='false';$('toggle-keypad').setAttribute('aria-pressed','false');
-  $('number').value='100';$('timer').textContent='Call ended';setPhase('ended');
+  $('number').value='';renderHistory();$('timer').textContent='Call ended';setPhase('ended');
 }
 function end(){const call=token;finish();if(call)void request('end',{},call).catch(()=>errors('Connection lost. The laptop will close the abandoned call automatically.'));}
 function digit(value,active){
   const field=active?$('digits'):$('number');if(active&&busy)return;
+  if(!active&&value==='#'){void start();return;}
   if(value==='*')field.value='';else if(value==='#'){if(active&&field.value){const text=field.value;field.value='';void turn('text',{text});}}
   else if(field.value.length<20)field.value+=value;
-  $('contact-hint').textContent=$('number').value==='100'?'Vani · AI receptionist':'';
 }
 for(const [target,active] of [['keypad',false],['active-keys',true]]){
   for(const [key,letters] of [['1',''],['2','ABC'],['3','DEF'],['4','GHI'],['5','JKL'],['6','MNO'],['7','PQRS'],['8','TUV'],['9','WXYZ'],['*',''],['0','+'],['#','']]){
@@ -168,7 +209,6 @@ $('replay').onclick=async()=>{
 };
 $('text-form').onsubmit=event=>{event.preventDefault();const text=$('message').value.trim();if(text&&token&&!busy){$('message').value='';void turn('text',{text});}};
 $('number').oninput=()=>{$('number').value=$('number').value.replace(/[^0-9]/g,'');};
-function showTab(recent){$('history').hidden=!recent;$('dial-content').hidden=recent;$('tab-keypad').setAttribute('aria-pressed',String(!recent));$('tab-recent').setAttribute('aria-pressed',String(recent));if(recent)renderHistory();}
 function readHistory(){
   try{
     const stored=JSON.parse(localStorage.getItem('vani-phone-recents')||'[]');
@@ -185,11 +225,10 @@ function readHistory(){
   }catch{return [];}
 }
 function renderHistory(){
-  const history=readHistory();
-  $('history-list').replaceChildren();if(!history.length){const p=document.createElement('p');p.className='empty-history';p.textContent='No recent calls';$('history-list').append(p);return;}
-  for(const row of history){const button=document.createElement('button');button.className='recent-call';const title=document.createElement('span');title.textContent='Vani · 100';const detail=document.createElement('small');detail.textContent=new Date(row.ts).toLocaleString()+' · '+row.seconds+' sec';title.append(detail);button.append(title);button.onclick=()=>{showTab(false);$('number').value='100';void start();};$('history-list').append(button);}
+  const history=missed?[]:readHistory();
+  $('history-list').replaceChildren();if(!history.length){const p=document.createElement('p');p.className='empty-history';p.textContent=missed?'No missed calls':'No recent calls';$('history-list').append(p);return;}
+  for(const row of history){const button=document.createElement('button');button.className='recent-call';const title=document.createElement('span');title.textContent='Vani · 100';const detail=document.createElement('small');detail.textContent=new Date(row.ts).toLocaleString()+' · '+row.seconds+' sec';title.append(detail);button.append(title);button.onclick=()=>{showTab('tab-keypad');$('number').value='100';void start();};$('history-list').append(button);}
 }
-$('tab-keypad').onclick=()=>showTab(false);$('tab-recent').onclick=()=>showTab(true);
 window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event;});
 $('install').onclick=async()=>{if(installPrompt){await installPrompt.prompt();installPrompt=null;}else $('install-help').showModal();};
 $('close-install').onclick=()=>$('install-help').close();window.addEventListener('appinstalled',()=>{$('install').hidden=true;});
@@ -200,3 +239,34 @@ async function connectivity(){try{const result=await fetchJSON('/api/status');if
 window.addEventListener('online',()=>void connectivity());setInterval(()=>{if(!live())void connectivity();},5000);
 if('serviceWorker' in navigator)void navigator.serviceWorker.register('/sw.js').catch(()=>{});
 void connectivity();setPhase('idle');
+
+let favorite=false, missed=false, tab='tab-keypad';
+try{favorite=localStorage.getItem('vani-favorite')==='yes';}catch{}
+function showTab(key){
+  tab=key;
+  const dial=tab==='tab-keypad';
+  $('history').hidden=!dial;$('dial-content').hidden=!dial;
+  $('directory').hidden=dial;
+  $('title').textContent=dial?'Dial':tab==='contacts'?'Contacts':'Favorites';
+  for(const name of ['tab-keypad','contacts','favorites'])$(name).setAttribute('aria-pressed',String(name===tab));
+  $('favorite').textContent=favorite?'★':'☆';
+  $('favorite').setAttribute('aria-pressed',String(favorite));
+  $('contact').disabled=tab==='favorites'&&!favorite;
+  $('contact').textContent=$('contact').disabled?'No favorites':'Vani · 100';
+  $('favorite').hidden=$('contact').disabled;
+  renderHistory();
+}
+for(const key of ['tab-keypad','contacts','favorites'])$(key).onclick=()=>showTab(key);
+$('favorite').onclick=()=>{
+  favorite=!favorite;
+  try{localStorage.setItem('vani-favorite',favorite?'yes':'no');}catch{}
+  showTab(tab);
+};
+$('contact').onclick=()=>{showTab('tab-keypad');$('number').value='100';void start();};
+$('collapse').onclick=()=>{$('dial-content').hidden=true;};
+for(const key of ['all','missed'])$(key).onclick=()=>{
+  missed=key==='missed';
+  $('all').setAttribute('aria-pressed',String(!missed));$('missed').setAttribute('aria-pressed',String(missed));
+  renderHistory();
+};
+showTab(tab);

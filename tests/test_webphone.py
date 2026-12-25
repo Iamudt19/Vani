@@ -342,5 +342,76 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.api.events, ["start", "ask", "ask", "end"])
 
 
+class MultilingualCallTests(unittest.TestCase):
+    def setUp(self):
+        self.api = API()
+        self.queries = []
+        self.recognizer = Recognizer()
+        self.phone = WebPhone(self.api, self.recognizer, threading.Lock())
+
+        def ask(session, text):
+            self.queries.append(text)
+            if text == 'cancel':
+                return dict(reply='Stopped. No changes were made.')
+            return dict(step='doctor', reply='Which doctor or specialty?')
+        self.api.ask = ask
+
+    def test_actual_mishearings_require_a_separate_answer(self):
+        token = self.phone.start('100')['call']
+        self.phone.turn(token, text='book doctor')
+        for i, word in enumerate(('pencil', 'tensile.', 'Can feel', 'Sil'), 1):
+            self.recognizer.transcribe = lambda pcm: word
+            answer = self.phone.turn(token, pcm=bytes(16000), utterance=i)
+            self.assertIn('stop this request', answer['reply'])
+            self.assertEqual(self.queries, ['book doctor'])
+            if i < 4:
+                self.assertIn('Which doctor', self.phone.turn(token, text='no')['reply'])
+        self.phone.turn(token, text='yes')
+        self.assertEqual(self.queries, ['book doctor', 'cancel'])
+
+    def test_clarification_does_not_confirm_booking(self):
+        token = self.phone.start('100')['call']
+        self.phone.call['step'] = 'confirm'
+        self.recognizer.transcribe = lambda pcm: 'Pencil'
+        self.phone.turn(token, pcm=bytes(16000), utterance=1)
+        self.phone.turn(token, text='repeat')
+        self.phone.turn(token, text='confirm')
+        self.phone.turn(token, text='no')
+        self.assertEqual(self.queries, [])
+
+    def test_language_is_per_call_and_cancel_stops_the_draft(self):
+        for lang, greeting, stop in [('hi','नमस्ते','रद्द करो'), ('kn','ನಮಸ್ಕಾರ','ರದ್ದು ಮಾಡಿ'), ('en','CarePlus','cancel it')]:
+            call = self.phone.start('100', lang)
+            self.assertIn(greeting, call['reply'])
+            self.assertEqual(self.phone.call['api'].language, lang)
+            self.assertEqual(self.api.language, 'en')
+            self.phone.turn(call['call'], text='book doctor')
+            self.assertFalse(self.phone.turn(call['call'], text=stop)['requestActive'])
+            self.assertEqual(self.queries[-1], 'cancel')
+            self.phone.end(call['call'])
+        with self.assertRaises(PhoneError):
+            self.phone.start('100', 'invalid')
+
+    def test_caller_repairs_and_acknowledgments(self):
+        token = self.phone.start('100')['call']
+        self.phone.turn(token, text='Great.')
+        self.assertEqual(self.queries, [])
+        self.phone.turn(token, text='book doctor')
+        self.assertIn('heart specialist', self.phone.turn(token, text='I want hard speech specialist.')['reply'])
+        self.phone.turn(token, text='yes')
+        self.assertEqual(self.queries[-1], 'heart specialist')
+        self.phone.call['step'] = 'purpose'
+        self.assertIn('scheduled pickup', self.phone.turn(token, text="It's casual pickup.")['reply'])
+        self.phone.turn(token, text='yes')
+        self.assertEqual(self.queries[-1], 'scheduled')
+
+    def test_kannada_details_and_negation(self):
+        from server.telephony.dialogue import kannada_question
+        self.assertIn('appointment', kannada_question('ನನಗೆ ಅಪಾಯಿಂಟ್ಮೆಂಟ್ ಬೇಕು', ''))
+        self.assertEqual(kannada_question('ನಾಳೆ ಬೆಳಿಗ್ಗೆ ಹತ್ತು ಗಂಟೆಗೆ', 'time'), 'tomorrow 10 am')
+        self.assertEqual(kannada_question('ನನ್ನ ಹೆಸರು ರವಿ ಕುಮಾರ್', 'name'), 'ರವಿ ಕುಮಾರ್')
+        self.assertNotIn('cancel', kannada_question('ರದ್ದು ಮಾಡಬೇಡಿ', 'confirm'))
+
+
 if __name__ == "__main__":
     unittest.main()

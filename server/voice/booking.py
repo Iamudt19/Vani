@@ -313,7 +313,7 @@ def advance(c,sid,d,q,approved=None):
         return ask(f"Bed {d['bed']} is on hold for ten minutes. ")
     elif step=='name':
         name=re.sub(r"^(?:(?:(?:a|the) )?(?:patient(?:'s|s)? |my |his |her )?(?:full )?name is|the name is|i am|it's) ",'',q)
-        if not re.fullmatch(r"[a-zऀ-ॿ][a-zऀ-ॿ '-]{1,59}",name) or name in ('yes','confirm','okay'):return ask()
+        if not re.fullmatch(r"[a-zऀ-ॿಅ-ೣ][a-zऀ-ॿಅ-ೣ '-]{1,59}",name) or name in ('yes','confirm','okay'):return ask()
         d.update(name=name.title(),step='age')
     elif step=='age':
         m=re.fullmatch(r'(?:i am |age )?(\d{1,3})(?: years? old)?',q)

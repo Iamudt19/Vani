@@ -112,17 +112,55 @@ class WhisperRecognizer:
     def __init__(self, settings: Settings, low_latency: bool = False):
         from faster_whisper import WhisperModel
         self.low_latency = low_latency
+        self.indic = {}
         self.language = "en" if settings.language == "en" else "hi"
         self.model = WhisperModel(settings.model, device="cpu", compute_type="int8",
-                                  download_root=settings.model_cache, cpu_threads=2 if low_latency else 4)
+                                  download_root=settings.model_cache, cpu_threads=4)
 
-    def transcribe(self, pcm: bytes) -> str:
+    def phone_transcribe(self, pcm: bytes, lang: str, partial: bool) -> str:
+        if lang in self.indic:
+            import numpy as np
+            from scipy.signal import resample_poly
+            samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+            audio = resample_poly(samples, 2, 1).astype(np.float32)
+            return self.indic[lang].recognize(audio, sample_rate=16000).strip()[:400]
+        return self.transcribe(pcm, language="hi" if lang == "hinglish" else lang, partial=partial)
+
+    def load_indic(self, cache):
+        """Use dedicated CTC models. Only download public weights, never send speech."""
+        import onnx_asr
+        import onnxruntime as ort
+        from huggingface_hub import snapshot_download
+        for lang in ("hi", "kn"):
+            folder = Path(cache or "/models") / "indic" / lang
+            files = ["model.int8.onnx", "config.json", "vocab.txt"]
+            try:
+                if not all((folder / name).is_file() for name in files):
+                    snapshot_download(f"OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-{lang}-onnx",
+                                      local_dir=folder, allow_patterns=files)
+                options = ort.SessionOptions()
+                options.intra_op_num_threads = 3
+                self.indic[lang] = onnx_asr.load_model("nemo-conformer-ctc", path=folder,
+                    quantization="int8", sess_options=options, providers=["CPUExecutionProvider"])
+            except Exception as exc:
+                LOG.warning("Using multilingual Whisper for %s (%s)", lang, type(exc).__name__)
+
+    def transcribe(self, pcm: bytes, *, language=None, partial=False) -> str:
         import numpy as np
         from scipy.signal import resample_poly
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
         audio = resample_poly(samples, 2, 1).astype(np.float32)
-        options = dict(best_of=1, temperature=0, without_timestamps=True) if self.low_latency else {}
-        segments, _ = self.model.transcribe(audio, language=self.language, beam_size=1,
+        options = {}
+        if self.low_latency:
+            options.update(best_of=1, temperature=0, without_timestamps=True)
+            if language and not partial:
+                options["hotwords"] = {
+                    "en": "CarePlus, appointment, cancel, cardiologist, scheduled pickup, ambulance",
+                    "hi": "केयर प्लस, अपॉइंटमेंट, रद्द, कैंसल, डॉक्टर, एम्बुलेंस",
+                    "kn": "ಕೇರ್ ಪ್ಲಸ್, ಅಪಾಯಿಂಟ್ಮೆಂಟ್, ರದ್ದು, ವೈದ್ಯರು, ಆಂಬುಲೆನ್ಸ್",
+                }[language]
+        segments, _ = self.model.transcribe(audio, language=language or self.language,
+                                           beam_size=3 if language and not partial else 1,
                                            condition_on_previous_text=False,
                                            vad_filter=not self.low_latency, **options)
         return " ".join(segment.text.strip() for segment in segments).strip()[:400]
@@ -170,7 +208,7 @@ class CarePlusClient:
 
     def ask(self, session: str, text: str):
         return self.request("/api/ask", {"session": session, "question": text,
-                           "lang": self.language, "channel": "sip-demo", "sms": False,
+                           "lang": "en" if self.language == "kn" else self.language, "channel": "sip-demo", "sms": False,
                            "transfer": self.transfer})
 
     def transfer_outcome(self, session, reference, outcome):
@@ -186,7 +224,7 @@ class CarePlusClient:
 
     def speech_wav(self, text: str) -> bytes:
         """Keep native voice quality for browsers; SIP still uses 8 kHz PCM."""
-        voice = 'af_heart' if self.language == 'en' else 'hf_alpha'
+        voice = {'en': 'af_heart', 'kn': 'kn_soumya'}.get(self.language, 'hf_alpha')
         output = io.BytesIO()
         expected = None
         parts = textwrap.wrap(text, 550, break_on_hyphens=False)
@@ -485,8 +523,11 @@ async def serve(settings: Settings, api, recognizer):
     if web_port := int(os.getenv("VANI_WEBPHONE_PORT", "0")):
         from .webphone import WebPhone, start_webphone
         web_api = CarePlusClient(settings.api_url, settings.language, transfer=False)
-        web_model = os.getenv('VANI_WEBPHONE_MODEL', 'tiny.en' if settings.language == 'en' else 'tiny')
+        web_model = os.getenv('VANI_WEBPHONE_MODEL') or 'base'
+        if web_model.endswith('.en'):
+            raise ValueError('The web phone requires a multilingual Whisper model')
         web_recognizer = WhisperRecognizer(replace(settings, model=web_model), low_latency=True)
+        web_recognizer.load_indic(settings.model_cache)
         # Warm inference before accepting calls, rather than delaying the first word.
         web_recognizer.transcribe(bytes(RATE * 2))
         web_server = start_webphone(settings.host, web_port,
