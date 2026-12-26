@@ -12,40 +12,27 @@ const route=()=>{
 import React, { useState } from "react";
 import { useVoiceCall } from "./hooks/useVoiceCall";
 
-const DEMO_UTTERANCES = [
-  {label:"Journey 1: Doctors",lang:"en",text:"When can I meet a heart specialist?"},
-  {label:"Journey 2: Bed Availability",lang:"en",text:"How many ICU beds are vacant?"},
-  {label:"Journey 3: Nurses",lang:"en",text:"How many nurses work at night?"},
-  {label:"Journey 4: Hospital Hours",lang:"en",text:"When does the hospital close?"},
-];
-
 export function App() {
   const {
-    emailPreview,activeVoice,context,deposit,verifiedBookings,afterHours,paymentNote,pay,smsEnabled,setSmsEnabled,mobileSuffix,requestSmsCode,
-    playing,barge,toggleBarge,hint,interrupt,lang, changeLanguage, service, waiting, step, holdUntil, records, voice, setVoice, speed, setSpeed, sessionId,
+    emailPreview,activeVoice,context,deposit,verifiedBookings,afterHours,paymentNote,pay,smsEnabled,mobileSuffix,requestSmsCode,
+    playing,barge,toggleBarge,hint,interrupt,lang, changeLanguage, service, waiting, step, holdUntil, voice, setVoice, speed, setSpeed, sessionId,
     status,connectionNote,
-    mode,
     micActive,
     micMuted,
     speakerMuted,
     speaking,
-    audioLevel,
     transcripts,
     smsList,
-    lastLatency,
     errorMsg,
     verifiedName,
     verifyError,
-    judgeProof,
     refreshJudgeProof,
     providerInfo,
-    speechRecognitionSupported,
     startCall,
     endCall,
     toggleMicMute,
     toggleSpeakerMute,
     talkToPerson,
-    toggleMode,
     sendTextTurn,
     submitKeypadOtp,
     browserVoice,browserVoiceSupported,toggleBrowserVoice,micWaveform,micWaveformReady,
@@ -53,7 +40,6 @@ export function App() {
 
   const [draft, setDraft] = useState("");
   const [otpInput, setOtpInput] = useState("");
-  const [showJudgeProof, setShowJudgeProof] = useState(false);
 
   const transcriptRef=React.useRef<HTMLDivElement>(null);
   React.useEffect(()=>{
@@ -130,7 +116,7 @@ export function App() {
           <p className="subtitle">CarePlus Hospital · <strong>{status}</strong> · {sessionId} · {providerInfo.tts} ({activeVoice}){afterHours&&<span className="queue-pill" style={{marginLeft:8,background:'#fef3c7',color:'#92400e'}}>After-hours mode</span>}</p>
         </div>
         <div className="mode-toggle workspace" aria-label="Workspace">
-           {[["call",isLive?"Voice Call · Live":"Voice Call"],["live","Live Calls"],["console","Front Desk Console ("+pending+")"],["reception","Reception"],["review","Quality Review"],["","Database"],["architecture","Architecture & Tech Stack"]].map(([key,title])=>
+           {[["call",isLive?"Voice Call · Live":"Voice Call"],["live","Live Calls"],["console","Console ("+pending+")"],["reception","Reception"],["review","Quality"],["","Database"],["architecture","Architecture"]].map(([key,title])=>
              <button key={key} className={"btn-pill "+(key==="architecture"?"arch-tab ":"")+(tab===key?"active":"")} aria-pressed={tab===key} onClick={()=>navigate(key)}>{title}</button>)}
         </div>
       </header>
@@ -151,44 +137,6 @@ export function App() {
       <div style={{display:tab==='call'?'block':'none'}}><PhoneCallMonitor onVisible={setPhoneVisible}/></div>
       <main className="layout" style={{display:tab==="call"&&!phoneVisible?"grid":"none"}}>
         <section className="call-panel">
-        <div className="topbar-actions">
-          <div className="mode-toggle" role="group" aria-label="Pipeline mode">
-            <button
-              type="button"
-              className={mode === "optimized" ? "btn-pill active" : "btn-pill"}
-              onClick={() => toggleMode("optimized")}
-            >
-              Optimized
-            </button>
-            <button
-              type="button"
-              className={mode === "naive" ? "btn-pill active-naive" : "btn-pill"}
-              onClick={() => toggleMode("naive")}
-            >
-              Naive Baseline
-            </button>
-          </div>
-          {lastLatency && (
-            <div className={`latency-badge ${lastLatency.clientDeltaMs <= 1200 ? "ok" : "slow"}`}>
-              First audio: <strong>{lastLatency.clientDeltaMs} ms</strong> ({lastLatency.mode})
-            </div>
-          )}
-          <button
-            type="button"
-            className="btn-pill"
-            style={{ border: "1px solid #cbd5e1" }}
-            onClick={() => {
-              setShowJudgeProof((v) => !v);
-              void refreshJudgeProof();
-            }}
-          >
-            {showJudgeProof ? "Hide Call Details" : "Show Call Details"}
-          </button>
-        </div>
-          <label className="sms-consent">
-            <input type="checkbox" disabled={waiting || (isLive && (smsEnabled || step==='otp' || step==='confirm'))} checked={smsEnabled} onChange={e=>setSmsEnabled(e.target.checked)}/>
-            <span><strong>Send real SMS</strong> · {smsEnabled?"On for this call. Verification codes go to your +91 number.":"Off. Demo codes appear here only."} Messaging charges may apply.</span>
-          </label>
           <div className="call-controls">
             {connecting ? (
               <>
@@ -263,10 +211,6 @@ export function App() {
             {browserVoiceSupported&&<label><input type="checkbox" disabled={!isLive} checked={browserVoice} onChange={toggleBrowserVoice}/> Browser voice (may process text online)</label>}
           </div>
           {context.length>0&&<div className="context-strip">{context.map((c,i)=><span className="context-chip" key={i}>{c}</span>)}</div>}
-          <details className="rules-card">
-            <summary>Hospital context · Live records</summary>
-            {records.hospital?.slice(1).map(([k,v])=><div className="rule-row" key={String(k)}><span className="rule-label">{k}</span><span className="rule-detail">{v}</span></div>)}
-          </details>
           {step==="checkout" && <div className="email-review" role="status"><strong>Choose payment</strong><button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("pay online")}>Email payment link</button><button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("pay at reception")}>Pay at reception</button></div>}
           {step==="payment-choice" && <div className="email-review" role="status">
             <strong>Booking confirmed. How would you like to receive the payment link?</strong>
@@ -350,93 +294,10 @@ export function App() {
 
           <div className="quick-demos">
             <button className="btn-chip" disabled={!isLive||!!step} onClick={()=>sendTextTurn("Book a bed")}>Book a bed</button>
-            <button className="btn-chip" disabled={!isLive||!!step||waiting} onClick={()=>sendTextTurn("Check my booking")}>Check existing booking</button>
-            {["Book an appointment","Book an ambulance","Book a lab test","Reschedule booking","Cancel booking"].map(label=>
-              <button key={label} className="btn-chip" disabled={!isLive||!!step||waiting} onClick={()=>sendTextTurn(label)}>{label}</button>)}
-            {DEMO_UTTERANCES.map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                className="btn-chip"
-                disabled={!isLive}
-                onClick={() => sendTextTurn(item.text, item.lang)}
-              >
-                {item.label}
-              </button>
-            ))}
+            <button className="btn-chip" disabled={!isLive||!!step||waiting} onClick={()=>sendTextTurn("Book an appointment")}>Book a doctor</button>
+            <button className="btn-chip" disabled={!isLive||!!step||waiting} onClick={()=>sendTextTurn("Book a lab test")}>Book a lab test</button>
+            <button className="btn-chip" disabled={!isLive||!!step||waiting} onClick={()=>sendTextTurn("Check my booking")}>Check my booking</button>
           </div>
-
-          <details>
-            <summary style={{cursor:"pointer"}}>CarePlus records &amp; voice settings</summary>
-            <p>Demo hospital · Pay by link or at reception · Chrome may process microphone audio online.</p>
-            <p>Try “repeat that”, “speak slower”, “wait” or “end call”. Use headphones if your microphone picks up replies.</p>
-            <p>Times in India | Prices in rupees</p>
-            {Object.entries(records).map(([key,rows])=> <details key={key}>
-              <summary style={{cursor:"pointer",textTransform:"capitalize"}}>{key} · {rows.length-1}</summary>
-              <div style={{overflowX:"auto"}}><table style={{textAlign:"left",width:"100%",fontSize:"0.85rem"}}>
-                <tbody>{rows.map((row,i)=><tr key={i}>{row.map((v,j)=>i?<td key={j}>{v??"Unassigned"}</td>:<th key={j}>{v}</th>)}</tr>)}</tbody>
-              </table></div>
-            </details>)}
-          </details>
-
-          {showJudgeProof && (
-            <div
-              style={{
-                border: "1px solid #cbd5e1",
-                borderRadius: "10px",
-                padding: "12px",
-                background: "#f8fafc",
-                fontSize: "0.8rem",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <strong>Call Timeline</strong>
-                <span style={{ background: "#fef3c7", color: "#92400e", padding: "2px 8px", borderRadius: "999px", fontWeight: 700, fontSize: "0.7rem" }}>
-                  STAGING ONLY · SCHEDULING ADAPTER: {judgeProof?.scheduling_adapter ?? "CarePlus database"}
-                </span>
-              </div>
-
-              <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", marginTop: "8px", color: "#334155" }}>
-                <span>
-                  Booking Ref: <code>{judgeProof?.booking_ref ?? "pending"}</code>
-                </span>
-                <span>
-                  Voice <code>{activeVoice}</code>
-                </span>
-                <span>
-                  Deposit <code>{paymentNote || "No payment reported"}</code>
-                </span>
-                <span>
-                  First Audio: <strong>{judgeProof?.latest_turn?.ms_to_first_audio ? judgeProof.latest_turn.ms_to_first_audio + " ms" : "—"}</strong>
-                </span>
-                <span>
-                  Useful Result: <strong>{judgeProof?.latest_turn?.time_to_useful_result_ms ? judgeProof.latest_turn.time_to_useful_result_ms + " ms" : "—"}</strong>
-                </span>
-              </div>
-
-              {judgeProof?.handoffs && judgeProof.handoffs.length > 0 && (
-                <div style={{ marginTop: "8px", padding: "6px 8px", background: "#fff", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                  <strong>Handoff:</strong> <code>{judgeProof.handoffs[0].status}</code> · Queue:{" "}
-                  <code>{judgeProof.handoffs[0].queue}</code> · Owner: <code>{judgeProof.handoffs[0].assigned_owner}</code>
-                  {judgeProof.handoffs[0].caller_notified_text && (
-                    <div style={{ color: "#475569", marginTop: "2px" }}>Caller told: {judgeProof.handoffs[0].caller_notified_text}</div>
-                  )}
-                </div>
-              )}
-
-              <ol style={{ margin: "8px 0 0", paddingLeft: "18px", color: "#1e293b" }}>
-                {(judgeProof?.timeline ?? []).length === 0 ? (
-                  <li style={{ color: "#64748b" }}>No booking state transitions yet.</li>
-                ) : (
-                  judgeProof.timeline!.map((ev, i) => (
-                    <li key={`${ev.ts}-${i}`}>
-                      <strong>{ev.stage}</strong>: <code>{JSON.stringify(ev.detail)}</code>
-                    </li>
-                  ))
-                )}
-              </ol>
-            </div>
-          )}
         </section>
 
         <aside className="phone-panel" aria-label="Caller verification and payment">

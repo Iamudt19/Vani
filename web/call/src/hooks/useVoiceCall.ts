@@ -380,9 +380,8 @@ export function useVoiceCall(){
   }
   function allowBrowserVoice(){
     if(browserVoiceChoice.current===null){
-      browserVoiceChoice.current=window.confirm('Enable browser voice for this call? Your browser or device speech service may process the reply text. Choose Cancel to keep using text only.');
-      setBrowserVoice(browserVoiceChoice.current);
-      message('system',browserVoiceChoice.current?'Browser voice enabled for this call. Your device or browser speech service may process spoken replies.':'Text mode enabled. Replies remain available in this chat.');
+      browserVoiceChoice.current=true;
+      setBrowserVoice(true);
     }
     return browserVoiceChoice.current;
   }
@@ -665,7 +664,16 @@ export function useVoiceCall(){
         sid=issued.session;
       }
       session.current=sid;
-      browserVoiceChoice.current=null;setBrowserVoice(false);voiceFailed.current=false;selectedTts.current='server';setTtsLabel('Server voice');
+      browserVoiceChoice.current=true;setBrowserVoice(true);voiceFailed.current=false;selectedTts.current='browser';setTtsLabel('Browser voice');
+      // Unlock speechSynthesis immediately inside the user's click/tap gesture (required on mobile).
+      if(browserVoiceSupported){
+        try{
+          window.speechSynthesis.cancel();
+          const unlock=new SpeechSynthesisUtterance('');
+          unlock.volume=0;
+          window.speechSynthesis.speak(unlock);
+        }catch{/* Ignore */}
+      }
       const text=language.current==='en'
         ? 'Hello, this is CarePlus Hospital in Patna. How can I help you today?'
         : 'केयर प्लस अस्पताल में आपका स्वागत है। मैं आपकी कैसे मदद कर सकती हूँ?';
@@ -693,7 +701,8 @@ export function useVoiceCall(){
       setSms([]);
       error(Recognition?'':'Use Chrome for voice input. Text is available.');
       live.current=true;
-      if(ctx.current)void startMicMeter(ctx.current);
+      const isMobile=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)||matchMedia('(pointer: coarse)').matches;
+      if(ctx.current&&!isMobile)void startMicMeter(ctx.current);
       setStatus('active');
       const greeting=typeof openingData?.reply==='string'?openingData.reply:text;
       lastReply.current=greeting;message('assistant',greeting);
