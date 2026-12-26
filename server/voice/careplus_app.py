@@ -140,16 +140,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.payload(cached_json('storage',15,load_storage))
         if path=='/api/evals':
             def load_evals():
+                import call_judge
                 report_path=root.parents[1]/'Aman'/'server'/'eval'/'reports'/'eval_report.json'
-                if not report_path.is_file():
-                    return {'available':False,'outcomes':[]}
-                data=json.loads(report_path.read_text(encoding='utf-8'))
-                data['available']=True
+                data=json.loads(report_path.read_text(encoding='utf-8')) if report_path.is_file() else {'outcomes':[]}
+                data['available']=report_path.is_file()
+                try:
+                    data['live_reviews']=call_judge.evaluate_recent()
+                except Exception:
+                    data['live_reviews']=[]
                 return data
             try:
-                return self.payload(cached_json('evals',60,load_evals))
+                return self.payload(cached_json('evals',30,load_evals))
             except (OSError,ValueError):
-                return self.payload({'available':False,'outcomes':[]},500)
+                return self.payload({'available':False,'outcomes':[],'live_reviews':[]},500)
         if path=='/api/queue-count':
             def load_count():
                 with care.connect(readonly=True) as c:

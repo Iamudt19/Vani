@@ -1,6 +1,10 @@
 {
   "rewrites": [
     {
+      "source": "/phone",
+      "destination": "/index.html"
+    },
+    {
       "source": "/api/evals",
       "destination": "https://vani-rfih.onrender.com/api/evals"
     },

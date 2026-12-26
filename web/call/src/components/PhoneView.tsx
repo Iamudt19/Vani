@@ -1,0 +1,210 @@
+import { useState } from "react";
+import type { TranscriptItem } from "../hooks/useVoiceCall";
+
+type VerifiedBooking = {
+  reference: string;
+  service: string;
+  resource: string;
+  when: string;
+  payment: string;
+  status: string;
+};
+
+const QUICK_SCENARIOS = [
+  "Book a bed",
+  "Book a doctor appointment",
+  "Book a blood test",
+  "Book an ambulance",
+  "Doctor timings and fees",
+  "Available beds and rates",
+  "Lab test prices",
+  "Pharmacy and OPD hours",
+  "Nurses on duty",
+  "Check my booking",
+];
+
+export function PhoneView({
+  status,
+  isLive,
+  connecting,
+  connectionNote,
+  playing,
+  speaking,
+  micMuted,
+  speakerMuted,
+  waiting,
+  step,
+  transcripts,
+  verifiedBookings,
+  errorMsg,
+  startCall,
+  endCall,
+  toggleMicMute,
+  toggleSpeakerMute,
+  sendTextTurn,
+  submitKeypadOtp,
+  onExit,
+}: {
+  status: string;
+  isLive: boolean;
+  connecting: boolean;
+  connectionNote: string;
+  playing: boolean;
+  speaking: boolean;
+  micMuted: boolean;
+  speakerMuted: boolean;
+  waiting: boolean;
+  step: string;
+  transcripts: TranscriptItem[];
+  verifiedBookings: VerifiedBooking[];
+  errorMsg: string;
+  startCall: () => Promise<void>;
+  endCall: () => void;
+  toggleMicMute: () => void;
+  toggleSpeakerMute: () => void;
+  sendTextTurn: (q: string) => void;
+  submitKeypadOtp: (v: string) => void;
+  onExit: () => void;
+}) {
+  const [digits, setDigits] = useState("100");
+  const [draft, setDraft] = useState("");
+  const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
+
+  function pressKey(k: string) {
+    if (k === "*") {
+      setDigits("");
+      return;
+    }
+    if (k === "#") {
+      if (isLive && step.includes("otp") && digits) {
+        submitKeypadOtp(digits);
+        setDigits("");
+      } else if (isLive && digits) {
+        sendTextTurn(digits);
+        setDigits("");
+      }
+      return;
+    }
+    setDigits((prev) => (prev + k).slice(0, 12));
+  }
+
+  return (
+    <main className="mobile-phone-shell" aria-label="Vani Phone App">
+      <div className="mobile-phone-top">
+        <div>
+          <strong>Vani Call</strong>
+          <small>CarePlus Hospital · {isLive ? "Connected (100)" : connecting ? "Connecting…" : status}</small>
+        </div>
+        <button type="button" className="btn-mini" onClick={onExit}>
+          Full view
+        </button>
+      </div>
+
+      {!isLive ? (
+        <section className="dialer-body">
+          <div className="dialer-display">{digits || "100"}</div>
+          <p className="dialer-sub">Tap Call to reach CarePlus AI Frontdesk (100)</p>
+          <div className="dialer-pad">
+            {keys.map((k) => (
+              <button key={k} type="button" className="dialer-key" onClick={() => pressKey(k)}>
+                {k}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="dialer-call-btn"
+            disabled={connecting}
+            onClick={() => void startCall()}
+          >
+            {connecting ? connectionNote || "Connecting…" : "Call 100"}
+          </button>
+          {errorMsg && <p className="dialer-error">{errorMsg}</p>}
+        </section>
+      ) : (
+        <section className="incall-body">
+          <div className="incall-status">
+            <span className={`vad-dot ${speaking ? "speaking" : playing ? "ready" : "ready"}`} />
+            <strong>
+              {speaking ? "Hearing you…" : playing ? "Vani speaking…" : waiting ? "Checking…" : "Listening"}
+            </strong>
+          </div>
+
+          <div className="incall-transcript">
+            {transcripts.slice(-6).map((t) => (
+              <div key={t.id} className={`msg msg-${t.role} ${t.safety ? "safety" : ""}`}>
+                <span className="msg-role">{t.role === "user" ? "You" : t.role === "assistant" ? "Vani" : "System"}</span>
+                <p>{t.text}</p>
+              </div>
+            ))}
+          </div>
+
+          {verifiedBookings.length > 0 && (
+            <div className="incall-cards">
+              {verifiedBookings.map((b) => (
+                <div key={b.reference} className="sms-bubble">
+                  <div className="sms-sender">Verified · {b.reference}</div>
+                  <div><strong>{b.service} · {b.resource}</strong> · {b.when}</div>
+                  <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{b.status} · {b.payment}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {step.includes("otp") && (
+            <div className="incall-otp-pad">
+              <div className="dialer-display" style={{ fontSize: "1.3rem", marginBottom: 8 }}>
+                {digits || "Enter / say 6-digit OTP"}
+              </div>
+              <div className="dialer-pad">
+                {keys.map((k) => (
+                  <button key={k} type="button" className="dialer-key small" onClick={() => pressKey(k)}>
+                    {k === "#" ? "OK" : k === "*" ? "CLR" : k}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="incall-chips">
+            {QUICK_SCENARIOS.map((label) => (
+              <button key={label} type="button" className="btn-mini" disabled={waiting} onClick={() => sendTextTurn(label)}>
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <form
+            className="incall-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!draft.trim() || waiting) return;
+              sendTextTurn(draft.trim());
+              setDraft("");
+            }}
+          >
+            <input
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="Say or type anything…"
+            />
+            <button type="submit" className="btn-mini" disabled={waiting || !draft.trim()}>Send</button>
+          </form>
+
+          <div className="incall-controls">
+            <button type="button" className="btn-secondary" onClick={toggleMicMute}>
+              {micMuted ? "Unmute" : "Mute"}
+            </button>
+            <button type="button" className="btn-secondary" onClick={toggleSpeakerMute}>
+              {speakerMuted ? "Sound Off" : "Speaker"}
+            </button>
+            <button type="button" className="btn-danger" onClick={endCall}>
+              End
+            </button>
+          </div>
+          {errorMsg && <p className="dialer-error">{errorMsg}</p>}
+        </section>
+      )}
+    </main>
+  );
+}

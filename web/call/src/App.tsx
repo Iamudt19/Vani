@@ -4,7 +4,11 @@ import {VaniLogo} from './components/VaniLogo';
 import AppointmentReminders from './components/AppointmentReminders';
 import PhoneCallMonitor from './components/PhoneCallMonitor';
 import {Intro,Payment} from './Workspace';
-const route=()=>new URLSearchParams(location.search).get('dashboard')??'call';
+import {PhoneView} from './components/PhoneView';
+const route=()=>{
+  if(location.pathname==='/phone')return 'phone';
+  return new URLSearchParams(location.search).get('dashboard')??'call';
+};
 import React, { useState } from "react";
 import { useVoiceCall } from "./hooks/useVoiceCall";
 
@@ -17,7 +21,7 @@ const DEMO_UTTERANCES = [
 
 export function App() {
   const {
-    emailPreview,activeVoice,context,deposit,paymentNote,pay,smsEnabled,setSmsEnabled,mobileSuffix,requestSmsCode,
+    emailPreview,activeVoice,context,deposit,verifiedBookings,afterHours,paymentNote,pay,smsEnabled,setSmsEnabled,mobileSuffix,requestSmsCode,
     playing,barge,toggleBarge,hint,interrupt,lang, changeLanguage, service, waiting, step, holdUntil, records, voice, setVoice, speed, setSpeed, sessionId,
     status,connectionNote,
     mode,
@@ -105,7 +109,8 @@ export function App() {
     return ()=>{clearInterval(id);window.removeEventListener('popstate',change)};
   },[]);
   function navigate(next:string){
-    history.pushState({},'',next==='call'?'/':'/?dashboard='+next);setTab(next);
+    const target=next==='phone'?'/phone':next==='call'?'/':'/?dashboard='+next;
+    history.pushState({},'',target);setTab(next);
   }
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -122,10 +127,10 @@ export function App() {
       <header className="topbar">
         <div className="brand-block">
           <VaniLogo variant="header" isLive={isLive} speaking={playing||speaking} onClick={()=>showIntro(true)} title="Replay Vani intro"/>
-          <p className="subtitle">CarePlus Hospital · <strong>{status}</strong> · {sessionId} · {providerInfo.tts} ({activeVoice})</p>
+          <p className="subtitle">CarePlus Hospital · <strong>{status}</strong> · {sessionId} · {providerInfo.tts} ({activeVoice}){afterHours&&<span className="queue-pill" style={{marginLeft:8,background:'#fef3c7',color:'#92400e'}}>After-hours mode</span>}</p>
         </div>
         <div className="mode-toggle workspace" aria-label="Workspace">
-           {[["call",isLive?"Voice Call · Live":"Voice Call"],["console","Front Desk Console ("+pending+")"],["reception","Reception"],["review","Quality Review"],["","Database"],["architecture","Architecture & Tech Stack"]].map(([key,title])=>
+           {[["call",isLive?"Voice Call · Live":"Voice Call"],["phone","Phone App"],["console","Front Desk Console ("+pending+")"],["reception","Reception"],["review","Quality Review"],["","Database"],["architecture","Architecture & Tech Stack"]].map(([key,title])=>
              <button key={key} className={"btn-pill "+(key==="architecture"?"arch-tab ":"")+(tab===key?"active":"")} aria-pressed={tab===key} onClick={()=>navigate(key)}>{title}</button>)}
         </div>
       </header>
@@ -134,7 +139,15 @@ export function App() {
          <button className="btn-chip" onClick={()=>navigate("call")}>Return to call</button>
          <button className="btn-chip" onClick={endCall}>End call</button>
       </div>}
-      {tab==="architecture"?<Architecture/>:tab!=="call"&&<Dashboard view={tab} key={tab}/>}
+      {tab==="phone"?<PhoneView
+        status={status} isLive={isLive} connecting={connecting} connectionNote={connectionNote}
+        playing={playing} speaking={speaking} micMuted={micMuted} speakerMuted={speakerMuted}
+        waiting={waiting} step={step} transcripts={transcripts} verifiedBookings={verifiedBookings}
+        errorMsg={errorMsg} startCall={startCall} endCall={endCall}
+        toggleMicMute={toggleMicMute} toggleSpeakerMute={toggleSpeakerMute}
+        sendTextTurn={sendTextTurn} submitKeypadOtp={submitKeypadOtp}
+        onExit={()=>navigate('call')}
+      />:tab==="architecture"?<Architecture/>:tab!=="call"&&<Dashboard view={tab} key={tab}/>}
       <div style={{display:tab==='call'?'block':'none'}}><PhoneCallMonitor onVisible={setPhoneVisible}/></div>
       <main className="layout" style={{display:tab==="call"&&!phoneVisible?"grid":"none"}}>
         <section className="call-panel">
@@ -337,6 +350,7 @@ export function App() {
 
           <div className="quick-demos">
             <button className="btn-chip" disabled={!isLive||!!step} onClick={()=>sendTextTurn("Book a bed")}>Book a bed</button>
+            <button className="btn-chip" disabled={!isLive||!!step||waiting} onClick={()=>sendTextTurn("Check my booking")}>Check existing booking</button>
             {["Book an appointment","Book an ambulance","Book a lab test","Reschedule booking","Cancel booking"].map(label=>
               <button key={label} className="btn-chip" disabled={!isLive||!!step||waiting} onClick={()=>sendTextTurn(label)}>{label}</button>)}
             {DEMO_UTTERANCES.map((item) => (
@@ -482,6 +496,13 @@ export function App() {
             </div>
 
             {deposit&&step!=="payment-choice"&&!step.startsWith("email")&&<div className="android-summary"><Payment key={deposit.reference} {...deposit} sms={smsEnabled} pay={pay} check={()=>sendTextTurn('Check payment status')}/></div>}
+            {verifiedBookings.length>0&&<div className="sms-list" aria-label="Verified bookings">
+              {verifiedBookings.map(b=><div key={b.reference} className="sms-bubble">
+                <div className="sms-sender">Verified · {b.reference} ({b.service})</div>
+                <div><strong>{b.resource}</strong> · {b.when}</div>
+                <div style={{fontSize:'0.75rem',color:'#94a3b8'}}>{b.status} · {b.payment}</div>
+              </div>)}
+            </div>}
             {paymentNote&&<div role="status">{paymentNote}</div>}
             <AppointmentReminders revision={transcripts.length} onChange={() => void refreshJudgeProof()}/>
           </div>

@@ -588,6 +588,141 @@ button:disabled {
   font-weight: 600;
 }
 
+/* Mobile-first /phone dialer view */
+.mobile-phone-shell {
+  max-width: 440px;
+  margin: 18px auto 32px;
+  background: #0f172a;
+  color: #f8fafc;
+  border-radius: 28px;
+  padding: 18px;
+  box-shadow: 0 22px 50px rgba(15, 23, 42, 0.28);
+  display: grid;
+  gap: 14px;
+}
+
+.mobile-phone-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.mobile-phone-top small {
+  display: block;
+  color: #94a3b8;
+  font-size: 0.75rem;
+}
+
+.dialer-body, .incall-body {
+  display: grid;
+  gap: 12px;
+}
+
+.dialer-display {
+  text-align: center;
+  font-size: 2rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  padding: 12px 8px;
+  background: #1e293b;
+  border-radius: 14px;
+}
+
+.dialer-sub {
+  margin: 0;
+  text-align: center;
+  color: #94a3b8;
+  font-size: 0.82rem;
+}
+
+.dialer-pad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.dialer-key {
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  height: 54px;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.dialer-key.small {
+  height: 40px;
+  font-size: 0.9rem;
+}
+
+.dialer-call-btn {
+  background: #10b981;
+  color: #042f2e;
+  border: 0;
+  border-radius: 999px;
+  padding: 14px;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.incall-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: center;
+  padding: 8px;
+  background: #1e293b;
+  border-radius: 999px;
+  font-size: 0.85rem;
+}
+
+.incall-transcript {
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  background: #0b1220;
+  border-radius: 14px;
+}
+
+.incall-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.incall-form {
+  display: flex;
+  gap: 6px;
+}
+
+.incall-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid #334155;
+  background: #1e293b;
+  color: #f8fafc;
+}
+
+.incall-controls {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.dialer-error {
+  margin: 0;
+  color: #fca5a5;
+  font-size: 0.8rem;
+  text-align: center;
+}
+
 .placeholder {
   color: #52525b;
   margin: auto;

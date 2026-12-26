@@ -214,8 +214,21 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
                 payment['smsEnabled'] = delivery.real(c, sid)
             return payment
     if not draft and clean in ('hello', 'hi', 'hey', 'namaste', 'नमस्ते'):
-        return language.translate(care.answer('hello', readonly=True,public=True), lang)
-    if not draft and re.match(r'^(how many|how much|what|which|when|where|is there|is a|are there|do you have)\b',clean):
+        res = language.translate(care.answer('hello', readonly=True,public=True), lang)
+        if is_after_hours():
+            res['afterHours'] = True
+            res['reply'] += (' OPD is currently closed (Mon–Sat, 8 AM–8 PM IST). I can still book the next available slot or log a callback request for reception.'
+                             if lang == 'en' else ' ओपीडी अभी बंद है। मैं अगला उपलब्ध स्लॉट बुक कर सकती हूँ या रिसेप्शन के लिए कॉलबैक दर्ज कर सकती हूँ।')
+        return res
+    _INFO_QUERY = re.match(r'^(how many|how much|what|which|when|where|is there|is a|are there|do you have|tell me|list|show|can you tell)\b', clean)
+    _HOSPITAL_TOPIC = re.search(
+        r'\b(blood test|cbc|thyroid|sugar|x-?ray|ecg|ultrasound|mri|ct scan|pathology|radiology|'
+        r'pharmacy|medicine|billing counter|opd|lunch|visitors?|registration|timings?|hours|'
+        r'doctors?|nurses?|beds?|departments?|services?|ambulance|prices?|rates?|fees?|charges?)\b',
+        clean,
+    )
+    _BOOKING_INTENT = re.search(r'\b(book|reserve|schedule|cancel|reschedule|need to see|want to see|want a|need a)\b', clean)
+    if not draft and (_INFO_QUERY or (_HOSPITAL_TOPIC and not _BOOKING_INTENT)):
         return language.translate(care.answer(normalized, previous, readonly=True,public=True),lang)
     if not draft and re.search(r'\b(fever|cough|cold|diagnos|prescrib|medicine should)\b',clean):
         return booking.result('I cannot diagnose symptoms or recommend treatment. Reception can help arrange a general physician visit. Would you like to book a doctor?')

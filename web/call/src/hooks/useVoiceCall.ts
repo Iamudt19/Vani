@@ -144,6 +144,8 @@ export function useVoiceCall(){
   const [mobileSuffix,setMobileSuffix]=useState('');
   const [smsEnabled,setSmsEnabled]=useState(false);
   const [deposit,setDeposit]=useState<{reference:string;amount:number;razorpay:boolean;link?:string}|null>(null);
+  const [verifiedBookings,setVerifiedBookings]=useState<Array<{reference:string;service:string;resource:string;when:string;payment:string;status:string}>>([]);
+  const [afterHours,setAfterHours]=useState(false);
   const [paymentNote,setPaymentNote]=useState('');
   async function pay(action:string,extra:object={}){
     if(!deposit)return;
@@ -484,6 +486,8 @@ export function useVoiceCall(){
         if(result.step==='type'||result.step==='arrival'){verify('');setSms([])}
         if(!smsActive&&/^\d{6}$/.test(String(result.otp??'')))setSms([{id:'demo',sender:'CarePlus · Demo',message:'Mock verification code '+result.otp,ts:Date.now()}]);
         if(result.verified){verify(smsActive?'SMS verified':'Demo caller');otpError('');setSms([])}
+        if(Array.isArray(result.bookings))setVerifiedBookings(result.bookings);
+        if(typeof result.afterHours==='boolean')setAfterHours(result.afterHours);
         if(result.booking)setSms([{id:result.booking,sender:'CarePlus · Booking',message:result.booking+' · '+result.state,ts:Date.now()}]);
         if(result.step!=='otp' && step==='otp' && !result.booking)setSms([]);
         topic.current=result.topic;text=result.reply;
@@ -615,7 +619,7 @@ export function useVoiceCall(){
     browserVoiceChoice.current=null;setBrowserVoice(false);voiceFailed.current=false;
     stopMicMeter();
     setConnectionNote('');
-    setSmsEnabled(false);setHint('');lastReply.current='';setDeposit(null);release();submitting.current=false;setWaiting(false);setStep('');setEmailPreview('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
+    setSmsEnabled(false);setHint('');lastReply.current='';setDeposit(null);setVerifiedBookings([]);release();submitting.current=false;setWaiting(false);setStep('');setEmailPreview('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
     void ctx.current?.close();ctx.current=null;setStatus('ended');
   }
   useEffect(()=>{
@@ -694,6 +698,7 @@ export function useVoiceCall(){
       setStatus('active');
       const greeting=typeof openingData?.reply==='string'?openingData.reply:text;
       lastReply.current=greeting;message('assistant',greeting);
+      if(typeof openingData.afterHours==='boolean')setAfterHours(openingData.afterHours);
       if(openingData.bookingEnabled===false){
         message('system','Booking is currently unavailable in this chat. I can help with hospital information. Please contact reception to reserve a service.');
       }
@@ -725,7 +730,7 @@ export function useVoiceCall(){
     allowInterrupt.current=!allowInterrupt.current;setBarge(allowInterrupt.current);
     if(busy.current&&!allowInterrupt.current)pause();else listen();
   }
-  return {connectionNote,emailPreview,activeVoice,context,deposit,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
+  return {connectionNote,emailPreview,activeVoice,context,deposit,verifiedBookings,afterHours,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
     browserVoice,browserVoiceSupported,toggleBrowserVoice,
     transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,micWaveform,micWaveformReady,
     providerInfo:{stt:'browser-speech',tts:ttsLabel},speechRecognitionSupported:!!Recognition,

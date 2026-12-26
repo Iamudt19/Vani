@@ -12,7 +12,7 @@ type QualityMetrics={
   volume_by_day:{day:string;date:string;Booking:number;General:number;Safety:number;Payment:number}[];
   top_reasons:{reason:string;count:number}[];
 };
-type EvalOutcome={scenario_id:string;category:string;passed:boolean;reasons:string[];latency_ms:number};
+type EvalOutcome={scenario_id:string;category:string;passed:boolean;reasons:string[];latency_ms:number;turns?:number;duration_s?:number};
 type EvalReport={
   available:boolean;
   total_scenarios?:number;
@@ -22,6 +22,7 @@ type EvalReport={
   escalation_precision_pct?:number;
   turn_latency_ms?:{p50_ms:number;p95_ms:number};
   outcomes:EvalOutcome[];
+  live_reviews?:EvalOutcome[];
 };
 type ReadyHealth={
   ready?:boolean;
@@ -46,6 +47,7 @@ export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables
  const [busy,setBusy]=useState(false);
  const [doc,choose]=useState(String(tables.doctors[1][0]));
  const [evals,setEvals]=useState<EvalReport|null>(null);
+ const [evalSource,setEvalSource]=useState<'offline'|'live'>('offline');
  const [evalFilter,setEvalFilter]=useState('all');
  const [health,setHealth]=useState<ReadyHealth|null>(null);
  const active=data.handoffs.filter(h=>h.status!=="Resolved");
@@ -87,8 +89,9 @@ export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables
    const q=data.quality;
    const maxDay=Math.max(...(q?.volume_by_day.map(d=>d.Booking+d.General+d.Safety+d.Payment)??[1]),1);
    const maxReason=Math.max(...(q?.top_reasons.map(r=>r.count)??[1]),1);
-   const categories=Array.from(new Set((evals?.outcomes??[]).map(o=>o.category)));
-   const filtered=(evals?.outcomes??[]).filter(o=>evalFilter==='all'||o.category===evalFilter);
+   const activeOutcomes=evalSource==='live'?(evals?.live_reviews??[]):(evals?.outcomes??[]);
+   const categories=Array.from(new Set(activeOutcomes.map(o=>o.category)));
+   const filtered=activeOutcomes.filter(o=>evalFilter==='all'||o.category===evalFilter);
    const integrations=[
      {name:'Database',ok:health?.database==='available',label:health?health.database??'unknown':'Checking…'},
      {name:'Razorpay',ok:Boolean(health?.paymentsConfigured),label:health?.paymentsConfigured?'Connected (test)':'Not configured'},
@@ -153,7 +156,9 @@ export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables
              : 'Eval report unavailable.'}
          </p>
        </div>
-       <div style={{display:'flex',gap:8,alignItems:'center'}}>
+       <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+         <button type="button" className={evalSource==='offline'?'btn-pill active':'btn-pill'} onClick={()=>{setEvalSource('offline');setEvalFilter('all')}}>Offline ({evals?.outcomes?.length??0})</button>
+         <button type="button" className={evalSource==='live'?'btn-pill active':'btn-pill'} onClick={()=>{setEvalSource('live');setEvalFilter('all')}}>Live 7d ({evals?.live_reviews?.length??0})</button>
          <select aria-label="Filter scenarios" value={evalFilter} onChange={e=>setEvalFilter(e.target.value)}>
            <option value="all">All categories</option>
            {categories.map(cat=><option key={cat} value={cat}>{cat.replace(/_/g,' ')}</option>)}
