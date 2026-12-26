@@ -58,6 +58,31 @@ def ready():
         return {'ready':False,'database':'unavailable','tts':runtime.mode}
 
 
+def record_live_event(sid, lang, result):
+    """Log privacy-safe metadata for Live Calls & Call Details (runs off hot path)."""
+    if not sid or not isinstance(result, dict):
+        return
+    try:
+        service = result.get('department') or result.get('service') or result.get('topic') or 'General'
+        stage = result.get('step') or ('Staff request' if result.get('handoff') else 'Booking updated' if result.get('booking') else 'Answer')
+        ref = result.get('booking') or result.get('linkReference') or result.get('paidReference') or result.get('handoff')
+        source = result.get('source') or 'CarePlus'
+        lat = int(result['responseMs']) if isinstance(result.get('responseMs'), (int, float)) else None
+        tok = desk.token(sid)
+        now = booking.stamp()
+        def write(c):
+            c.upsert('desk_calls', {'token': tok}, {'seen': now}, dict(started=now, ended=None))
+            c.insert('desk_events', dict(
+                id=None, token=tok, at=now, language=lang or 'en',
+                service=str(service)[:40], stage=str(stage)[:40],
+                source=str(source)[:32], reference=str(ref)[:40] if ref else None,
+                latency=lat,
+            ))
+        care.transact(write, guards=[])
+    except Exception:
+        pass
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass  # No bearer sessions, request payloads or provider errors in access logs.
@@ -277,6 +302,7 @@ class Handler(BaseHTTPRequestHandler):
                             pass
                     threading.Thread(target=_turn_twilio,daemon=True).start()
                     result=public_api.answer(sid,user_text,'','en')
+                    threading.Thread(target=record_live_event,args=(sid,'en',result),daemon=True).start()
                     reply=(result or {}).get('reply') or 'Sorry, I did not catch that. How can I help you?'
                     if result.get('handoff'):
                         reply+=' Our team has received your call summary.'
@@ -285,10 +311,10 @@ class Handler(BaseHTTPRequestHandler):
                     '<?xml version="1.0" encoding="UTF-8"?>'
                     '<Response>'
                     f'<Gather input="speech dtmf" action="{hook_url}" method="POST" '
-                    'speechTimeout="auto" language="en-IN" timeout="6">'
+                    'speechTimeout="auto" language="en-IN" timeout="10">'
                     f'<Say voice="Polly.Aditi" language="en-IN">{safe_reply}</Say>'
                     '</Gather>'
-                    '<Say voice="Polly.Aditi" language="en-IN">I did not hear anything. Please say how I can help, or say goodbye.</Say>'
+                    '<Say voice="Polly.Aditi" language="en-IN">Still here. Please tell me how I can help, or say goodbye.</Say>'
                     f'<Redirect method="POST">{hook_url}</Redirect>'
                     '</Response>'
                 ).encode('utf-8')
@@ -511,14 +537,9 @@ class Handler(BaseHTTPRequestHandler):
                         return self.payload(booking.result('Please contact reception for patient records.'))
                     answer=(public_api.answer(sid,q,topic,lang,data.get('reminderMailbox')) if production else
                             front_call.answer(sid,q) if lang=='en' else care.answer(q, readonly=True,public=True))
-                    if production and sid:
-                        def _heartbeat(s=sid):
-                            try:
-                                desk.call(s,'turn')
-                            except Exception:
-                                pass
-                        threading.Thread(target=_heartbeat,daemon=True).start()
                     answer['responseMs']=round((time.monotonic()-started)*1000,2)
+                    if production and sid:
+                        threading.Thread(target=record_live_event,args=(sid,answer.get('detectedLang',lang),answer),daemon=True).start()
                     return self.payload(answer)
                 inbox_id=data.get('reminderMailbox')
                 if inbox_id is not None:reminders.mailbox(inbox_id)
