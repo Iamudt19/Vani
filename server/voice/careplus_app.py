@@ -79,6 +79,7 @@ def record_live_event(sid, lang, result):
                 latency=lat,
             ))
         care.transact(write, guards=[])
+        clear_cache('/api/desk','/api/records','queue_count')
     except Exception:
         pass
 
@@ -346,7 +347,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(400)
             raw=self.rfile.read(size)
             if webhook:
-                try:return self.payload(checkout.webhook(raw,self.headers.get('X-Razorpay-Signature',''),self.headers.get('X-Razorpay-Event-Id')),202)
+                try:
+                    res=checkout.webhook(raw,self.headers.get('X-Razorpay-Signature',''),self.headers.get('X-Razorpay-Event-Id'))
+                    clear_cache('/api/desk','/api/records','queue_count')
+                    return self.payload(res,202)
                 except checkout.RazorpayAuthError:return self.payload({'error':'Webhook is not configured.'},503)
                 except PermissionError:return self.payload({'error':'Invalid webhook signature.'},401)
                 except RuntimeError:return self.payload({'error':'Webhook is not configured.'},503)
@@ -486,7 +490,10 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path in actions:data['action']=actions[self.path]
                 if production and data.get('action') not in ('order','verify','status','link','counter'):
                     return self.payload({'error':'Payment action not permitted.'},403)
-                try:return self.payload(desk.payment(sid,data))
+                try:
+                    pay_res=desk.payment(sid,data)
+                    clear_cache('/api/desk','/api/records','queue_count')
+                    return self.payload(pay_res)
                 except checkout.RazorpayAuthError:return self.payload(dict(error='Payment authentication failed.'),401)
                 except (KeyError,TypeError,ValueError):return self.payload(dict(error='Invalid payment details or signature.'),400)
                 except Exception as exc:
@@ -538,6 +545,8 @@ class Handler(BaseHTTPRequestHandler):
                     answer=(public_api.answer(sid,q,topic,lang,data.get('reminderMailbox')) if production else
                             front_call.answer(sid,q) if lang=='en' else care.answer(q, readonly=True,public=True))
                     answer['responseMs']=round((time.monotonic()-started)*1000,2)
+                    if answer.get('booking') or answer.get('paidReference') or answer.get('receptionReference') or answer.get('handoff') or answer.get('link'):
+                        clear_cache('/api/desk','/api/records','queue_count')
                     if production and sid:
                         threading.Thread(target=record_live_event,args=(sid,answer.get('detectedLang',lang),answer),daemon=True).start()
                     return self.payload(answer)
