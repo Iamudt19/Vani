@@ -48,11 +48,12 @@ def call(sid,event):
     if not sid:return
     if event=='end':payment_email.clear(token(sid))
     now=booking.stamp()
-    with care.connect() as c:
+    def record_call(c):
         if event=='end':
             c.update('desk_calls', {'ended': now}, {'token': {'$eq': token(sid)}})
         else:
             c.upsert('desk_calls',{'token':token(sid)},{'seen':now},dict(started=now,ended=None))
+    care.transact(record_call,guards=[])
 
 def handoff_summary(c,sid,lang,department,reason):
     """Use known booking facts, never raw transcripts, codes or payment secrets."""
@@ -115,7 +116,7 @@ def route(sid,q,lang,*,payments=True,live_transfer=False):
         if current and json.loads(current[0])['step']=='type' and not red.matched:
             urgent=False
     if not urgent:
-        with care.connect() as c:
+        with care.connect(readonly=True) as c:
             active=c.select('booking_calls',['state'],{'session':sid,'expires':{'$gt':booking.stamp()}}).fetchone()
             active_step=(json.loads(active[0]).get('step'),) if active else None
         staff_request=re.search(r'\b(human|receptionist|staff|transfer|connect|speak|talk)\b|रिसेप्शनिस्ट|बात',q,re.I)

@@ -9,7 +9,7 @@ import reminders
 TTL = 600
 KINDS = ('General','Private','ICU','Emergency')
 ACTIVE = "('On Hold','Reserved','Pending approval','Admitted')"
-ACTIVE_STATES = ['On Hold','Reserved','Pending approval','Admitted']
+ACTIVE_STATES = ['Awaiting payment','On Hold','Reserved','Pending approval','Admitted']
 
 def setup():
     with care.connect() as c:
@@ -52,7 +52,7 @@ def overview(c,kind=None):
     """Show the first active or upcoming commitment separately from physical use."""
     t=stamp()
     upcoming={}
-    for bed,status,start,end in c.select('bookings', ['bed', 'status', 'arrival', 'departure'], where={'$and': [{'$and': [{'status': {"$in": ['Reserved', 'Pending approval', 'On Hold']}}, {'departure': {'$gt': t}}]}, {'$or': [{'status': {'$ne': 'On Hold'}}, {'expires': {'$gt': t}}]}]}, order=[('arrival', 1), ('id', 1)]):
+    for bed,status,start,end in c.select('bookings', ['bed', 'status', 'arrival', 'departure'], where={'$and': [{'$and': [{'status': {"$in": ['Reserved', 'Pending approval', 'On Hold','Awaiting payment']}}, {'departure': {'$gt': t}}]}, {'$or': [{'status': {'$ne': 'On Hold'}}, {'expires': {'$gt': t}}]}]}, order=[('arrival', 1), ('id', 1)]):
         upcoming.setdefault(bed,(status,display(start),display(end)))
     for key,typ,room,rate,physical in c.select('beds',where={'type':kind} if kind else {},order=[('id',1)]):
         state,start,end=upcoming.get(key,(physical,'—','—'))
@@ -158,9 +158,7 @@ def cancel(c,sid):
     c.delete('booking_calls', {'session': {'$eq': sid}})
 
 def end(sid):
-    with care.connect() as c:
-        c.execute('BEGIN IMMEDIATE')
-        cancel(c,sid)
+    care.transact(lambda c: cancel(c,sid))
 
 def prompt(d):
     step=d['step']

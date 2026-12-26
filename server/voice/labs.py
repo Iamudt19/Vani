@@ -33,7 +33,7 @@ def available(c,d,t,day):
     import care
     start,end=map(care.hour,hours.lower().split(' to '))
     if day.minute not in (0,30) or not start<=day.hour<end:return False
-    if c.select('labs', ['1'], where={'$and': [{'$and': [{'department': {'$eq': dept}}, {'start': {'$eq': t}}]}, {'status': {'$eq': 'Confirmed'}}]}).fetchone():return False
+    if c.select('labs', ['1'], where={'$and': [{'$and': [{'department': {'$eq': dept}}, {'start': {'$eq': t}}]}, {'status': {'$in':['Confirmed','Awaiting payment']}}]}).fetchone():return False
     fee=c.select('services', ['rupees'], where={'name': {'$eq': name}}).fetchone()[0]
     d.update(label=f'{name} at {dept}',department=dept,fee=fee)
     return True

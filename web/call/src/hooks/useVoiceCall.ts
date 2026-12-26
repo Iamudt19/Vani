@@ -188,8 +188,8 @@ export function useVoiceCall(){
   const mic=useRef<BrowserSpeechRecognition|null>(null);
   const [playing,setPlaying]=useState(false);
   const [hint,setHint]=useState('');
-  const [barge,setBarge]=useState(true);
-  const allowInterrupt=useRef(true);
+  const [barge,setBarge]=useState(false);
+  const allowInterrupt=useRef(false);
   const output=useRef<GainNode|null>(null);
   const lastReply=useRef('');
   const echoUntil=useRef(0);
@@ -208,7 +208,7 @@ export function useVoiceCall(){
   const [ttsLabel,setTtsLabel]=useState('Server voice');
   const Recognition=getSpeechRecognitionCtor();
   const refreshJudgeProof=useCallback(async()=>{
-    try {const res=await fetch('/api/records'); if(res.ok)setRecords(await res.json());}
+    try {const res=await fetch('/api/directory'); if(res.ok)setRecords((await res.json()).directory);}
     catch {error('Unable to load the CarePlus records.');}
   },[]);
   function volume(value:number){

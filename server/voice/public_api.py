@@ -148,6 +148,14 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
             return language.translate(care.answer(normalized, previous, readonly=True,public=True), lang)
         return booking.result('Booking verification is unavailable. Please contact reception; no booking was made.', unavailable=True)
     delivery.bind(sid, not demo)
+    if draft and not demo:
+        state=json.loads(draft[0])
+        if (state.get('step') in ('confirm','email','email-confirm','checkout')
+                and state.get('action','book')=='book' and not state.get('key')
+                and state.get('kind') not in ('ICU','Emergency')):
+            import public_checkout
+            reply=public_checkout.handle(sid,question,lang,mailbox)
+            return dict(reply,smsEnabled=True,demo=False)
     # Staff routing includes the deterministic emergency checker. Payment/email
     # requests occur only after explicit user choices in the existing workflow.
     result = desk.route(sid, question, lang)
@@ -168,7 +176,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
         if active and mailbox:
             import reminders
             reminders.subscribe(mailbox, ref)
-        if active:
+        if active and result.get('deposit'):
             result['state'] = active.get('status', 'Confirmed')
             result['reply'] += ' Payment is unpaid; you may pay at reception or request a test payment link.'
     result['smsEnabled'] = not demo

@@ -109,8 +109,16 @@ def status(p):
                 hold_until=p.get('hold_until'), mode=p.get('mode') or 'test')
 
 
+def transition_hold(c,ref,target):
+    table=('bookings' if ref.startswith('VAN-') else 'trips' if ref.startswith('TRIP-')
+           else 'labs' if ref.startswith('LAB-') else 'appointments')
+    if target=='Confirmed' and table=='bookings':target='Reserved'
+    return c.update(table,{'status':target},{'id':ref,'status':'Awaiting payment'}).rowcount
+
+
 def _cancel_reservation(c, ref):
-    old = services.existing(c, ref)
+    if transition_hold(c,ref,'Expired'):return
+    old = services.existing(c, ref, include_holds=True)
     if old:
         services.apply(c, dict(old, key=ref, action='cancel'))
 
@@ -139,12 +147,14 @@ def _finalize(p, payment):
             raise ValueError('A different payment is already associated')
         if current['state'] in ('Test paid', 'Paid') or current['state'].startswith('Review'):
             return status(current)
-        active = services.existing(c, p['reference'])
+        active = services.existing(c, p['reference'], include_holds=True)
         expired = (current.get('hold_until') and int(current['hold_until']) <= int(time.time())
                    and current.get('booking_state') != 'pay_at_counter')
         review = not active or expired or current.get('booking_state') in ('expired', 'cancelled')
         if expired:
             _cancel_reservation(c, p['reference'])
+        if not review:
+            transition_hold(c,p['reference'],'Confirmed')
         state = ('Review expired hold' if expired else 'Review cancelled booking') if review else (
             'Paid' if current.get('mode') == 'live' else 'Test paid')
         c.update('desk_payments', dict(state=state,
@@ -214,7 +224,7 @@ def _claim_creation(owner, ref, channel):
     key = uuid.uuid4().hex
     def claim(c):
         p = get(c, ref, owner)
-        active = services.existing(c, ref)
+        active = services.existing(c, ref, include_holds=True)
         if not active or p['state'] != 'Pending':
             raise ValueError('No active reservation')
         if (p.get('mode') or 'test') != mode():
@@ -232,7 +242,7 @@ def _claim_creation(owner, ref, channel):
         # leave a minute for transit/clock skew even when explicitly shortened.
         ttl = max(960, min(3600, int(os.getenv('PAYMENT_HOLD_SECONDS', '1800'))))
         now = int(time.time())
-        deadline = now+ttl
+        deadline = min(now+ttl, int(p.get('hold_until') or now+ttl))
         if active['service'] != 'Bed':
             # Release before the service starts, while the supported cancellation
             # rules still permit it. Near-term visits can use pay at counter.
@@ -241,6 +251,8 @@ def _claim_creation(owner, ref, channel):
             if latest-now < minimum:
                 raise ValueError('This service starts too soon for an online hold. Please pay at reception.')
             deadline = min(deadline, latest)
+        if channel=='link' and deadline-now<901:
+            raise ValueError('Insufficient time for a payment link')
         c.update('desk_payments', dict(provider_request=key, lease_until=int(time.time())+30,
                  booking_state='held', hold_until=deadline),
                  {'reference': ref, 'token': owner, 'provider_request': None})
@@ -285,6 +297,11 @@ def _create(owner, ref, channel):
         raise
 
 
+def services_confirmed(ref):
+    with care.connect(readonly=True) as c:
+        return bool(services.existing(c,ref))
+
+
 def request(owner, data):
     action, ref = data['action'], data['reference']
     if not isinstance(ref, str) or not owner:
@@ -292,7 +309,7 @@ def request(owner, data):
     with locks[hash(ref) % len(locks)]:
         with care.connect(readonly=True) as c:
             p = get(c, ref, owner)
-            active = services.existing(c, ref)
+            active = services.existing(c, ref, include_holds=True)
         if action == 'status':
             return reconcile(p)
         amount = int(p['amount'])*100
@@ -311,6 +328,8 @@ def request(owner, data):
         if not active or p['state'] != 'Pending':
             raise ValueError('Reservation is no longer payable')
         if action == 'counter':
+            if p.get('booking_state') in ('held','awaiting_payment') and not services_confirmed(ref):
+                raise ValueError('Online checkout already started')
             # Never claim a provider payment was made by this choice.
             care.transact(lambda c: c.update('desk_payments',
                 {'preference': 'Reception', 'booking_state': 'pay_at_counter', 'hold_until': None},
@@ -346,7 +365,7 @@ def deliver_link(owner, ref, deliver, sid=None, *, contact=None):
     with locks[hash(ref) % len(locks)]:
         with care.connect(readonly=True) as c:
             p = get(c, ref, owner)
-            active = services.existing(c, ref)
+            active = services.existing(c, ref, include_holds=True)
             if (not active or (sid and not delivery.verified(c, sid, active['mobile']))
                     or p['order_id'] or p['state'] != 'Pending'
                     or time.time()-int(p['sent_at'] or 0) < 60):
@@ -456,9 +475,9 @@ def process_event(data):
 
 
 def watch():
-    """Local compatibility; deployments run scripts/run_worker.py separately."""
+    """Process leased jobs while this service instance is awake."""
     while True:
-        time.sleep(30)
+        time.sleep(10)
         try:
             durable_jobs.run_once()
         except Exception:

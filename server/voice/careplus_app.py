@@ -82,6 +82,11 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/ready':
             state=ready()
             return self.payload(state,200 if state['ready'] else 503)
+        if path=='/api/directory':
+            with care.connect(readonly=True) as c:
+                keys=['Hospital','Location','OPD days','OPD hours','Visitors','Emergency']
+                rows=c.select('hospital',['detail','value'],{'detail':{'$in':keys}}).fetchall()
+                return self.payload(dict(directory=dict(hospital=[['detail','value'],*rows])))
         if public and path=='/api/queue-count' and not public_api.admin(self.headers):
             return self.payload({'count':0,'available':False})
         if public and not public_api.admin(self.headers):
@@ -313,13 +318,17 @@ class Handler(BaseHTTPRequestHandler):
         except storage.TransactionRetryExhausted as exc:
             self.payload({'error':'Database busy. Check booking or payment status before retrying.',
                           'outcomeUnknown':exc.outcome_unknown},503)
-        except Exception:
+        except Exception as error:
+            import logging
+            logging.error('Request failed route=%s type=%s',self.path if self.path in patient_routes else 'other',type(error).__name__)
             self.payload({'error':'A required service is temporarily unavailable. Please try again later.'},503)
 
 if __name__=='__main__':
     if not public:
         threading.Thread(target=reminders.watch,daemon=True).start()
         if checkout.enabled():threading.Thread(target=checkout.watch,daemon=True).start()
+    elif public_api.workflow()=='booking' and os.getenv('VANI_INLINE_WORKER','true')=='true':
+        threading.Thread(target=checkout.watch,daemon=True).start()
     host = '0.0.0.0' if public else '127.0.0.1'
     port = int(os.getenv('PORT') or os.getenv('VANI_PORT','8770'))
     print(f'Listening on {host}:{port}', flush=True)

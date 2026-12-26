@@ -56,19 +56,20 @@ def reference(q):
     n=m[2].replace(' ','')
     return 'A'+n.zfill(2) if m[1]=='a' else m[1].upper()+'-'+n
 
-def existing(c,key):
+def existing(c,key,*,include_holds=False):
+    statuses=['Confirmed']+(['Awaiting payment'] if include_holds else [])
     if key.startswith('LAB-'):
-        r=c.select('labs', ['mobile', 'start', 'test'], where={'$and': [{'id': {'$eq': key}}, {'status': {'$eq': 'Confirmed'}}]}).fetchone()
+        r=c.select('labs', ['mobile', 'start', 'test'], where={'$and': [{'id': {'$eq': key}}, {'status': {'$in': statuses}}]}).fetchone()
         if r:return dict(service='Lab',mobile=r[0],original=r[1],resource=r[2])
         return None
     if key.startswith('VAN-'):
-        r=c.select('bookings', ['mobile', 'arrival', 'days', 'bed', 'status'], where={'$and': [{'id': {'$eq': key}}, {'status': {"$in": ['Reserved', 'Pending approval']}}]}).fetchone()
+        r=c.select('bookings', ['mobile', 'arrival', 'days', 'bed', 'status'], where={'$and': [{'id': {'$eq': key}}, {'status': {"$in": ['Reserved', 'Pending approval']+statuses[1:]}}]}).fetchone()
         if r:return dict(service='Bed',mobile=r[0],original=r[1],days=r[2],resource=r[3],status=r[4])
     elif key.startswith('TRIP-'):
-        r=c.select('trips', ['mobile', 'start', 'vehicle', 'pickup', 'destination'], where={'$and': [{'id': {'$eq': key}}, {'status': {'$eq': 'Confirmed'}}]}).fetchone()
+        r=c.select('trips', ['mobile', 'start', 'vehicle', 'pickup', 'destination'], where={'$and': [{'id': {'$eq': key}}, {'status': {'$in': statuses}}]}).fetchone()
         if r:return dict(service='Ambulance',mobile=r[0],original=r[1],resource=r[2],pickup=r[3],destination=r[4])
     else:
-        r=c.select('appointments',['date','time','doctor'],{'id':key,'status':'Confirmed'}).fetchone()
+        r=c.select('appointments',['date','time','doctor'],{'id':key,'status':{'$in':statuses}}).fetchone()
         contact=c.select('appointment_contacts',['mobile'],{'id':key}).fetchone()
         if r:return dict(service='Doctor',mobile=contact[0] if contact else None,original=epoch(r[0],r[1]),resource=r[2])
 
@@ -81,16 +82,16 @@ def available(c,d,t):
         day=local(t)
         _,name,_,week,start,end,fee=c.select('doctors', None, where={'id': {'$eq': d['resource']}}).fetchone()
         if str(day.weekday()) not in week or not start<=day.hour<end or day.minute not in (0,30):return False
-        for ref,time in c.select('appointments', ['id', 'time'], where={'$and': [{'$and': [{'doctor': {'$eq': d['resource']}}, {'date': {'$eq': str(day.date())}}]}, {'status': {'$eq': 'Confirmed'}}]}):
+        for ref,time in c.select('appointments', ['id', 'time'], where={'$and': [{'$and': [{'doctor': {'$eq': d['resource']}}, {'date': {'$eq': str(day.date())}}]}, {'status': {'$in': ['Confirmed','Awaiting payment']}}]}):
             if ref!=key and abs(epoch(str(day.date()),time)-t)<1800:return False
         d.update(label='Doctor '+name,fee=fee)
     elif d['service']=='Ambulance':
-        busy={r[0] for r in c.select('trips',['vehicle'],{'status':'Confirmed','start':{'$lt':t+3600},'finish':{'$gt':t},'id':{'$ne':key}})}
+        busy={r[0] for r in c.select('trips',['vehicle'],{'status':{'$in':['Confirmed','Awaiting payment']},'start':{'$lt':t+3600},'finish':{'$gt':t},'id':{'$ne':key}})}
         r=next((r for r in c.select('ambulances',['id','rate'],order=[('id',1)]) if r[0] not in busy),None)
         if not r:return False
         d.update(resource=r[0],label=f"{r[0]} from {d['pickup']} to {d['destination']}",fee=r[1])
     else:
-        busy=c.select('bookings',['1'],{'bed':d['resource'],'id':{'$ne':key},'status':{'$in':['Reserved','On Hold','Admitted','Pending approval']},
+        busy=c.select('bookings',['1'],{'bed':d['resource'],'id':{'$ne':key},'status':{'$in':['Reserved','Awaiting payment','On Hold','Admitted','Pending approval']},
             'arrival':{'$lt':t+d['days']*86400},'departure':{'$gt':t}}).fetchone()
         r=None if busy else c.select('beds',['daily'],{'id':d['resource'],'status':'Vacant'}).fetchone()
         if not r:return False
@@ -98,6 +99,29 @@ def available(c,d,t):
     return True
 
 def next_slot(c,d,after):
+    if d['service']=='Doctor':
+        doctor=c.select('doctors',where={'id':d['resource']}).fetchone()
+        if not doctor:return
+        key,name,_,week,start,end,fee=doctor
+        dates=[local(after).date()+dt.timedelta(days=i) for i in range(16)]
+        busy={epoch(day,clock) for day,clock,ref in c.select('appointments',['date','time','id'],
+            {'doctor':key,'date':{'$in':list(map(str,dates))},'status':{'$in':['Confirmed','Awaiting payment']}})
+            if ref!=d.get('key')}
+        slots=dict(c.select('waitlist_slots',['id','start'],{'service':'Doctor','resource':key,
+            'start':{'$gt':after,'$lt':after+15*86400}}))
+        if slots:
+            busy.update(slots[slot] for slot,alert in c.select('waitlist_alerts',['slot','id'],
+                {'slot':{'$in':list(slots)},'status':'Offered','expires':{'$gt':int(care.now().timestamp())}})
+                if alert!=d.get('_waitlist_offer'))
+        for day in dates:
+            if str(day.weekday()) not in week:continue
+            for hour in range(start,end):
+                for minute in (0,30):
+                    t=epoch(str(day),f'{hour:02}:{minute:02}')
+                    if after<t<after+15*86400 and t!=d.get('original') and t not in busy:
+                        d.update(label='Doctor '+name,fee=fee)
+                        return t
+        return
     for t in range((after//1800+1)*1800,after+15*86400,1800):
         if available(c,d,t):return t
 
@@ -235,6 +259,8 @@ def route(c,sid,d,q,approved=None):
         if not booking.parse_arrival(q) and not care.date_for(q):return times()
         step='time'
     if step=='time':
+        if len(re.findall(r'\b\d{1,2}(?::\d\d)?\s*[ap]\.?m',q,re.I))>1:
+            return ask('time','I heard more than one time. Which single time do you prefer?')
         if d.get('preferred_day') and not care.date_for(q) and care.hour(q) is not None:
             q=d['preferred_day']+' '+q
         if d.get('pickup_day') and not care.date_for(q) and care.hour(q)!=None and not re.search(r'\d{4}-\d{2}-\d{2}',q):

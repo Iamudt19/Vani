@@ -22,7 +22,7 @@ def setup(c):
 def bind(sid, enabled):
     if not sid:
         return False
-    with care.connect() as c:
+    def bind_session(c):
         now=int(time.time())
         c.update('sms_calls', {'expires': now+7200}, {'session': {'$eq': sid}})
         c.delete('sms_calls', {'expires': {'$lte': now}})
@@ -31,6 +31,9 @@ def bind(sid, enabled):
         if enabled:
             c.update('sms_calls', {'enabled': 1}, {'session': {'$eq': sid}})
         return bool(c.select('sms_calls', ['enabled'], where={'session': {'$eq': sid}}).fetchone()[0])
+
+
+    return care.transact(bind_session,guards=[])
 
 
 def real(c,sid):

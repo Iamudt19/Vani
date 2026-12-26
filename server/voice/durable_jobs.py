@@ -97,13 +97,21 @@ def finish(job, error=None, now=None):
 def execute(job):
     import checkout
     import notifications
-    if job['kind'] == 'payment_event':
+    if job['kind'] == 'create_email_link':
+        import public_checkout
+        public_checkout.create_link(job['payload'])
+    elif job['kind'] == 'payment_event':
         checkout.process_event(job['payload'])
     elif job['kind'] == 'payment_reconcile':
         checkout.request(job['payload']['owner'],
                          dict(action='status', reference=job['payload']['reference']))
     elif job['kind'] == 'expire_hold':
-        checkout.expire_hold(job['payload']['reference'])
+        ref=job['payload']['reference']
+        with care.connect(readonly=True) as c:
+            row=c.select('desk_payments',['token','state','hold_until'],{'reference':ref}).fetchone()
+        if row and row[1] in ('Pending','Payment failed') and row[2] and row[2]<=time.time():
+            checkout.request(row[0],dict(action='status',reference=ref))
+            checkout.expire_hold(ref)
     elif job['kind'] == 'notification':
         notifications.send_job(job)
     elif job['kind'] == 'reminders':

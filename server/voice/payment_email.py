@@ -42,6 +42,8 @@ def settings():
 
 def configured():
     sender,password=settings()
+    if os.getenv('RENDER') or os.getenv('GMAIL_REFRESH_TOKEN'):
+        return bool(address(sender) and all(os.getenv('GMAIL_'+k) for k in ('CLIENT_ID','CLIENT_SECRET','REFRESH_TOKEN')))
     return bool(address(sender) and password)
 
 
@@ -61,6 +63,21 @@ def send(to,ref,amount,url):
 def transmit(msg):
     sender,password=settings()
     msg['From']=sender
+    if os.getenv('RENDER') or os.getenv('GMAIL_REFRESH_TOKEN'):
+        import base64
+        import requests
+        if not configured():
+            raise RuntimeError('Gmail API unavailable')
+        auth=requests.post('https://oauth2.googleapis.com/token',data={
+            'client_id':os.environ['GMAIL_CLIENT_ID'],'client_secret':os.environ['GMAIL_CLIENT_SECRET'],
+            'refresh_token':os.environ['GMAIL_REFRESH_TOKEN'],'grant_type':'refresh_token'},timeout=8)
+        auth.raise_for_status()
+        response=requests.post('https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+            headers={'Authorization':'Bearer '+auth.json()['access_token']},
+            json={'raw':base64.urlsafe_b64encode(msg.as_bytes()).decode('ascii')},timeout=10)
+        response.raise_for_status()
+        if not response.json().get('id'):raise RuntimeError('Unverified Gmail submission')
+        return
     with smtplib.SMTP_SSL('smtp.gmail.com',465,context=ssl.create_default_context(),timeout=10) as smtp:
         smtp.login(sender,password)
         if smtp.send_message(msg):raise smtplib.SMTPException('Recipient refused')
@@ -99,6 +116,8 @@ def route(owner,q,lang,sid=None):
             row=c.select('desk_payments', ['reference'], where={'token': {'$eq': owner}}, order=[('_order', -1)], limit=1).fetchone()
             if row:
                 ref=current[0] if current else row[0]
+                if not checkout.services.existing(c,ref):
+                    return booking.result('Check the online payment status before changing payment method.')
                 selected=c.update('desk_payments', {'preference': 'Reception', 'booking_state': 'pay_at_counter', 'hold_until': None}, {'$and': [{'$and': [{'reference': {'$eq': ref}}, {'token': {'$eq': owner}}]}, {'state': {'$eq': 'Pending'}}]}).rowcount
                 if selected:
                     clear(owner)
