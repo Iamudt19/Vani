@@ -23,6 +23,53 @@ _ephemeral_secret = secrets.token_bytes(32)
 _limits = OrderedDict()
 _lock = threading.Lock()
 _bound_sessions = {}
+_prefetch_cache: dict[str, tuple[float, dict]] = {}
+_prefetch_lock = threading.Lock()
+
+
+def _safe_prefetchable(clean: str) -> bool:
+    if not clean or len(clean) < 4 or len(clean) > 120 or '@' in clean:
+        return False
+    if re.search(r'\b(book|reserve|schedule|cancel|reschedule|pay|paid|otp|code|mobile|email|my booking|check my)\b|\d{6}', clean):
+        return False
+    return bool(re.search(
+        r'\b(bed|room|doctor|nurse|hospital|opd|timing|hour|open|close|lunch|visitor|address|'
+        r'blood test|cbc|thyroid|sugar|mri|ct scan|x-?ray|ultrasound|ecg|lab|ambulance|'
+        r'price|rate|cost|fee|charge|available|vacant|department|pharmacy|radiology|pathology)\b',
+        clean,
+    ))
+
+
+def prefetch(question: str, lang: str = 'en') -> dict:
+    """Speculatively warm static tables and cache read-only answers mid-utterance."""
+    auto_lang = language.detect_language(question or '', lang)
+    normalized = language.normalize(question or '', '') if auto_lang != 'en' else (question or '')
+    clean = ' '.join(normalized.lower().strip(' .!?').split())
+    if not _safe_prefetchable(clean):
+        return {'warmed': False}
+    now_m = time.monotonic()
+    key = f'{auto_lang}:{clean}'
+    with _prefetch_lock:
+        hit = _prefetch_cache.get(key)
+        if hit and hit[0] > now_m:
+            return {'warmed': True, 'hit': True}
+    try:
+        with care.connect(readonly=True) as c:
+            for tbl in ('hospital', 'doctors', 'departments', 'services'):
+                care._cached_rows(c, tbl, 60)
+            res = care.answer(normalized, '', readonly=True, connection=c, public=True)
+        if res and not str(res.get('reply') or '').startswith('I could not find'):
+            out = language.translate(res, auto_lang)
+            out['detectedLang'] = auto_lang
+            with _prefetch_lock:
+                if len(_prefetch_cache) > 128:
+                    for k in list(_prefetch_cache)[:32]:
+                        _prefetch_cache.pop(k, None)
+                _prefetch_cache[key] = (time.monotonic() + 8.0, out)
+            return {'warmed': True, 'hit': False}
+    except Exception:
+        pass
+    return {'warmed': False}
 
 
 def workflow():
@@ -201,6 +248,23 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
     bound = None
     with care.connect(readonly=True) as c:
         draft = c.select('booking_calls', ['state'], {'session': sid, 'expires': {'$gt': booking.stamp()}}).fetchone()
+        # Instant fast-path for friendly self-introductions (no DB writes / no Gemini).
+        if not draft:
+            _intro = re.fullmatch(r"(?:hey|hi|hello|namaste|good (?:morning|afternoon|evening))?[,\s]*(?:my name is|i am|i'm|this is)\s+([a-z\u0900-\u097f]{2,25}(?:\s+[a-z\u0900-\u097f]{2,25})?)", clean)
+            if _intro and not re.search(r'\b(book|bed|doctor|lab|test|ambulance|pain|emergency|check|paid|cancel)\b', clean):
+                caller_name = _intro[1].title()
+                return booking.result(
+                    f"Hello {caller_name}! You're speaking with CarePlus Hospital in Patna. How can I help you today?"
+                    if lang == 'en' else f'नमस्ते {caller_name}! केयरप्लस हॉस्पिटल पटना में आपका स्वागत है। मैं आपकी क्या मदद कर सकती हूँ?',
+                    topic='hospital', detectedLang=lang,
+                )
+            # Serve speculative read-only prefetch hits instantaneously (zero DB wait).
+            if _safe_prefetchable(clean):
+                pkey = f'{lang}:{clean}'
+                with _prefetch_lock:
+                    pentry = _prefetch_cache.get(pkey)
+                if pentry and pentry[0] > time.monotonic():
+                    return dict(pentry[1], prefetched=True)
         if not demo:
             with _lock:
                 exp = _bound_sessions.get(sid, 0)

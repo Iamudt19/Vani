@@ -189,6 +189,8 @@ export function useVoiceCall(){
   const live=useRef(false), muted=useRef(false), silent=useRef(false), busy=useRef(false);
   const turn=useRef(0);
   const submitting=useRef(false);
+  const prefetchTimer=useRef<number>();
+  const lastPrefetch=useRef('');
   const [waiting,setWaiting]=useState(false);
   const ctx=useRef<AudioContext|null>(null);
   const micStream=useRef<MediaStream|null>(null);
@@ -353,7 +355,21 @@ export function useVoiceCall(){
         return;
       }
       speechStarted();
-      if(result.isFinal===false)return;
+      if(result.isFinal===false){
+        // Speculative read-only pre-fetch while the caller is still talking.
+        const q=text.trim();
+        if(q.length>=5 && q!==lastPrefetch.current && !['otp','mobile','email'].some(k=>step.includes(k))){
+          window.clearTimeout(prefetchTimer.current);
+          prefetchTimer.current=window.setTimeout(()=>{
+            lastPrefetch.current=q;
+            void fetch('/api/prefetch',{method:'POST',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({session:session.current,question:q,lang:language.current})}).catch(()=>{});
+          },220);
+        }
+        return;
+      }
+      window.clearTimeout(prefetchTimer.current);
+      lastPrefetch.current='';
       const confidence=result[0].confidence;
       // Chrome Android often reports lower confidence (0.35–0.54) on mobile mics.
       if(confidence && confidence<(overlapped ? .45 : .35)){
@@ -403,10 +419,16 @@ export function useVoiceCall(){
     if(!browserVoiceChoice.current){setTtsLabel('Text');finish();return null}
     setTtsLabel('Browser voice');
     return await new Promise<number>((resolve,reject)=>{
-      const utterance=new SpeechSynthesisUtterance(text);
-      utterance.lang=language.current==='en'?'en-IN':'hi-IN';
-      utterance.rate=Math.max(0.88,Math.min(1.05,rate));
-      utterance.pitch=1.04;
+      // Clause-by-clause streaming TTS: speak the first sentence/clause right
+      // away while queuing remaining clauses sequentially for lower perceived lag.
+      const rawChunks=text.length>90
+        ? (text.match(/[^.?!।;]+[.?!।;]*/g)??[text]).map(s=>s.trim()).filter(Boolean)
+        : [text];
+      const chunks:string[]=[];
+      for(const part of rawChunks){
+        if(chunks.length && chunks[chunks.length-1].length<28)chunks[chunks.length-1]+=' '+part;
+        else chunks.push(part);
+      }
       const voices=window.speechSynthesis.getVoices();
       const langPrefix=language.current==='en'?'en':'hi';
       const matching=voices.filter(v=>v.lang.toLowerCase().startsWith(langPrefix));
@@ -421,24 +443,45 @@ export function useVoiceCall(){
         if(n.includes('espeak')||n.includes('compact'))s-=10;
         return s;
       };
-      utterance.voice=[...matching].sort((a,b)=>score(b)-score(a))[0]??null;
-      browserUtterance.current=utterance;browserSpeechReject.current=reject;
+      const chosenVoice=[...matching].sort((a,b)=>score(b)-score(a))[0]??null;
       let started=false;
-      browserStartTimer.current=window.setTimeout(()=>{
-        if(browserUtterance.current===utterance){quiet();reject(Error('Browser audio did not start. The reply is available in chat.'))}
-      },5000);
-      utterance.onstart=()=>{
-        window.clearTimeout(browserStartTimer.current);browserStartTimer.current=undefined;
-        if(id!==turn.current)return;
-        started=true;browserSpeechReject.current=null;setPlaying(true);setHint('');resolve(performance.now());listen();
+      let idx=0;
+      const speakNext=()=>{
+        if(id!==turn.current||silent.current){finish();return;}
+        const piece=chunks[idx++];
+        if(!piece){finish();return;}
+        const utterance=new SpeechSynthesisUtterance(piece);
+        utterance.lang=language.current==='en'?'en-IN':'hi-IN';
+        utterance.rate=Math.max(0.88,Math.min(1.05,rate));
+        utterance.pitch=1.04;
+        utterance.voice=chosenVoice;
+        browserUtterance.current=utterance;browserSpeechReject.current=reject;
+        if(idx===1){
+          browserStartTimer.current=window.setTimeout(()=>{
+            if(browserUtterance.current===utterance){quiet();reject(Error('Browser audio did not start. The reply is available in chat.'))}
+          },5000);
+        }
+        utterance.onstart=()=>{
+          if(idx===1){
+            window.clearTimeout(browserStartTimer.current);browserStartTimer.current=undefined;
+            if(id!==turn.current)return;
+            started=true;browserSpeechReject.current=null;setPlaying(true);setHint('');resolve(performance.now());listen();
+          }
+        };
+        utterance.onend=()=>{
+          if(browserUtterance.current===utterance&&id===turn.current){
+            if(idx<chunks.length)speakNext();
+            else finish();
+          }
+        };
+        utterance.onerror=()=>{
+          if(browserUtterance.current!==utterance||id!==turn.current)return;
+          if(!started)reject(Error('Browser voice could not start. Read the reply in chat.'));
+          error('Audio could not play. The reply is available in chat.');finish();
+        };
+        window.speechSynthesis.speak(utterance);
       };
-      utterance.onend=()=>{if(browserUtterance.current===utterance&&id===turn.current)finish()};
-      utterance.onerror=()=>{
-        if(browserUtterance.current!==utterance||id!==turn.current)return;
-        if(!started)reject(Error('Browser voice could not start. Read the reply in chat.'));
-        error('Audio could not play. The reply is available in chat.');finish();
-      };
-      window.speechSynthesis.speak(utterance);
+      speakNext();
     });
   }
   function toggleBrowserVoice(){
@@ -492,10 +535,16 @@ export function useVoiceCall(){
         submitting.current=true;setWaiting(true);
         message('user',step.startsWith('email')?'Email response':requestSms?'Send code by SMS':step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
         const controller=new AbortController();pendingAsk.current=controller;
+        const fillerTimer=window.setTimeout(()=>{
+          if(id===turn.current&&submitting.current)setHint(language.current==='en'?'Checking that for you…':'जाँच रही हूँ…');
+        },450);
         let result;
         try{
           result=await (await post('ask',{question,lang,sms:smsEnabled||requestSms,session:session.current,topic:topic.current,reminderMailbox:reminderMailbox()},controller.signal)).json();
-        }finally{if(pendingAsk.current===controller)pendingAsk.current=null}
+        }finally{
+          window.clearTimeout(fillerTimer);
+          if(pendingAsk.current===controller)pendingAsk.current=null;
+        }
         if(id!==turn.current)return;
         submitting.current=false;setWaiting(false);
         const smsActive=typeof result.smsEnabled==='boolean'?result.smsEnabled:smsEnabled;

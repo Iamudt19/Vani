@@ -519,7 +519,7 @@ class Handler(BaseHTTPRequestHandler):
                 ).encode('utf-8')
                 return self.send(fallback,'text/xml; charset=utf-8')
         webhook=self.path=='/api/razorpay/webhook'
-        patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/voice',
+        patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/prefetch','/api/voice',
                         '/api/create-order','/api/verify-payment','/api/payment-status','/api/payment',
                         '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token','/api/checkin','/api/booking-form/submit')
         staff=public_api.admin(self.headers) if public else True
@@ -710,6 +710,11 @@ class Handler(BaseHTTPRequestHandler):
                 desk.call(sid,'end')
                 booking.end(sid)
                 return self.payload({})
+            if self.path=='/api/prefetch':
+                q=str(data.get('question') or '')
+                lang=data.get('lang','en')
+                if lang not in ('en','hi','hinglish'):lang='en'
+                return self.payload(public_api.prefetch(q,lang))
             if self.path=='/api/booking-form/submit':
                 import booking_forms
                 try:

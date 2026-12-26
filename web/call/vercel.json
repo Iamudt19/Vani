@@ -66,6 +66,10 @@
       "destination": "https://vani-rfih.onrender.com/api/ask"
     },
     {
+      "source": "/api/prefetch",
+      "destination": "https://vani-rfih.onrender.com/api/prefetch"
+    },
+    {
       "source": "/api/voice",
       "destination": "https://vani-rfih.onrender.com/api/voice"
     },
