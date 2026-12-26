@@ -46,7 +46,8 @@ _ID_LOOKUP_TRIGGER = re.compile(
     re.I,
 )
 _EMAIL_CHOICE_RE = re.compile(r'\b(e-?mail|mail|form|link|send(?:\s+it)?(?:\s+to)?\s+(?:my\s+)?(?:e-?mail|mail)|email\s+form|fill\s+(?:the\s+)?form)\b|ईमेल|फॉर्म|मेल', re.I)
-_VOICE_CHOICE_RE = re.compile(r'\b(call|voice|here|on\s+(?:this\s+)?call|call\s+itself|tell\s+(?:you\s+)?here|ask\s+me|right\s+now|speak|abhi|yahi|yahin)\b|कॉल|यहीं|अभी', re.I)
+_VOICE_CHOICE_RE = re.compile(r'\b(call|college|voice|here|on\s+(?:this\s+|the\s+)?call|call\s+itself|finish|tell\s+(?:you\s+)?(?:here|details|on)|ask\s+me|right\s+now|speak|abhi|yahi|yahin)\b|कॉल|यहीं|अभी', re.I)
+_DETAIL_HINT_RE = re.compile(r'\b(my\s+name|name\s+is|i\s+am|this\s+is|age|years?|yrs?|phone|mobile|number|today|tomorrow|now|day|night|general|private|icu|emergency|morning|evening|afternoon)\b', re.I)
 _CANCEL_RE = re.compile(r'^(?:please\s+)?(cancel|stop|never\s*mind|exit|no\s*thanks)$', re.I)
 
 
@@ -369,10 +370,11 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
         )
 
     # Fresh booking request -> offer Voice vs Email Form choice,
-    # EXCEPT when caller already supplied 2+ details (skip straight to grouped 1-hop booking!).
+    # ONLY on bare requests ("book a bed"). If caller already gave ANY detail
+    # (name, age, bed type, date/time, days, or phone number), go straight to booking!
     if _BOOK_TRIGGER.search(low) and payment_email.configured():
         service, prefill = _detect_service_and_prefill(clean)
-        if service == 'Bed' and len(booking._extract_bed_slots(low)) >= 2:
+        if service == 'Bed' and (len(booking._extract_bed_slots(low)) >= 1 or _DETAIL_HINT_RE.search(low)):
             return None
         with _LOCK:
             _VOICE_SESSIONS[sid] = {

@@ -324,13 +324,15 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
         import booking_forms, email_lookup
         active_lookup = email_lookup.route(sid, question, lang) if email_lookup.is_active(sid) else None
         form_choice = None if active_lookup else booking_forms.route(sid, question, lang)
-        if form_choice and form_choice.get('_continue_voice'):
+        continue_voice = bool(form_choice and form_choice.get('_continue_voice'))
+        if continue_voice:
             # Seamlessly continue voice booking using the caller's original request.
             question = form_choice.get('original_query') or question
             normalized = language.normalize(question, '') if auto_lang != 'en' else question
             clean = normalized.lower().strip(' .!?')
             form_choice = None
-        payment = (active_lookup or
+        payment = None if continue_voice else (
+                   active_lookup or
                    form_choice or
                    payment_email.route(desk.token(sid), question, lang, sid) or
                    desk.payment_question(sid, question, lang) or

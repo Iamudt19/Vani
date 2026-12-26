@@ -27,7 +27,7 @@ def address(text):
     lowered=text.lower()
     if '@' not in text:
         for word,char in [
-            (r'at\s+the\s+rate(?:\s+of)?','@'),
+            (r'at\s+the\s+(?:rate|red|read|right)(?:\s+of)?','@'),
             (r'\bat\b|एट','@'),
             (r'\bdot\s*com\b','.com'),
             (r'\bdot\s*in\b','.in'),
