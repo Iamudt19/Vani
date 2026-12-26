@@ -472,13 +472,11 @@ class Handler(BaseHTTPRequestHandler):
                     threading.Thread(target=_start_twilio,daemon=True).start()
                     reply='Hello, this is CarePlus Hospital in Patna. How can I help you today? You can ask about doctors, beds, lab tests, or say book a bed.'
                 else:
-                    def _turn_twilio(s=sid):
-                        try:
-                            desk.call(s,'turn')
-                        except Exception:
-                            pass
-                    threading.Thread(target=_turn_twilio,daemon=True).start()
+                    t0=time.monotonic()
                     result=public_api.answer(sid,user_text,'','en')
+                    elapsed_ms=int((time.monotonic()-t0)*1000)
+                    import logging
+                    logging.info('twilio_turn ms=%d step=%s',elapsed_ms,(result or {}).get('step') or 'info')
                     threading.Thread(target=record_live_event,args=(sid,'en',result,user_text),daemon=True).start()
                     reply=(result or {}).get('reply') or 'Sorry, I did not catch that. How can I help you?'
                     if result.get('handoff'):

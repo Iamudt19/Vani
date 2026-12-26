@@ -32,8 +32,9 @@ def stamp():
 def display(t):
     return dt.datetime.fromtimestamp(t,care.now().tzinfo).strftime('%d %b %Y %I:%M %p')
 
-def expire(c):
-    waitlist.sweep(c)
+def expire(c, *, include_waitlist=True):
+    if include_waitlist:
+        waitlist.sweep(c)
     t=stamp()
     c.update('bookings', {'status': 'Expired'}, {'$or': [{'$and': [{'status': {'$eq': 'On Hold'}}, {'expires': {'$lte': t}}]}, {'$and': [{'status': {"$in": ['Reserved', 'Pending approval']}}, {'departure': {'$lte': t}}]}]})
     c.delete('booking_calls', {'expires': {'$lte': t}})
@@ -293,7 +294,7 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
         # Skip hospital-wide waitlist/expiry sweeps on steps that do not allocate slots.
         step_now=json.loads(row[0]).get('step') if row else None
         if not c.is_mongo or (row and step_now not in ('type','arrival','name','age','mobile','otp')):
-            expire(c)
+            expire(c, include_waitlist=(step_now not in ('days','confirm')))
         d=json.loads(row[0]) if row else None
         if d and d['step']=='otp' and q in ('resend','resend otp','resend code','फिर से भेजें'):
             code=delivery.issue(c,sid,d)
