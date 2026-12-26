@@ -351,19 +351,19 @@ def _extract_bed_slots(q, hinted=None):
             out['days']=_dwords[wm[1]]
         elif isinstance(hinted.get('days'),(int,float)) and 1<=int(hinted['days'])<=30:
             out['days']=int(hinted['days'])
-    # Age ("age 32", "32 years old", "25 yrs", "i am 20")
-    am=re.search(r'\b(?:age(?: is)?\s+(\d{1,3})|(\d{1,3})\s+(?:years?|yrs?)(?:\s*old)?)\b',q)
+    # Age ("age 32", "my age is 15", "32 years old", "25 yrs", "15 years")
+    am=re.search(r'\b(?:(?:my |his |her |patient(?:\'s|s)? )?age(?: is)?\s*(\d{1,3})|(\d{1,3})\s*(?:years?|yrs?)(?:\s*old)?)\b',q)
     if am:
         val=int(am[1] or am[2])
         if 0<=val<=120:
             out['age']=val
     elif isinstance(hinted.get('age'),(int,float)) and 0<=int(hinted['age'])<=120:
         out['age']=int(hinted['age'])
-    # Patient name ("my name is Udit", "name is Rahul Kumar", "patient full name is Udit")
-    nm=re.search(r"\b(?:my name is|i am|patient(?:'s|s)? (?:full )?name is|name is|for patient)\s+([a-z\u0900-\u097f][a-z\u0900-\u097f '-]{1,40})",q)
+    # Patient name ("my name is Udit", "this is Udit", "name is Rahul Kumar", "patient full name is Udit")
+    nm=re.search(r"\b(?:my name is|this is|i am|patient(?:'s|s)? (?:full )?name is|name(?: is)?|for patient)\s+([a-z\u0900-\u097f][a-z\u0900-\u097f '-]{1,40})",q)
     if nm:
-        cand=re.split(r"\b(?:i|i'm|im|we|age|and|for|from|here|want|need|book|booking|general|private|icu|emergency|tomorrow|today|starting|mobile|number|phone|my|\d)\b",nm[1],1)[0].strip()
-        if 2<=len(cand)<=50 and cand.lower() not in ('here','looking','trying','calling','booking'):
+        cand=re.split(r"\b(?:i|i'm|im|we|my|his|her|age|and|for|from|here|want|need|book|booking|general|private|icu|emergency|tomorrow|today|starting|mobile|number|phone|contact|\d)\b",nm[1],1)[0].strip()
+        if 2<=len(cand)<=50 and cand.lower() not in ('here','looking','trying','calling','booking','a','the','calling'):
             out['name']=cand.title()
     elif isinstance(hinted.get('name'),str) and 2<=len(hinted['name'].strip())<=50:
         out['name']=hinted['name'].strip().title()
@@ -374,6 +374,34 @@ def _extract_bed_slots(q, hinted=None):
         if re.fullmatch(r'[6-9]\d{9}',digits):
             out['mobile']=digits
     return out
+
+
+_MISSING_LABELS = (
+    ('kind', 'bed type'),
+    ('arrival', 'arrival date and time'),
+    ('days', 'number of days'),
+    ('name', "patient's full name"),
+    ('age', 'age'),
+    ('mobile', '10-digit mobile number'),
+)
+
+
+def _missing_fields(d):
+    return [(k, label) for k, label in _MISSING_LABELS if d.get(k) is None]
+
+
+def _grouped_prompt(d):
+    missing = _missing_fields(d)
+    if not missing:
+        return ''
+    if len(missing) == 1:
+        return prompt(d)
+    labels = [label for _, label in missing]
+    if len(labels) == 2:
+        joined = f'{labels[0]} and {labels[1]}'
+    else:
+        joined = ', '.join(labels[:-1]) + ', and ' + labels[-1]
+    return f'Please share the {joined}.'
 
 
 def _available_summary(c, *, exclude=None, start=None, end=None):
@@ -396,8 +424,9 @@ def _available_summary(c, *, exclude=None, start=None, end=None):
 
 
 def advance(c,sid,d,q,approved=None,*,slots=None):
-    def ask(prefix='',**extra):
-        text=conversation.remember(d,prefix+prompt(d))
+    def ask(prefix='',grouped=False,**extra):
+        body=_grouped_prompt(d) if grouped else prompt(d)
+        text=conversation.remember(d,prefix+body)
         c.insert('booking_calls', {'session': sid, 'state': json.dumps(d), 'expires': d.get('expires',stamp()+TTL)}, replace=True)
         return result(text,step=d['step'],holdUntil=d.get('expires'),**extra)
     step=d['step']
@@ -406,9 +435,10 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
         return result('Booking cancelled. No bed is held.')
     extracted=_extract_bed_slots(q,slots)
     kind=extracted.get('kind')
-    # Handle natural multi-slot requests (e.g. "book a general bed for tomorrow at 10 AM").
-    if step in ('type','arrival','days','name','age') and not (kind and 'id' in d and re.search('switch|change|instead',q)):
-        if len(extracted)>=2 or (step=='type' and extracted):
+    # Handle natural ANY-format multi-slot requests in 1 hop — extract everything
+    # given and ask for ALL remaining missing details in a single grouped question!
+    if step in ('type','arrival','days','name','age','mobile') and not (kind and 'id' in d and re.search('switch|change|instead',q)):
+        if extracted or step=='type':
             notes=[]
             if not d.get('kind') and extracted.get('kind'):
                 d['kind']=extracted['kind']
@@ -419,7 +449,7 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
                     rate=rate_row[0]
                     available=any(r[4]=='Vacant' for r in beds(c,d['kind']))
                     if available:
-                        notes.append(f"{d['kind']} costs {rate} rupees per day.")
+                        notes.append(f"{d['kind']} is {rate} rupees per day.")
                     else:
                         avail,_=_available_summary(c,exclude=d['kind'])
                         alt=f" Only {', '.join(avail)} available right now." if avail else ' No other bed types are free right now.'
@@ -439,20 +469,28 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
                     avail,_=_available_summary(c,exclude=full_kind,start=d['arrival'],end=d['arrival']+days_val*86400)
                     alt=f" Only {', '.join(avail)} available for those dates." if avail else ' No other bed types are available for those dates.'
                     d['step']='type'
-                    return ask(f'All {full_kind} beds are full for that period.{alt} ')
-                notes.append(f"Bed {d['bed']} held for 10 min ({d['total']} rupees).")
+                    return ask(f'All {full_kind} beds are full for that period.{alt} ',grouped=True)
+                notes.append(f"Bed {d['bed']} held ({d['total']} rupees).")
             if not d.get('name') and extracted.get('name'):
                 d['name']=extracted['name']
             if d.get('age') is None and extracted.get('age') is not None:
                 d['age']=extracted['age']
             if not d.get('mobile') and extracted.get('mobile'):
                 d['mobile']=extracted['mobile']
-                notes.append(f"Mobile ending {d['mobile'][-4:]}.")
-            # Advance to the first genuinely missing required field.
+            # Show bed availability (no counts) when kind is still missing
+            if not d.get('kind'):
+                avail,full=_available_summary(c)
+                if not avail:
+                    notes.append('All beds are full right now.')
+                elif full:
+                    notes.append(f"{', '.join(full)} full; only {', '.join(avail)} available.")
+                else:
+                    notes.append(f"{', '.join(avail)} beds are available.")
+            # If any required detail is missing, ask for ALL missing ones in 1 hop!
             for field,target in (('kind','type'),('arrival','arrival'),('days','days'),('name','name'),('age','age')):
                 if d.get(field) is None:
                     d['step']=target
-                    return ask((' '.join(notes)+' ') if notes else '')
+                    return ask((' '.join(notes)+' ') if notes else '',grouped=True)
             if d.get('mobile'):
                 code=delivery.issue(c,sid,d)
                 if not code:

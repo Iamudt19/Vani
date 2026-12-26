@@ -256,9 +256,12 @@ def lookup_status(raw_id: str, lang: str = 'en') -> dict:
             except Exception:
                 pass
         if p['state'] in ('Test paid', 'Paid'):
+            info_bits = ''
+            if active:
+                info_bits = f" {active['service']} ({active['resource']}), scheduled {booking.display(active['original'])} IST."
             return booking.result(
-                f'Payment confirmed for {speak_id(ref)}. The rest of your booking details and check-in pass have been sent to your email.'
-                if en else f'{ref} का भुगतान पक्का हो गया है। बाकी जानकारी और चेक-इन पास आपके ईमेल पर भेज दिया गया है।',
+                f'Payment confirmed for {speak_id(ref)}.{info_bits} Full details and check-in pass are in your email.'
+                if en else f'{ref} का भुगतान पक्का हो गया है।{info_bits} बाकी जानकारी ईमेल पर भेज दी गई है।',
                 paidReference=ref,
             )
         if p['state'] == 'Pending':
@@ -366,10 +369,10 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
         )
 
     # Fresh booking request -> offer Voice vs Email Form choice,
-    # EXCEPT when caller gave a detailed one-shot booking (3+ slots in one go).
+    # EXCEPT when caller already supplied 2+ details (skip straight to grouped 1-hop booking!).
     if _BOOK_TRIGGER.search(low) and payment_email.configured():
         service, prefill = _detect_service_and_prefill(clean)
-        if service == 'Bed' and len(booking._extract_bed_slots(low)) >= 3:
+        if service == 'Bed' and len(booking._extract_bed_slots(low)) >= 2:
             return None
         with _LOCK:
             _VOICE_SESSIONS[sid] = {
