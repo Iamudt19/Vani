@@ -344,9 +344,8 @@ export function useVoiceCall(){
       speechStarted();
       if(result.isFinal===false)return;
       const confidence=result[0].confidence;
-      // Chrome can use zero when it has no score. Avoid sending uncertain
-      // snippets to the booking flow, especially during overlapping playback.
-      if(confidence && confidence<(overlapped ? .65 : .55)){
+      // Chrome Android often reports lower confidence (0.35–0.54) on mobile mics.
+      if(confidence && confidence<(overlapped ? .45 : .35)){
         volume(1);
         setSpeaking(false);started=false;overlapped=false;
         setHint('I missed that. Please say it again or type your answer.');

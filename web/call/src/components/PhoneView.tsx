@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { TranscriptItem } from "../hooks/useVoiceCall";
+import { useLiveKitCall } from "../hooks/useLiveKitCall";
 
 type VerifiedBooking = {
   reference: string;
@@ -68,6 +69,7 @@ export function PhoneView({
 }) {
   const [digits, setDigits] = useState("100");
   const [draft, setDraft] = useState("");
+  const lk = useLiveKitCall();
   const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
 
   function pressKey(k: string) {
@@ -100,7 +102,61 @@ export function PhoneView({
         </button>
       </div>
 
-      {!isLive ? (
+      {lk.connected ? (
+        <section className="incall-body">
+          <div className="incall-status">
+            <span className="vad-dot ready" />
+            <strong>LiveKit HD Call · Deepgram</strong>
+          </div>
+          <div className="incall-transcript">
+            {lk.messages.map((t) => (
+              <div key={t.id} className={`msg msg-${t.role}`}>
+                <span className="msg-role">{t.role === "user" ? "You" : "Vani"}</span>
+                <p>{t.text}</p>
+              </div>
+            ))}
+          </div>
+          {lk.bookings.length > 0 && (
+            <div className="incall-cards">
+              {lk.bookings.map((b) => (
+                <div key={b.reference} className="sms-bubble">
+                  <div className="sms-sender">Verified · {b.reference}</div>
+                  <div><strong>{b.service} · {b.resource}</strong> · {b.when}</div>
+                  <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{b.status} · {b.payment}</div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="incall-chips">
+            {QUICK_SCENARIOS.map((label) => (
+              <button key={label} type="button" className="btn-mini" onClick={() => void lk.sendTextTurn(label)}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <form
+            className="incall-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!draft.trim()) return;
+              void lk.sendTextTurn(draft.trim());
+              setDraft("");
+            }}
+          >
+            <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type or speak into mic…" />
+            <button type="submit" className="btn-mini" disabled={!draft.trim()}>Send</button>
+          </form>
+          <div className="incall-controls" style={{ gridTemplateColumns: "1fr 1fr" }}>
+            <button type="button" className="btn-secondary" onClick={() => void lk.toggleMute()}>
+              {lk.muted ? "Unmute" : "Mute"}
+            </button>
+            <button type="button" className="btn-danger" onClick={lk.disconnect}>
+              End HD Call
+            </button>
+          </div>
+          {lk.error && <p className="dialer-error">{lk.error}</p>}
+        </section>
+      ) : !isLive ? (
         <section className="dialer-body">
           <div className="dialer-display">{digits || "100"}</div>
           <p className="dialer-sub">Tap Call to reach CarePlus AI Frontdesk (100)</p>
@@ -114,12 +170,21 @@ export function PhoneView({
           <button
             type="button"
             className="dialer-call-btn"
-            disabled={connecting}
+            disabled={lk.connecting || connecting}
+            onClick={() => void lk.connect()}
+          >
+            {lk.connecting ? "Connecting LiveKit HD…" : "Call 100 (LiveKit HD)"}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ borderRadius: 999, padding: 10 }}
+            disabled={connecting || lk.connecting}
             onClick={() => void startCall()}
           >
-            {connecting ? connectionNote || "Connecting…" : "Call 100"}
+            {connecting ? connectionNote || "Connecting…" : "Fallback: Standard Web Call"}
           </button>
-          {errorMsg && <p className="dialer-error">{errorMsg}</p>}
+          {(lk.error || errorMsg) && <p className="dialer-error">{lk.error || errorMsg}</p>}
         </section>
       ) : (
         <section className="incall-body">
