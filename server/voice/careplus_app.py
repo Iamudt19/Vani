@@ -453,6 +453,8 @@ class Handler(BaseHTTPRequestHandler):
                 user_text=speech or digits
                 base_url=os.getenv('RENDER_EXTERNAL_URL','https://vani-rfih.onrender.com').rstrip('/')
                 hook_url=escape(base_url+'/api/twilio/voice')
+                reprompt_url=escape(base_url+'/api/twilio/voice?reprompt=1')
+                is_reprompt='reprompt=1' in (self.path.split('?',1)[1] if '?' in self.path else '')
                 if user_text and user_text.lower().strip(' .!?') in ('bye','goodbye','hang up','end call'):
                     def _bye_twilio(s=sid):
                         try:
@@ -464,13 +466,16 @@ class Handler(BaseHTTPRequestHandler):
                     twiml='<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="Polly.Aditi" language="en-IN">Thank you for calling CarePlus Hospital. Goodbye.</Say><Hangup/></Response>'
                     return self.send(twiml.encode('utf-8'),'text/xml; charset=utf-8')
                 if not user_text:
-                    def _start_twilio(s=sid):
-                        try:
-                            desk.call(s,'start')
-                        except Exception:
-                            pass
-                    threading.Thread(target=_start_twilio,daemon=True).start()
-                    reply='Hello, this is CarePlus Hospital in Patna. How can I help you today? You can ask about doctors, beds, lab tests, or say book a bed.'
+                    if is_reprompt:
+                        reply='I am still here. Please tell me how I can help, or say goodbye to end the call.'
+                    else:
+                        def _start_twilio(s=sid):
+                            try:
+                                desk.call(s,'start')
+                            except Exception:
+                                pass
+                        threading.Thread(target=_start_twilio,daemon=True).start()
+                        reply='Hello, this is CarePlus Hospital in Patna. How can I help you today? You can ask about doctors, beds, lab tests, or say book a bed.'
                 else:
                     def _turn_twilio(s=sid):
                         try:
@@ -489,10 +494,9 @@ class Handler(BaseHTTPRequestHandler):
                     '<Response>'
                     f'<Gather input="speech dtmf" action="{hook_url}" method="POST" '
                     'speechTimeout="auto" language="en-IN" timeout="10">'
-                    f'<Say voice="Polly.Aditi" language="en-IN"><prosody rate="112%">{safe_reply}</prosody></Say>'
+                    f'<Say voice="Polly.Aditi" language="en-IN"><prosody rate="110%">{safe_reply}</prosody></Say>'
                     '</Gather>'
-                    '<Say voice="Polly.Aditi" language="en-IN"><prosody rate="112%">Still here. Please tell me how I can help, or say goodbye.</prosody></Say>'
-                    f'<Redirect method="POST">{hook_url}</Redirect>'
+                    f'<Redirect method="POST">{reprompt_url}</Redirect>'
                     '</Response>'
                 ).encode('utf-8')
                 return self.send(twiml,'text/xml; charset=utf-8')

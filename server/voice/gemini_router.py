@@ -13,10 +13,13 @@ import os
 import re
 import requests
 
-DEFAULT_MODEL = 'gemini-flash-latest'
-FALLBACK_MODELS = ('gemini-flash-latest', 'gemini-3.5-flash-lite', 'gemini-3.8-flash')
+import time
+
+DEFAULT_MODEL = 'gemini-3.5-flash-lite'
+FALLBACK_MODELS = ('gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-3.8-flash')
 _SENSITIVE_RE = re.compile(r'\b\d{6}\b|\b\d{10}\b')
 _resolved_model = None
+_cooldown_until = 0.0
 _http = requests.Session()
 
 _SYSTEM_PROMPT = (
@@ -60,17 +63,19 @@ def route_intent(
     step: str = '',
     service: str = '',
     prompt: str = '',
-    timeout: float = 4.5,
+    timeout: float = 2.0,
 ) -> dict | None:
     """Return context-aware intent JSON or None if unconfigured/unavailable/sensitive."""
+    global _last_status, _resolved_model, _cooldown_until
     if not configured() or not isinstance(text, str):
+        return None
+    if time.monotonic() < _cooldown_until:
         return None
     clean = text.strip()
     if len(clean) < 2 or len(clean) > 350 or '@' in clean or _SENSITIVE_RE.search(clean):
         return None
     if step in ('mobile', 'otp', 'lookup-otp', 'email', 'lookup-email'):
         return None
-    global _last_status, _resolved_model
     key = os.environ['GEMINI_API_KEY'].strip()
     env_model = os.getenv('GEMINI_MODEL', '').strip()
     candidates = [env_model] if env_model else ([_resolved_model] if _resolved_model else []) + [
@@ -126,4 +131,7 @@ def route_intent(
         }
     except Exception as exc:
         _last_status = f'{type(exc).__name__}:{used_model}'
+        # Circuit-break for 60s on timeouts/network errors so live phone calls never stall.
+        if 'Timeout' in type(exc).__name__ or 'Connection' in type(exc).__name__:
+            _cooldown_until = time.monotonic() + 60.0
         return None
