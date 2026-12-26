@@ -393,10 +393,24 @@ export function useVoiceCall(){
     setTtsLabel('Browser voice');
     return await new Promise<number>((resolve,reject)=>{
       const utterance=new SpeechSynthesisUtterance(text);
-      utterance.lang=language.current==='en'?'en-IN':'hi-IN';utterance.rate=rate;
+      utterance.lang=language.current==='en'?'en-IN':'hi-IN';
+      utterance.rate=Math.max(0.88,Math.min(1.08,rate+0.06));
+      utterance.pitch=1.04;
       const voices=window.speechSynthesis.getVoices();
-      const matching=voices.filter(v=>v.lang.toLowerCase().startsWith(language.current==='en'?'en':'hi'));
-      utterance.voice=matching.find(v=>v.localService)??matching[0]??null;
+      const langPrefix=language.current==='en'?'en':'hi';
+      const matching=voices.filter(v=>v.lang.toLowerCase().startsWith(langPrefix));
+      const score=(v:SpeechSynthesisVoice)=>{
+        const n=v.name.toLowerCase();
+        let s=0;
+        if(n.includes('neerja')||n.includes('swara')||n.includes('ananya')||n.includes('aria')||n.includes('ava')||n.includes('jenny')||n.includes('samantha'))s+=10;
+        if(n.includes('natural')||n.includes('online')||n.includes('neural'))s+=8;
+        if(n.includes('google'))s+=6;
+        if(v.lang.toLowerCase()===(language.current==='en'?'en-in':'hi-in'))s+=5;
+        if(n.includes('female'))s+=2;
+        if(n.includes('espeak')||n.includes('compact'))s-=10;
+        return s;
+      };
+      utterance.voice=[...matching].sort((a,b)=>score(b)-score(a))[0]??null;
       browserUtterance.current=utterance;browserSpeechReject.current=reject;
       let started=false;
       browserStartTimer.current=window.setTimeout(()=>{
@@ -524,7 +538,7 @@ export function useVoiceCall(){
           timeline:[...(p.timeline??[]),{stage:result.source,ts:new Date().toISOString(),detail:{answer:text}}]}));
       }
       if(silent.current)return finish();
-      if(browserVoiceChoice.current===true||selectedTts.current==='browser'){
+      if(selectedTts.current==='browser'){
         const voiceRequested=performance.now();
         const started=await playBrowserReply(text,id,rate);
         if(started!==null&&id===turn.current){
@@ -711,7 +725,8 @@ export function useVoiceCall(){
         message('system','Booking is currently unavailable in this chat. I can help with hospital information. Please contact reception to reserve a service.');
       }
       selectedTts.current=openingData?.tts==='browser'&&openingData?.browserSpeechAllowed===true?'browser':openingData?.tts==='text'?'text':'server';
-      if(selectedTts.current==='text')setTtsLabel('Text');
+      setTtsLabel(selectedTts.current==='browser'?'Browser voice':selectedTts.current==='text'?'Text':'Server voice');
+      if(selectedTts.current!=='browser'){browserVoiceChoice.current=false;setBrowserVoice(false);}
       void sendTextTurn(greeting,undefined,true);
     }catch{
       if(opening.current!==request)return;
