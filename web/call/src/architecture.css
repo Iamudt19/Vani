@@ -47,4 +47,10 @@
 .arch-map figcaption{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:14px 24px;font-size:.86rem;color:#435960}
 .arch-map a{color:#105950;font-weight:700;text-underline-offset:3px}
 .map-hint{display:none}
+.arch-feature-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:0 0 20px}
+.arch-feature-grid article{min-width:0;padding:18px;border:1px solid #cbdcda;border-radius:16px;background:#ffffffd9;display:flex;flex-direction:column;gap:4px}
+.arch-feature-grid strong{font-size:.86rem;color:#0f5d57}
+.arch-feature-grid span{font-size:.88rem;color:#42545a}
+@media(max-width:840px){.arch-feature-grid{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:580px){.arch-feature-grid{grid-template-columns:1fr}}
 @media(max-width:890px){.map-hint{display:inline}}
