@@ -228,10 +228,13 @@ def quantity(q,field):
         q=re.sub(r'\s+(?:days?|nights?)$','',q)
     return language.number(q)
 
-def turn(sid,question,previous,lang='en',*,readonly=False,public=False):
+def turn(sid,question,previous,lang='en',*,readonly=False,public=False,draft_loaded=False,draft_row=None):
     import language
-    with care.connect(readonly=True) as c:
-        row=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
+    if draft_loaded:
+        row=draft_row
+    else:
+        with care.connect(readonly=True) as c:
+            row=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
     state=json.loads(row[0]) if row else {}
     step=state.get('step','')
     normalized=language.normalize(question,'') if lang!='en' else question
@@ -286,8 +289,9 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
         if row and row[1]<=stamp():
             expire(c)
             return result('Your session expired. Please start a new booking.')
-        # Name, phone and OTP input do not need a hospital-wide waitlist sweep.
-        if not c.is_mongo or not row or json.loads(row[0]).get('step') not in ('name','age','mobile','otp'):
+        # Skip hospital-wide waitlist/expiry sweeps on steps that do not allocate slots.
+        step_now=json.loads(row[0]).get('step') if row else None
+        if not c.is_mongo or (row and step_now not in ('type','arrival','name','age','mobile','otp')):
             expire(c)
         d=json.loads(row[0]) if row else None
         if d and d['step']=='otp' and q in ('resend','resend otp','resend code','फिर से भेजें'):

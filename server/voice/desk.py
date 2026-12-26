@@ -104,25 +104,35 @@ def transfer_outcome(sid,reference,outcome):
         c.update('desk_handoffs',update,where)
 
 
-def route(sid,q,lang,*,payments=True,live_transfer=False):
+def route(sid,q,lang,*,payments=True,live_transfer=False,draft_loaded=False,draft_row=None):
     red=checker.check_sync(q)
     import language
     normalized=language.normalize(q,'') if lang!='en' else q
     explicit=re.sub(r'non[ -]?emergency|not an emergency', '', normalized, flags=re.I)
     urgent=red.matched or bool(re.search(r'(urgent|emergency) ambulance|ambulance (immediately|asap)|^(an |its an |it.s an )?emergency[.!]?$|आपातकालीन एम्बुलेंस',explicit,re.I))
     if urgent and normalized.lower().strip(' .!')=='emergency':
-        with care.connect() as c:
-            current=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
+        if draft_loaded:
+            current=draft_row
+        else:
+            with care.connect(readonly=True) as c:
+                current=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
         if current and json.loads(current[0])['step']=='type' and not red.matched:
             urgent=False
     if not urgent:
-        with care.connect(readonly=True) as c:
-            active=c.select('booking_calls',['state'],{'session':sid,'expires':{'$gt':booking.stamp()}}).fetchone()
-            active_step=(json.loads(active[0]).get('step'),) if active else None
+        if draft_loaded:
+            active=draft_row
+        else:
+            with care.connect(readonly=True) as c:
+                active=c.select('booking_calls',['state'],{'session':sid,'expires':{'$gt':booking.stamp()}}).fetchone()
+        active_step=(json.loads(active[0]).get('step'),) if active else None
         staff_request=re.search(r'\b(human|receptionist|staff|transfer|connect|speak|talk)\b|रिसेप्शनिस्ट|बात',q,re.I)
         if active_step and active_step[0]=='confirm' and not staff_request and re.search(r'\b(pay|payment|paid|reception|link)\b|भुगतान|रिसेप्शन',q,re.I):
             return booking.result('No payment is needed to confirm. After booking, you can choose a payment link or pay at reception. Shall I confirm the booking?' if lang=='en' else 'बुकिंग के बाद लिंक या रिसेप्शन पर भुगतान कर सकते हैं। क्या बुकिंग पक्की करूँ?',step='confirm')
-        answer=((None if active_step else payment_email.route(token(sid),q,lang,sid)) or payment_question(sid,q,lang)) if payments else None
+        # Fast-path: skip payment DB lookups when there is no draft and the query
+        # is clearly not about payments or emails.
+        ql=q.lower()
+        maybe_payment=bool(re.search(r'\b(pay|payment|paid|deposit|link|email|e-?mail|mail|whatsapp|sms|reception|counter|cash|resend|bhugtan|paisa|paise)\b|@|पेमेंट|भुगतान|रिसेप्शन|ईमेल|लिंक',ql))
+        answer=((None if (active_step or not maybe_payment) else payment_email.route(token(sid),q,lang,sid)) or (payment_question(sid,q,lang) if maybe_payment else None)) if payments else None
         if answer:return answer
     if not urgent and not re.search(r'\b(human|receptionist|talk to a person|call ?back|billing help|pre.approval|speak to staff|transfer me|(?:speak|talk|connect|transfer).{0,30}(?:reception|person|staff))\b|इंसान से|रिसेप्शनिस्ट|रिसेप्शन.{0,15}बात|reception se baat',q,re.I):
         return None

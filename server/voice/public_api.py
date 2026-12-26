@@ -195,7 +195,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
     rates = {}
     bound = None
     with care.connect(readonly=True) as c:
-        draft = c.select('booking_calls', ['state'], {'session': sid}).fetchone()
+        draft = c.select('booking_calls', ['state'], {'session': sid, 'expires': {'$gt': booking.stamp()}}).fetchone()
         if not demo:
             with _lock:
                 exp = _bound_sessions.get(sid, 0)
@@ -273,9 +273,9 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
             return dict(reply,smsEnabled=True,demo=False)
     # Staff routing includes the deterministic emergency checker. Payment/email
     # requests occur only after explicit user choices in the existing workflow.
-    result = desk.route(sid, question, lang)
+    result = desk.route(sid, question, lang, draft_loaded=True, draft_row=draft)
     if not result:
-        result = booking.turn(sid, question, previous, lang, readonly=True)
+        result = booking.turn(sid, question, previous, lang, readonly=True, draft_loaded=True, draft_row=draft)
         if not demo:
             delivery.notify(sid, result, lang)
     if not demo:
