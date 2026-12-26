@@ -43,6 +43,7 @@ type CallDetail={
   seen:number;
   ended:number|null;
   duration_s:number;
+  messages?:{at:number;role:'caller'|'vani';text:string;ref?:string}[];
   events:{at:number;language:string;service:string;stage:string;source:string;reference:string|null;latency:number|null}[];
   handoffs:{id:number;at:number;department:string;reason:string;priority:string;owner:string;status:string;summary?:string;transfer?:string}[];
   payments:{reference:string;amount:number;state:string;preference?:string;booking_state?:string;mode?:string}[];
@@ -181,6 +182,17 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
          {detailBusy&&!callDetail&&<p>Loading call details…</p>}
          {callDetail&&(
            <div style={{display:'grid',gap:12,marginTop:8}}>
+             <div>
+               <h3 style={{margin:'0 0 6px'}}>Live chat &amp; confirmations</h3>
+               {!(callDetail.messages??[]).length
+                 ? <p style={{margin:0,color:'#64748b'}}>No messages captured for this call yet.</p>
+                 : <div style={{display:'grid',gap:6,maxHeight:260,overflowY:'auto',padding:8,background:'#f8fafc',borderRadius:10,border:'1px solid #e2e8f0'}}>
+                     {(callDetail.messages??[]).map((m,i)=><div key={i} style={{alignSelf:m.role==='caller'?'end':'start',background:m.role==='caller'?'#18181b':'#fff',color:m.role==='caller'?'#fff':'#0f172a',padding:'6px 10px',borderRadius:10,maxWidth:'85%',border:'1px solid #e2e8f0',fontSize:12.5}}>
+                       <small style={{opacity:.7,display:'block',fontSize:10.5}}>{m.role==='caller'?'Caller':'Vani'} · {clock(m.at)}</small>
+                       {m.text}{m.ref&&<strong style={{display:'block',marginTop:2,color:'#0f766e'}}>Ref: {m.ref}</strong>}
+                     </div>)}
+                   </div>}
+             </div>
              <div>
                <h3 style={{margin:'0 0 6px'}}>Turn-by-turn activity</h3>
                {!callDetail.events.length

@@ -58,18 +58,42 @@ def ready():
         return {'ready':False,'database':'unavailable','tts':runtime.mode}
 
 
-def record_live_event(sid, lang, result):
-    """Log privacy-safe metadata for Live Calls & Call Details (runs off hot path)."""
+import re as _top_re
+_live_transcripts = {}
+_tx_lock = threading.Lock()
+
+
+def _mask_pii(text):
+    if not isinstance(text, str):
+        return ''
+    # Mask 10-digit mobile numbers and 6-digit OTPs in the live monitor view.
+    t = _top_re.sub(r'\b[6-9]\d{9}\b', '••••••••••', text)
+    t = _top_re.sub(r'\b\d{6}\b', '••••••', t)
+    return t[:260]
+
+
+def record_live_event(sid, lang, result, caller_text=''):
+    """Log privacy-safe metadata & masked live chat preview (runs off hot path)."""
     if not sid or not isinstance(result, dict):
         return
     try:
+        tok = desk.token(sid)
+        now = booking.stamp()
+        reply_text = _mask_pii(str(result.get('reply') or ''))
+        with _tx_lock:
+            buf = _live_transcripts.setdefault(tok[:8], [])
+            if caller_text:
+                buf.append({'at': now, 'role': 'caller', 'text': _mask_pii(caller_text)})
+            if reply_text:
+                buf.append({'at': now, 'role': 'vani', 'text': reply_text,
+                            'ref': result.get('booking') or result.get('linkReference') or result.get('paidReference') or ''})
+            if len(buf) > 40:
+                del buf[:-40]
         service = result.get('department') or result.get('service') or result.get('topic') or 'General'
         stage = result.get('step') or ('Staff request' if result.get('handoff') else 'Booking updated' if result.get('booking') else 'Answer')
         ref = result.get('booking') or result.get('linkReference') or result.get('paidReference') or result.get('handoff')
         source = result.get('source') or 'CarePlus'
         lat = int(result['responseMs']) if isinstance(result.get('responseMs'), (int, float)) else None
-        tok = desk.token(sid)
-        now = booking.stamp()
         def write(c):
             c.upsert('desk_calls', {'token': tok}, {'seen': now}, dict(started=now, ended=None))
             c.insert('desk_events', dict(
@@ -210,6 +234,8 @@ class Handler(BaseHTTPRequestHandler):
                     payments=[dict(zip([col[0] for col in pay_cur.description],r)) for r in pay_cur]
                     now_s=booking.stamp()
                     is_live=(ended is None) and bool(seen and seen>now_s-75)
+                    with _tx_lock:
+                        messages=list(_live_transcripts.get(tok[:8],[]))
                     return dict(
                         session=tok[:8],
                         live=is_live,
@@ -217,6 +243,7 @@ class Handler(BaseHTTPRequestHandler):
                         seen=seen,
                         ended=ended,
                         duration_s=max(1,int((ended or seen or started)-started)) if started else 0,
+                        messages=messages,
                         events=list(reversed(events)),
                         handoffs=handoffs,
                         payments=payments,
@@ -303,7 +330,7 @@ class Handler(BaseHTTPRequestHandler):
                             pass
                     threading.Thread(target=_turn_twilio,daemon=True).start()
                     result=public_api.answer(sid,user_text,'','en')
-                    threading.Thread(target=record_live_event,args=(sid,'en',result),daemon=True).start()
+                    threading.Thread(target=record_live_event,args=(sid,'en',result,user_text),daemon=True).start()
                     reply=(result or {}).get('reply') or 'Sorry, I did not catch that. How can I help you?'
                     if result.get('handoff'):
                         reply+=' Our team has received your call summary.'
@@ -548,7 +575,7 @@ class Handler(BaseHTTPRequestHandler):
                     if answer.get('booking') or answer.get('paidReference') or answer.get('receptionReference') or answer.get('handoff') or answer.get('link'):
                         clear_cache('/api/desk','/api/records','queue_count')
                     if production and sid:
-                        threading.Thread(target=record_live_event,args=(sid,answer.get('detectedLang',lang),answer),daemon=True).start()
+                        threading.Thread(target=record_live_event,args=(sid,answer.get('detectedLang',lang),answer,q),daemon=True).start()
                     return self.payload(answer)
                 inbox_id=data.get('reminderMailbox')
                 if inbox_id is not None:reminders.mailbox(inbox_id)
