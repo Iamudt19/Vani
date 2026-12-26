@@ -35,8 +35,8 @@ class AudioTests(unittest.TestCase):
         self.assertTrue(all(gate.push(QUIET) is None for _ in range(40)))
         for _ in range(12):
             gate.push(VOICE)
-        completed = [gate.push(QUIET) for _ in range(36)]
-        self.assertEqual(sum(item is not None for item in completed), 1)
+        self.assertTrue(all(gate.push(QUIET) is None for _ in range(19)))  # 380 ms
+        self.assertIsNotNone(gate.push(QUIET))  # 400 ms
 
     def test_continuous_speech_is_bounded(self):
         gate = SpeechBuffer()

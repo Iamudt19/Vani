@@ -101,7 +101,7 @@ class SpeechBuffer:
             self.silence = 0
         else:
             self.silence += len(pcm)
-        if self.silence >= int(RATE * 2 * .7) or len(self.audio) >= RATE * 2 * 15:
+        if self.silence >= int(RATE * 2 * .4) or len(self.audio) >= RATE * 2 * 15:
             result = bytes(self.audio) if self.voiced >= int(RATE * 2 * .18) else None
             self.reset()
             return result
