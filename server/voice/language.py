@@ -3,7 +3,7 @@ import re
 
 WORDS={}
 for line in """
-blood test|खून की जांच|खून की जाँच|ब्लड टेस्ट
+blood test|खून की जांच|खून की जाँच|ब्लड टेस्ट|khun janch|khoon janch|khun ki janch|khoon ki janch|blood check|blood test rate
 blood sugar|ब्लड शुगर|शुगर टेस्ट
 cbc|सीबीसी|सी बी सी
 mri|एमआरआई|एम आर आई

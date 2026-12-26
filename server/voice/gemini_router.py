@@ -44,6 +44,13 @@ def configured() -> bool:
     return bool(os.getenv('GEMINI_API_KEY', '').strip())
 
 
+_last_status = 'not_called'
+
+
+def status() -> str:
+    return _last_status
+
+
 def route_intent(
     text: str,
     *,
@@ -74,19 +81,24 @@ def route_intent(
             'thinkingConfig': {'thinkingBudget': 0},
         },
     }
+    global _last_status
     try:
         resp = requests.post(url, params={'key': key}, json=body, timeout=timeout)
         if resp.status_code != 200:
+            _last_status = f'http_{resp.status_code}'
             import logging
             logging.warning('Gemini NLU HTTP %s', resp.status_code)
             return None
         raw = resp.json()['candidates'][0]['content']['parts'][0]['text']
         data = json.loads(raw)
         if not isinstance(data, dict):
+            _last_status = 'not_dict'
             return None
         nq = str(data.get('normalized_query') or '').strip()
         if not nq or len(nq) > 200:
+            _last_status = 'empty_query'
             return None
+        _last_status = 'ok'
         return {
             'action': str(data.get('action') or 'new_intent'),
             'intent': str(data.get('intent') or 'unknown'),
@@ -94,5 +106,6 @@ def route_intent(
             'service': data.get('service'),
             'lang': data.get('lang') if data.get('lang') in ('en', 'hi', 'hinglish') else 'en',
         }
-    except Exception:
+    except Exception as exc:
+        _last_status = type(exc).__name__
         return None

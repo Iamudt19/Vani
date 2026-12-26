@@ -27,25 +27,43 @@ _response_cache = {}
 _cache_lock = threading.Lock()
 
 
+_swr_refreshing = set()
+
+
 def cached_json(key, ttl, builder):
     now = time.monotonic()
     with _cache_lock:
         entry = _response_cache.get(key)
-        if entry and entry[0] > now:
-            return entry[1]
+        if entry:
+            expires, value = entry
+            if expires <= now and key not in _swr_refreshing:
+                _swr_refreshing.add(key)
+                def _refresh():
+                    try:
+                        fresh = builder()
+                        with _cache_lock:
+                            _response_cache[key] = (time.monotonic() + ttl, fresh)
+                    except Exception:
+                        pass
+                    finally:
+                        with _cache_lock:
+                            _swr_refreshing.discard(key)
+                threading.Thread(target=_refresh, daemon=True).start()
+            return value
     value = builder()
     with _cache_lock:
-        _response_cache[key] = (now + ttl, value)
+        _response_cache[key] = (time.monotonic() + ttl, value)
     return value
 
 
 def clear_cache(*keys):
     with _cache_lock:
-        if not keys:
-            _response_cache.clear()
-        else:
-            for key in keys:
-                _response_cache.pop(key, None)
+        targets = list(keys) if keys else list(_response_cache.keys())
+        for key in targets:
+            entry = _response_cache.get(key)
+            if entry:
+                # Mark stale (0) instead of deleting so callers get instant SWR reads!
+                _response_cache[key] = (0.0, entry[1])
 
 
 def ready():
@@ -635,7 +653,25 @@ class Handler(BaseHTTPRequestHandler):
             logging.error('Request failed route=%s type=%s',self.path if self.path in patient_routes else 'other',type(error).__name__)
             self.payload({'error':'A required service is temporarily unavailable. Please try again later.'},503)
 
+def _warm_desk_cache():
+    try:
+        with care.connect(readonly=True) as c:
+            data=booking.records(c)
+            now=booking.stamp()
+            timeline=booking.schedule(c)+list(services.events(c,now))
+            reminders.reception(c,timeline)
+            snap=dict(console=desk.console(c),tables=data,
+                      schedule=sorted(timeline,key=lambda r:r['arrival']),
+                      now=now,waitlist=waitlist.snapshot(c))
+        with _cache_lock:
+            _response_cache['/api/desk']=(time.monotonic()+15,snap)
+            _response_cache['/api/records']=(time.monotonic()+15,data)
+    except Exception:
+        pass
+
+
 if __name__=='__main__':
+    threading.Thread(target=_warm_desk_cache,daemon=True).start()
     if not public:
         threading.Thread(target=reminders.watch,daemon=True).start()
         if checkout.enabled():threading.Thread(target=checkout.watch,daemon=True).start()

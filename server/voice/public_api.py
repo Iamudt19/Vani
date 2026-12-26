@@ -47,7 +47,8 @@ def capabilities():
                 smsConfigured=bool(sms_configured()), emailConfigured=payment_email.configured(),
                 paymentsConfigured=checkout.enabled(), afterHours=is_after_hours(),
                 livekitConfigured=livekit_token.configured(),
-                geminiConfigured=gemini_router.configured())
+                geminiConfigured=gemini_router.configured(),
+                geminiStatus=gemini_router.status())
 
 
 def validate_config():
