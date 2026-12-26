@@ -3,10 +3,29 @@
 Only the additive runtime schema upgrade runs automatically. The initial data
 import remains an explicit operator action and must never run during startup.
 """
+import importlib.util
 import os
 import runpy
+import subprocess
 import sys
 from pathlib import Path
+
+
+def _maybe_start_livekit(root: Path):
+    """Optionally launch the LiveKit + Deepgram worker on the same cloud host."""
+    required = ('LIVEKIT_URL', 'LIVEKIT_API_KEY', 'LIVEKIT_API_SECRET', 'DEEPGRAM_API_KEY')
+    if not all(os.environ.get(k, '').strip() for k in required):
+        return
+    if os.environ.get('VANI_RUN_LIVEKIT_WORKER', 'true').lower() != 'true':
+        return
+    if importlib.util.find_spec('livekit') is None or importlib.util.find_spec('livekit.agents') is None:
+        print('LiveKit env vars set, but livekit-agents is not installed; skipping worker.', flush=True)
+        return
+    print('Starting LiveKit + Deepgram voice worker…', flush=True)
+    subprocess.Popen(
+        [sys.executable, str(root / 'server' / 'voice' / 'livekit_agent.py'), 'start'],
+        cwd=str(root),
+    )
 
 
 def main():
@@ -26,6 +45,7 @@ def main():
     # idempotent, requires the initial migration marker, and only adds runtime
     # collections/indexes; it never seeds or replaces hospital records.
     runpy.run_path(str(root / 'scripts' / 'upgrade_runtime.py'), run_name='__main__')
+    _maybe_start_livekit(root)
     os.execv(sys.executable, [sys.executable, str(root / 'scripts/serve.py')])
 
 
