@@ -18,14 +18,17 @@ class ProductionLauncherTests(unittest.TestCase):
                     run_production.main()
                 execute.assert_not_called()
 
-    def test_launch_skips_startup_setup(self):
+    def test_launch_runs_additive_upgrade_before_server(self):
         env = {'VANI_STORAGE': 'mongodb', 'MONGODB_URI': 'example', 'PORT': '10000'}
         with patch.dict(os.environ, env, clear=True), \
                 patch.object(run_production.os, 'chdir') as chdir, \
+                patch.object(run_production.runpy, 'run_path') as upgrade, \
                 patch.object(run_production.os, 'execv') as execute:
             run_production.main()
             self.assertEqual(os.environ['VANI_SKIP_STARTUP_SETUP'], '1')
             root = Path(run_production.__file__).resolve().parents[1]
+            upgrade.assert_called_once_with(str(root / 'scripts' / 'upgrade_runtime.py'),
+                                            run_name='__main__')
             chdir.assert_called_once_with(root)
             execute.assert_called_once_with(run_production.sys.executable,
                                             [run_production.sys.executable, str(root / 'scripts/serve.py')])

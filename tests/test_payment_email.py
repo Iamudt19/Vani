@@ -30,8 +30,7 @@ with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,GMAIL_ADDRESS='s
         turn(r['otp'])
         r=turn('confirm')
         ref=r['booking']
-        assert r['step']=='payment-choice' and 'pay at reception' in r['reply']
-        assert turn('yes')['step']=='payment-choice'
+        assert r['step']=='email' and 'email' in r['reply'] and 'reception' in r['reply']
         assert turn("I'll pay at reception")['receptionReference']==ref
         assert 'pending' in turn('I have not paid yet')['reply']
         with care.connect() as c:
@@ -85,7 +84,7 @@ with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,GMAIL_ADDRESS='s
             review=bed(code)
             assert 'payable at reception' not in review['reply']
             confirmed=bed('confirm')
-            assert confirmed['step']=='payment-choice' and ('link' in confirmed['reply'] or 'लिंक' in confirmed['reply'])
+            assert confirmed['step']=='email' and ('link' in confirmed['reply'] or 'लिंक' in confirmed['reply'])
             result=bed('pay at reception' if lang=='en' else 'रिसेप्शन पर भुगतान')
             assert result['receptionReference']==confirmed['booking']
             assert not bed('payment status').get('paidReference')

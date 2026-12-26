@@ -184,11 +184,11 @@ records are never sent through `VITE_*` or `NEXT_PUBLIC_*`.
    deployment's approved outbound addresses. Do not use a production URI in
    tests. The application requires a replica set/Atlas transactions.
 2. For an existing initialized CarePlus database, **do not import again**.
-   Stop/drain writes during the additive upgrade, set the existing private
-   variables, then run `python scripts/upgrade_runtime.py` once. It adds needed
-   collections/indexes/fields without deleting or replacing documents. A failed
+   The Render production launcher runs `python scripts/upgrade_runtime.py`
+   before serving. It adds needed collections/indexes/fields without deleting
+   or replacing documents, so Render Shell is not required. A failed
    unique-index build needs operator investigation; do not delete conflicting
-   records automatically.
+   records automatically. The worker launcher applies the same additive upgrade.
 3. For a genuinely new empty database, run
    `python scripts/migrate_mongodb.py --source /path/to/approved-source.sqlite`.
    It copies a consistent snapshot, records an import marker and refuses a

@@ -1,4 +1,4 @@
-"""Deployment startup never imports demo data or writes runtime schema."""
+"""Serving startup never imports demo data or writes runtime schema."""
 import os
 from pathlib import Path
 import runpy
