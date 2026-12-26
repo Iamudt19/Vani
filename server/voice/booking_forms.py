@@ -42,7 +42,9 @@ _BOOK_TRIGGER = re.compile(
 )
 _ID_LOOKUP_TRIGGER = re.compile(
     r'\b(i (?:already )?have a booking|already booked|check (?:my )?booking|check (?:my )?payment|'
-    r'i (?:did|made|completed) the payment|paid online|payment status|my booking id|existing booking)\b',
+    r'check (?:the )?details|know (?:the )?details|want (?:the )?details|details for|'
+    r'booking\s+id|my\s+id|unique\s+id|booking\s+code|reference\s+(?:id|number)|'
+    r'i (?:did|made|completed) the payment|paid online|payment status|my booking id|existing booking|status of)\b',
     re.I,
 )
 _EMAIL_CHOICE_RE = re.compile(r'\b(e-?mail|mail|form|link|send(?:\s+it)?(?:\s+to)?\s+(?:my\s+)?(?:e-?mail|mail)|email\s+form|fill\s+(?:the\s+)?form)\b|ईमेल|फॉर्म|मेल', re.I)
@@ -72,7 +74,7 @@ def speak_id(ref: str) -> str:
     return ' '.join(ch for ch in str(ref or '').upper() if ch.isalnum())
 
 
-def extract_id(text: str) -> str | None:
+def extract_id(text: str, *, allow_bare_digits: bool = False) -> str | None:
     if not text:
         return None
     m_req = _REQ_RE.search(text)
@@ -92,6 +94,10 @@ def extract_id(text: str) -> str | None:
         if prefix == 'A':
             return 'A' + num.zfill(2)
         return f'{prefix}-{num}'
+    if allow_bare_digits:
+        bare = re.search(r'(?<!\d)(\d(?:\s*\d){3,4})(?!\d)', digits_norm)
+        if bare:
+            return f'REQ-{re.sub(r"\s+", "", bare[1])}'
     return None
 
 
@@ -360,11 +366,11 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
     if state:
         step = state['step']
         if step == 'lookup_id':
-            found = extract_id(clean)
+            found = extract_id(clean, allow_bare_digits=True)
             if not found:
                 return booking.result(
-                    'Please say or type the unique ID from your email, like V-A-N 1-0-0-5 or R-E-Q 8-4-2-1, or say cancel.'
-                    if en else 'कृपया ईमेल से यूनिक आईडी बताएं, जैसे V-A-N 1-0-0-5 या R-E-Q 8-4-2-1।',
+                    'Please say or dial just the 4-digit code from your email on the keypad, or say cancel.'
+                    if en else 'कृपया ईमेल से 4 अंकों का कोड बोलें या कीपैड पर दबाएं।',
                     step='lookup-id', service='Lookup',
                 )
             clear(sid)
@@ -424,19 +430,20 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                 )
             clear(sid)
             rid = created['id']
+            digits_only = rid.split('-', 1)[-1]
             with _LOCK:
                 _LAST_REQ[sid] = rid
             return booking.result(
                 f'Done! Sent your booking form link to {mask_email(addr)}. '
-                f'Your unique ID is {speak_id(rid)}. '
-                'Open the email to finish details and pay online. Say check payment on this call once paid, or call back anytime with your ID.'
-                if en else f'हो गया! {mask_email(addr)} पर फॉर्म लिंक भेजा गया है। आपकी यूनिक आईडी {rid} है।',
+                f'Your 4-digit code is {" ".join(digits_only)}. '
+                'Open the email to finish details and pay online. Dial or say that 4-digit code anytime to confirm.'
+                if en else f'हो गया! {mask_email(addr)} पर फॉर्म लिंक भेजा गया है। आपका 4 अंकों का कोड {digits_only} है।',
                 step='', service=state['service'], formRequestId=rid, emailPreview=mask_email(addr),
             )
 
-    # Fresh Unique ID status check ("I already have a booking" / "I paid" / direct REQ-XXXX)
-    direct_id = extract_id(clean)
-    if direct_id and (direct_id.startswith('REQ-') or re.search(r'\b(paid|payment|status|confirmed|check|already|have)\b', low)):
+    # Fresh Unique ID status check ("I already have a booking" / "check details for booking ID" / bare 4 digits)
+    direct_id = extract_id(clean, allow_bare_digits=bool(_ID_LOOKUP_TRIGGER.search(low)))
+    if direct_id and (direct_id.startswith('REQ-') or re.search(r'\b(paid|payment|status|confirmed|check|details|already|have|id|code)\b', low)):
         return lookup_status(direct_id, lang)
     if _ID_LOOKUP_TRIGGER.search(low):
         with _LOCK:
@@ -446,8 +453,8 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
         with _LOCK:
             _VOICE_SESSIONS[sid] = {'step': 'lookup_id', 'expires': now_m + _VOICE_TTL}
         return booking.result(
-            'Sure! Please tell me your unique booking ID from your email — for example, V-A-N 1-0-0-5 or R-E-Q 8-4-2-1.'
-            if en else 'बिल्कुल! कृपया अपने ईमेल में दी गई यूनिक आईडी बताएं।',
+            'Sure! Please dial or say the 4-digit booking code from your email.'
+            if en else 'बिल्कुल! कृपया ईमेल से 4 अंकों का बुकिंग कोड दबाएं या बोलें।',
             step='lookup-id', service='Lookup',
         )
 
@@ -460,13 +467,14 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             try:
                 created = create_and_email(inline_email, service, prefill)
                 rid = created['id']
+                digits_only = rid.split('-', 1)[-1]
                 with _LOCK:
                     _LAST_REQ[sid] = rid
                 return booking.result(
                     f'Got it! Sent your booking form link to {mask_email(inline_email)}. '
-                    f'Your unique ID is {speak_id(rid)}. '
-                    'Open the email to finish details and pay online. Say check payment once paid on this call, or call back with your ID.'
-                    if en else f'हो गया! {mask_email(inline_email)} पर फॉर्म लिंक भेजा गया है। आईडी {rid} है।',
+                    f'Your 4-digit code is {" ".join(digits_only)}. '
+                    'Open the email to finish details and pay online. Dial or say that 4-digit code anytime to confirm.'
+                    if en else f'हो गया! {mask_email(inline_email)} पर फॉर्म लिंक भेजा गया है। आपका कोड {digits_only} है।',
                     step='', service=service, formRequestId=rid, emailPreview=mask_email(inline_email),
                 )
             except Exception:
