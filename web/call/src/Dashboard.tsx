@@ -52,8 +52,22 @@ export default function Dashboard({view}:{view:string}){
   const beds=tables.beds?.slice(1)??[];
   const vacant=beds.filter(row=>row[5]==="Vacant").length;
   const [notice,notify]=useState('');
+  const [checkinInput,setCheckinInput]=useState('');
   const [moving,move]=useState('');
   const [time,setTime]=useState('');
+  useEffect(()=>{
+    const tok=new URLSearchParams(location.search).get('checkin');
+    if(!tok)return;
+    history.replaceState({},'','/?dashboard=reception');
+    void (async()=>{
+      try{
+        const r=await staffFetch('/api/checkin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:tok})});
+        const j=await r.json();
+        notify(j.message||j.error||'Check-in status unavailable.');
+        refresh(n=>n+1);
+      }catch{notify('Could not verify check-in pass.')}
+    })();
+  },[]);
   async function act(action:string,id:string,when?:string){
     if(action==='Reschedule'&&!when){move(id);setTime('');notify('');return;}
     if(!window.confirm(action+' · '+id+(when?' to '+when+' IST':'')+'?'))return;
@@ -102,7 +116,24 @@ export default function Dashboard({view}:{view:string}){
         <button type="submit">Check &amp; move</button><button type="button" onClick={()=>move("")}>Keep original</button>
       </form>}
       {notice&&<p role="status">{notice}</p>}
-      {reception?<><form className="db-title" style={{padding:'12px 16px',background:'#fff',border:'1px solid #dae3e8',borderRadius:12,marginBottom:14}} onSubmit={async e=>{
+      {reception?<><form className="db-title" style={{padding:'12px 16px',background:'#f0fdf4',border:'1px solid #86efac',borderRadius:12,marginBottom:12}} onSubmit={async e=>{
+        e.preventDefault();
+        const val=checkinInput.trim();
+        if(!val)return;
+        try{
+          const payload=val.includes('.')?{token:val}:{reference:val.toUpperCase()};
+          const r=await staffFetch('/api/checkin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+          const j=await r.json();
+          notify(j.message||j.error||'Check-in failed.');
+          if(r.ok){setCheckinInput('');refresh(n=>n+1);}
+        }catch{notify('Could not reach check-in endpoint.')}
+      }}>
+        <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+          <strong>Instant Check-In (QR / Ref):</strong>
+          <input type="text" placeholder="Scan QR or enter VAN-1004 / A05" value={checkinInput} onChange={e=>setCheckinInput(e.target.value)} style={{minWidth:240}}/>
+          <button type="submit" disabled={!checkinInput.trim()}>Check in patient</button>
+        </div>
+      </form><form className="db-title" style={{padding:'12px 16px',background:'#fff',border:'1px solid #dae3e8',borderRadius:12,marginBottom:14}} onSubmit={async e=>{
         e.preventDefault();
         const fd=new FormData(e.currentTarget);
         try{

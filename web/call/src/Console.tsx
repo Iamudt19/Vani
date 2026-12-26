@@ -36,6 +36,7 @@ type ReadyHealth={
   geminiConfigured?:boolean;
   afterHours?:boolean;
 };
+type SentimentInfo={level:'normal'|'amber'|'red';score:number;reasons:string[]};
 type CallDetail={
   session:string;
   live:boolean;
@@ -43,12 +44,14 @@ type CallDetail={
   seen:number;
   ended:number|null;
   duration_s:number;
-  messages?:{at:number;role:'caller'|'vani';text:string;ref?:string}[];
+  messages?:{at:number;role:'caller'|'vani'|'staff_whisper';text:string;ref?:string}[];
+  sentiment?:SentimentInfo;
+  whisperPending?:{note:string;mode:string;at:number}|null;
   events:{at:number;language:string;service:string;stage:string;source:string;reference:string|null;latency:number|null}[];
   handoffs:{id:number;at:number;department:string;reason:string;priority:string;owner:string;status:string;summary?:string;transfer?:string}[];
   payments:{reference:string;amount:number;state:string;preference?:string;booking_state?:string;mode?:string}[];
 };
-type ActiveCall={session:string;started:number;seen:number;duration_s:number;turns:number;service:string;stage:string;language:string;reference:string};
+type ActiveCall={session:string;started:number;seen:number;duration_s:number;turns:number;service:string;stage:string;language:string;reference:string;sentiment?:SentimentInfo};
 export type Summary={
   live:number;active_calls?:ActiveCall[];hourly:number[];median:number|null;states:string[];queues:string[];
   handoffs:Ticket[];reviews:Review[];quality?:QualityMetrics;
@@ -71,6 +74,10 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
  const [callDetail,setCallDetail]=useState<CallDetail|null>(null);
  const [detailBusy,setDetailBusy]=useState(false);
  const [detailError,setDetailError]=useState('');
+ const [whisperText,setWhisperText]=useState('');
+ const [whisperMode,setWhisperMode]=useState<'prepend'|'replace'>('prepend');
+ const [whisperBusy,setWhisperBusy]=useState(false);
+ const [whisperStatus,setWhisperStatus]=useState('');
 
  async function openCall(session:string){
    setSelectedSession(session);
@@ -124,10 +131,12 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
 
  if(liveOnly){
    const calls=data.active_calls??[];
+   const flagged=calls.filter(c=>c.sentiment&&c.sentiment.level!=='normal').length;
    const recent=(data.reviews??[]).slice(0,12);
    return <div className="console-page">
      <div className="console-stats">
        <div className="stat-card"><span className="stat-label">Live calls now</span><strong className="stat-value">{calls.length}</strong></div>
+       <div className="stat-card" style={flagged?{borderColor:'#f59e0b',background:'#fffbeb'}:undefined}><span className="stat-label">Flagged radar</span><strong className="stat-value" style={flagged?{color:'#b45309'}:undefined}>{flagged}</strong></div>
        <div className="stat-card"><span className="stat-label">Calls today</span><strong className="stat-value">{data.hourly.reduce((a,b)=>a+b,0)}</strong></div>
        <div className="stat-card"><span className="stat-label">Open handoffs</span><strong className="stat-value">{active.length}</strong></div>
        <div className="stat-card"><span className="stat-label">Median first audio</span><strong className="stat-value">{data.median==null?"—":data.median+" ms"}</strong></div>
@@ -157,14 +166,27 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
        {notice&&<p role="status" style={{margin:'0 0 8px',fontWeight:600}}>{notice}</p>}
        {!calls.length
          ? <p style={{margin:0,color:'#64748b'}}>No active calls right now. Open <code>/phone</code> on one or more devices to monitor concurrent calls live (auto-refreshes every 5 seconds).</p>
-         : <div className="review-grid">{calls.map(c=><button type="button" className="handoff-item" key={c.session}
-             onClick={()=>void openCall(c.session)}
-             style={{textAlign:'left',width:'100%',cursor:'pointer',border:selectedSession===c.session?'2px solid #0f766e':undefined}}>
-             <div className="handoff-top"><code>{c.session}</code><span className="queue-pill" style={{background:'#dcf7ed',color:'#085f50'}}>LIVE · {c.duration_s}s</span></div>
-             <b>{c.service} · {c.stage}</b>
-             <div>{c.turns} turns · {c.language}{c.reference?` · ${c.reference}`:''}</div>
-             <small style={{color:'#0f766e',fontWeight:600}}>Click for full details →</small>
-           </button>)}</div>}
+         : <div className="review-grid">{calls.map(c=>{
+             const sev=c.sentiment?.level??'normal';
+             const border=selectedSession===c.session?'2px solid #0f766e':sev==='red'?'2px solid #dc2626':sev==='amber'?'2px solid #d97706':undefined;
+             const bg=sev==='red'?'#fef2f2':sev==='amber'?'#fffbeb':undefined;
+             return <button type="button" className="handoff-item" key={c.session}
+               onClick={()=>void openCall(c.session)}
+               style={{textAlign:'left',width:'100%',cursor:'pointer',border,background:bg}}>
+               <div className="handoff-top">
+                 <code>{c.session}</code>
+                 <div style={{display:'flex',gap:4,flexWrap:'wrap'}}>
+                   {sev==='red'&&<span className="queue-pill" style={{background:'#fee2e2',color:'#991b1b'}}>ESCALATE</span>}
+                   {sev==='amber'&&<span className="queue-pill" style={{background:'#fef3c7',color:'#92400e'}}>WATCH</span>}
+                   <span className="queue-pill" style={{background:'#dcf7ed',color:'#085f50'}}>LIVE · {c.duration_s}s</span>
+                 </div>
+               </div>
+               <b>{c.service} · {c.stage}</b>
+               <div>{c.turns} turns · {c.language}{c.reference?` · ${c.reference}`:''}</div>
+               {c.sentiment&&c.sentiment.reasons.length>0&&<small style={{color:sev==='red'?'#991b1b':'#92400e',fontWeight:600}}>{c.sentiment.reasons.join(' · ')}</small>}
+               <small style={{color:'#0f766e',fontWeight:600}}>Click for full details →</small>
+             </button>;
+           })}</div>}
      </section>
      {selectedSession && (
        <section className="console-section" style={{border:'2px solid #0f766e'}}>
@@ -182,13 +204,48 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
          {detailBusy&&!callDetail&&<p>Loading call details…</p>}
          {callDetail&&(
            <div style={{display:'grid',gap:12,marginTop:8}}>
+             {callDetail.sentiment&&callDetail.sentiment.level!=='normal'&&(
+               <div style={{padding:'8px 12px',borderRadius:10,border:'1px solid '+(callDetail.sentiment.level==='red'?'#fca5a5':'#fcd34d'),background:callDetail.sentiment.level==='red'?'#fef2f2':'#fffbeb',color:callDetail.sentiment.level==='red'?'#991b1b':'#92400e',fontSize:12.5}}>
+                 <strong>{callDetail.sentiment.level==='red'?'Escalation Alert':'Sentiment Watch'} (score {callDetail.sentiment.score}):</strong> {callDetail.sentiment.reasons.join(' · ')}
+               </div>
+             )}
+             {callDetail.live&&(
+               <form style={{display:'grid',gap:6,padding:10,borderRadius:10,border:'1px solid #c7d2fe',background:'#eef2ff'}} onSubmit={async e=>{
+                 e.preventDefault();
+                 if(!whisperText.trim()||whisperBusy)return;
+                 setWhisperBusy(true);setWhisperStatus('');
+                 try{
+                   const r=await staffFetch('/api/whisper',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session:selectedSession,note:whisperText.trim(),mode:whisperMode})});
+                   const j=await r.json();
+                   if(!r.ok)throw new Error(j.error||'Could not send whisper.');
+                   setWhisperText('');
+                   setWhisperStatus('Queued — Vani will speak this on the next turn.');
+                   void openCall(selectedSession);
+                 }catch(err){
+                   setWhisperStatus(err instanceof Error?err.message:'Whisper failed.');
+                 }finally{setWhisperBusy(false)}
+               }}>
+                 <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+                   <strong style={{fontSize:12.5,color:'#312e81'}}>Whisper to Vani (Staff Copilot)</strong>
+                   <div style={{display:'flex',gap:6,fontSize:11.5}}>
+                     <label style={{display:'flex',gap:4,alignItems:'center'}}><input type="radio" name="wmode" checked={whisperMode==='prepend'} onChange={()=>setWhisperMode('prepend')}/> Add to reply</label>
+                     <label style={{display:'flex',gap:4,alignItems:'center'}}><input type="radio" name="wmode" checked={whisperMode==='replace'} onChange={()=>setWhisperMode('replace')}/> Speak instead</label>
+                   </div>
+                 </div>
+                 <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+                   <input type="text" maxLength={180} value={whisperText} onChange={e=>setWhisperText(e.target.value)} placeholder="Private instruction, e.g. offer 4 PM Dr. Gupta slot…" style={{flex:1,minWidth:200,padding:'6px 10px',borderRadius:8,border:'1px solid #a5b4fc'}}/>
+                   <button type="submit" className="btn-chip" disabled={whisperBusy||!whisperText.trim()}>{whisperBusy?'Sending…':'Send whisper'}</button>
+                 </div>
+                 {(whisperStatus||callDetail.whisperPending)&&<small style={{color:'#3730a3',fontWeight:600}}>{whisperStatus||`Queued: "${callDetail.whisperPending?.note}"`}</small>}
+               </form>
+             )}
              <div>
                <h3 style={{margin:'0 0 6px'}}>Live chat &amp; confirmations</h3>
                {!(callDetail.messages??[]).length
                  ? <p style={{margin:0,color:'#64748b'}}>No messages captured for this call yet.</p>
                  : <div style={{display:'grid',gap:6,maxHeight:260,overflowY:'auto',padding:8,background:'#f8fafc',borderRadius:10,border:'1px solid #e2e8f0'}}>
-                     {(callDetail.messages??[]).map((m,i)=><div key={i} style={{alignSelf:m.role==='caller'?'end':'start',background:m.role==='caller'?'#18181b':'#fff',color:m.role==='caller'?'#fff':'#0f172a',padding:'6px 10px',borderRadius:10,maxWidth:'85%',border:'1px solid #e2e8f0',fontSize:12.5}}>
-                       <small style={{opacity:.7,display:'block',fontSize:10.5}}>{m.role==='caller'?'Caller':'Vani'} · {clock(m.at)}</small>
+                     {(callDetail.messages??[]).map((m,i)=><div key={i} style={{alignSelf:m.role==='caller'?'end':'start',background:m.role==='caller'?'#18181b':m.role==='staff_whisper'?'#eef2ff':'#fff',color:m.role==='caller'?'#fff':m.role==='staff_whisper'?'#312e81':'#0f172a',padding:'6px 10px',borderRadius:10,maxWidth:'85%',border:'1px solid '+(m.role==='staff_whisper'?'#a5b4fc':'#e2e8f0'),fontSize:12.5}}>
+                       <small style={{opacity:.7,display:'block',fontSize:10.5}}>{m.role==='caller'?'Caller':m.role==='staff_whisper'?'Staff Copilot':'Vani'} · {clock(m.at)}</small>
                        {m.text}{m.ref&&<strong style={{display:'block',marginTop:2,color:'#0f766e'}}>Ref: {m.ref}</strong>}
                      </div>)}
                    </div>}
@@ -425,9 +482,9 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
    <section className="console-section"><div className="section-head"><h2>Handoffs &amp; callbacks</h2><button className="btn-chip" onClick={refresh}>Refresh</button></div>
     <div className="board-grid">{data.states.map((state,i)=><div className="board-col" key={state}><h3>{state}</h3>
     {!data.handoffs.some(h=>h.status===state)&&<p className="board-empty">No requests</p>}
-    {data.handoffs.filter(h=>h.status===state).map(h=><form key={h.id} className="handoff-item" onSubmit={submit}>
+    {data.handoffs.filter(h=>h.status===state).map(h=><form key={h.id} className="handoff-item" onSubmit={submit} style={h.transfer==='Callback'?{borderLeft:'4px solid '+(h.priority==='Urgent'?'#dc2626':h.priority==='High'?'#d97706':'#0f766e')}:undefined}>
       <input type="hidden" name="action" value="queue"/><input type="hidden" name="id" value={h.id}/>
-      <b>H-{h.id} · {h.priority}</b><span>{h.reason}</span><small>{clock(h.at)} · {h.session}</small>
+      <b>H-{h.id} · {h.priority} {h.transfer==='Callback'&&<span className="queue-pill" style={{background:'#fef3c7',color:'#92400e',marginLeft:4}}>Callback</span>}</b><span>{h.reason}</span><small>{clock(h.at)} · {h.session}</small>
       <span role="status">Transfer: {h.transfer||'Queued'}</span>
       <details><summary>Caller summary</summary><p>{h.summary||'No summary was collected for this older request.'}</p></details>
       <select name="department" aria-label="Department" defaultValue={h.department}>{data.queues.map(q=><option key={q}>{q}</option>)}</select>

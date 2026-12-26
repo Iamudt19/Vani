@@ -7,14 +7,16 @@ import {Intro,Payment} from './Workspace';
 import {PhoneView} from './components/PhoneView';
 const route=()=>{
   if(location.pathname==='/phone')return 'phone';
-  return new URLSearchParams(location.search).get('dashboard')??'call';
+  const params=new URLSearchParams(location.search);
+  if(params.get('checkin'))return 'reception';
+  return params.get('dashboard')??'call';
 };
 import React, { useState } from "react";
 import { useVoiceCall } from "./hooks/useVoiceCall";
 
 export function App() {
   const {
-    emailPreview,deposit,verifiedBookings,afterHours,paymentNote,pay,smsEnabled,mobileSuffix,requestSmsCode,
+    emailPreview,deposit,verifiedBookings,afterHours,checkinPass,paymentNote,pay,smsEnabled,mobileSuffix,requestSmsCode,
     playing,hint,interrupt,lang, changeLanguage, service, waiting, step, holdUntil,
     status,connectionNote,
     micActive,
@@ -345,6 +347,11 @@ export function App() {
                 <div><strong>{b.resource}</strong> · {b.when}</div>
                 <div style={{fontSize:'0.75rem',color:'#94a3b8'}}>{b.status} · {b.payment}</div>
               </div>)}
+            </div>}
+            {checkinPass&&<div className="sms-bubble" style={{background:'#f0fdf4',borderColor:'#86efac',color:'#14532d',textAlign:'center'}}>
+              <div className="sms-sender" style={{color:'#15803d'}}>Check-In QR Pass · {checkinPass.reference}</div>
+              <img src={checkinPass.qrUrl} alt={`Check-in QR for ${checkinPass.reference}`} width={132} height={132} style={{background:'#fff',padding:6,borderRadius:10,border:'1px solid #bbf7d0',margin:'6px auto',display:'block'}}/>
+              <small style={{display:'block',color:'#166534'}}>Show at reception for instant one-scan check-in.</small>
             </div>}
             {paymentNote&&<div role="status">{paymentNote}</div>}
             <AppointmentReminders revision={transcripts.length} onChange={() => void refreshJudgeProof()}/>

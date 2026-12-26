@@ -264,9 +264,11 @@ def console(c):
     )
     live_cutoff=booking.stamp()-75
     live_rows=c.select('desk_calls',['token','started','seen'],where={'$and':[{'ended':{'$eq':None}},{'seen':{'$gt':live_cutoff}}]},order=[('seen',-1)]).fetchall()
+    import sentiment
     active_calls=[]
     for tok,started,seen in live_rows:
         last_ev=latest.get(tok)
+        radar=sentiment.snapshot(tok[:8])
         active_calls.append(dict(
             session=tok[:8],
             started=started,
@@ -277,12 +279,72 @@ def console(c):
             stage=(last_ev or {}).get('stage','Connected'),
             language=(last_ev or {}).get('language','en'),
             reference=(last_ev or {}).get('reference') or '',
+            sentiment=radar,
         ))
+    sev_rank={'red':0,'amber':1,'normal':2}
+    active_calls.sort(key=lambda x:(sev_rank.get(x['sentiment']['level'],2),-(x['seen'] or 0)))
     return dict(hourly=counts,median=round(statistics.median(lat)) if lat else None,
         live=len(active_calls),active_calls=active_calls,
         handoffs=handoffs,reviews=reviews,quality=quality,
         payments=rows('desk_payments',['reference','amount','state','preference']),
         queues=queues,states=states,razorpay=checkout.enabled())
+
+
+def recover_dropped_call(sid):
+    """Create a prioritized callback ticket if a call drops mid-booking.
+
+    Must run BEFORE booking.end(sid) deletes the booking_calls draft.
+    Deduplicates per session token so repeated disconnects never spam tickets.
+    """
+    if not sid:
+        return None
+    tok=token(sid)
+    now=booking.stamp()
+    import public_api
+    after_hours=public_api.is_after_hours()
+    def write(c):
+        row=c.select('booking_calls',['state','expires'],{'session':sid}).fetchone()
+        if not row or (row[1] is not None and row[1]<=now):
+            return None
+        try:
+            draft=json.loads(row[0]) if isinstance(row[0],str) else dict(row[0] or {})
+        except Exception:
+            return None
+        step=str(draft.get('step') or '')
+        if not step or step=='done':
+            return None
+        existing=c.select('desk_handoffs',['id'],{'token':tok,'transfer':'Callback','status':{'$ne':'Resolved'}},limit=1).fetchone()
+        if existing:
+            return existing[0]
+        dept='Billing desk' if step in ('email','email-confirm','payment-choice','checkout') else 'OPD front desk'
+        if draft.get('kind') in ('ICU','Emergency'):
+            priority='Urgent'
+        elif step in ('otp','confirm','email','email-confirm','payment-choice','checkout') or after_hours:
+            priority='High'
+        else:
+            priority='Normal'
+        parts=[f"Dropped mid-booking at step: {step}.", f"Service: {draft.get('service','Bed')}."]
+        for field,label in (('kind','Bed type'),('bed','Bed'),('name','Patient'),('age','Age'),('days','Days'),('pickup','Pickup'),('destination','Destination')):
+            if draft.get(field) is not None:
+                parts.append(f"{label}: {str(draft[field])[:60]}.")
+        start=draft.get('start') or draft.get('arrival')
+        if start:
+            parts.append(f"Requested time: {services.when(start)} IST.")
+        if draft.get('mobile'):
+            parts.append(f"Mobile ending {str(draft['mobile'])[-4:]}.")
+        if after_hours:
+            parts.append('Call occurred after OPD hours — prioritize morning callback.')
+        parts.append('Temporary holds are released on disconnect; confirm availability before re-booking.')
+        reason=f"Dropped mid-booking ({step})"
+        return c.insert('desk_handoffs',{
+            'id':None,'token':tok,'at':now,'department':dept,'reason':reason,
+            'priority':priority,'owner':'Unassigned','status':'Ready to call',
+            'summary':' '.join(parts)[:1600],'transfer':'Callback',
+        }).lastrowid
+    try:
+        return care.transact(write,guards=[])
+    except Exception:
+        return None
 
 def manual(d):
     op=d['action']

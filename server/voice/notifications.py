@@ -228,10 +228,13 @@ def send_job(job):
                     detail = 'Dr. '+doctor[0]
             subject = f'Vani booking confirmation | {ref}'
             prep = labs.prep_note(active['resource']) if active['service'] == 'Lab' else ''
+            import checkin
+            qr_info = checkin.pass_info(ref, int(active['original']) + 14 * 86400)
             body = (f"Your reservation is saved.\nBooking: {ref}\n"
                     f"Service: {active['service']} — {detail}\n"
                     f"Scheduled: {booking.display(active['original'])} IST\n"
                     'Booking status: pay at counter\nPayment: unpaid. Please pay at reception.\n'
+                    f"Reception Check-In QR Pass: {qr_info['checkinUrl']}\n"
                     'This message does not confirm an online payment.\n')
             if prep:
                 body += f"\nPre-visit preparation:\n- {prep}\n"
@@ -246,10 +249,13 @@ def send_job(job):
                     detail = 'Dr. '+doctor[0]
             subject = f'Vani payment received | {ref}'
             prep = labs.prep_note(active['resource']) if active['service'] == 'Lab' else ''
+            import checkin
+            qr_info = checkin.pass_info(ref, int(active['original']) + 14 * 86400)
             body = (f"Your INR {p['amount']} deposit was verified.\nBooking: {ref}\n"
                     f"Service: {active['service']} — {detail}\nStatus: confirmed\n"
                     f"Scheduled: {booking.display(active['original'])} IST\n"
-                    f"Payment ID: {p['payment_id']}\n")
+                    f"Payment ID: {p['payment_id']}\n"
+                    f"Instant Reception Check-In QR Pass: {qr_info['checkinUrl']}\n")
             if prep:
                 body += f"\nPre-visit preparation:\n- {prep}\n"
             if p['state'] == 'Test paid':

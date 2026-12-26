@@ -476,12 +476,37 @@ def process_event(data):
     reconcile(p, data.get('payment_id'))
 
 
+def _sweep_stale_calls():
+    """Recover mid-booking drops when a tab closes without firing /api/end."""
+    import desk
+    now = booking.stamp()
+    cutoff = now - 90
+    try:
+        with care.connect(readonly=True) as c:
+            stale = c.select('desk_calls', ['token'], {'ended': None, 'seen': {'$lt': cutoff}}, limit=20).fetchall()
+            if not stale:
+                return
+            drafts = c.select('booking_calls', ['session'], {'expires': {'$gt': now}}, limit=40).fetchall()
+        stale_tokens = {r[0] for r in stale}
+        for (sid,) in drafts:
+            if desk.token(sid) in stale_tokens:
+                desk.recover_dropped_call(sid)
+                desk.call(sid, 'end')
+                booking.end(sid)
+    except Exception:
+        pass
+
+
 def watch():
     """Process leased jobs while this service instance is awake."""
     import logging
+    ticks = 0
     while True:
         time.sleep(10)
+        ticks += 1
         try:
             durable_jobs.run_once()
         except Exception as error:
             logging.warning('Payment worker temporarily unavailable (%s)', type(error).__name__)
+        if ticks % 6 == 0:
+            _sweep_stale_calls()

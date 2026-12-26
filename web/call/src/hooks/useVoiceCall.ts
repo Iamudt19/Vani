@@ -146,6 +146,7 @@ export function useVoiceCall(){
   const [deposit,setDeposit]=useState<{reference:string;amount:number;razorpay:boolean;link?:string}|null>(null);
   const [verifiedBookings,setVerifiedBookings]=useState<Array<{reference:string;service:string;resource:string;patient?:string;when:string;payment:string;status:string}>>([]);
   const [afterHours,setAfterHours]=useState(false);
+  const [checkinPass,setCheckinPass]=useState<{reference:string;qrUrl:string;url:string}|null>(null);
   const [paymentNote,setPaymentNote]=useState('');
   async function pay(action:string,extra:object={}){
     if(!deposit)return;
@@ -171,9 +172,19 @@ export function useVoiceCall(){
   const [holdUntil,setHold]=useState(0);
   function release(){
     if(!session.current)return;
-    void fetch('/api/end',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({session:session.current})}).catch(()=>{});
+    const payload=JSON.stringify({session:session.current});
+    if(navigator.sendBeacon){
+      navigator.sendBeacon('/api/end',new Blob([payload],{type:'application/json'}));
+    }else{
+      void fetch('/api/end',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:payload}).catch(()=>{});
+    }
     session.current='';
   }
+  useEffect(()=>{
+    const onHide=()=>release();
+    window.addEventListener('pagehide',onHide);
+    return ()=>window.removeEventListener('pagehide',onHide);
+  },[]);
   const topic=useRef('');
   const live=useRef(false), muted=useRef(false), silent=useRef(false), busy=useRef(false);
   const turn=useRef(0);
@@ -528,6 +539,9 @@ export function useVoiceCall(){
           setPaymentNote('');
           setDeposit(result.deposit?{reference:result.booking,amount:result.deposit,razorpay:result.razorpay,link:result.link}:null);
         }
+        if(result.checkinQrUrl){
+          setCheckinPass({reference:result.paidReference||result.receptionReference||result.booking||'Booking',qrUrl:result.checkinQrUrl,url:result.checkinUrl||''});
+        }
         const card=result.booking?{title:result.booking,detail:`${result.state} · Confirmation queued`,kind:'confirmed'}:
           result.link?{title:'Payment link ready',detail:result.deliveryState==='queued'?'Queued via Email / SMS':'Open on screen or check status',kind:'confirmed'}:
           result.handoff?{title:`Transferred to ${result.department}`,detail:`${result.handoff} · Summary of the call attached`,kind:'handoff'}:
@@ -709,6 +723,7 @@ export function useVoiceCall(){
       topic.current='';
       setContext([]);
       setDeposit(null);
+      setCheckinPass(null);
       setPaymentNote('');
       muted.current=silent.current=false;
       setMuted(false);
@@ -756,7 +771,7 @@ export function useVoiceCall(){
     allowInterrupt.current=!allowInterrupt.current;setBarge(allowInterrupt.current);
     if(busy.current&&!allowInterrupt.current)pause();else listen();
   }
-  return {connectionNote,emailPreview,activeVoice,context,deposit,verifiedBookings,afterHours,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
+  return {connectionNote,emailPreview,activeVoice,context,deposit,verifiedBookings,afterHours,checkinPass,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
     browserVoice,browserVoiceSupported,toggleBrowserVoice,
     transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,micWaveform,micWaveformReady,
     providerInfo:{stt:'browser-speech',tts:ttsLabel},speechRecognitionSupported:!!Recognition,

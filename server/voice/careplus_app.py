@@ -207,17 +207,23 @@ def _mask_pii(text):
 
 
 def record_live_event(sid, lang, result, caller_text=''):
-    """Log privacy-safe metadata & masked live chat preview (runs off hot path)."""
+    """Log privacy-safe metadata, sentiment radar & masked live chat preview."""
     if not sid or not isinstance(result, dict):
         return
     try:
+        import sentiment
         tok = desk.token(sid)
+        prefix = tok[:8]
         now = booking.stamp()
         reply_text = _mask_pii(str(result.get('reply') or ''))
+        whisper_note = result.pop('_whisperNote', None)
+        sentiment.observe(prefix, caller_text, result)
         with _tx_lock:
-            buf = _live_transcripts.setdefault(tok[:8], [])
+            buf = _live_transcripts.setdefault(prefix, [])
             if caller_text:
                 buf.append({'at': now, 'role': 'caller', 'text': _mask_pii(caller_text)})
+            if whisper_note:
+                buf.append({'at': now, 'role': 'staff_whisper', 'text': f'Delivered whisper: {whisper_note}'})
             if reply_text:
                 buf.append({'at': now, 'role': 'vani', 'text': reply_text,
                             'ref': result.get('booking') or result.get('linkReference') or result.get('paidReference') or ''})
@@ -350,6 +356,13 @@ class Handler(BaseHTTPRequestHandler):
             buf=io.BytesIO()
             img.save(buf)
             return self.send(buf.getvalue(),'image/svg+xml')
+        if path=='/api/checkin/qr':
+            from urllib.parse import parse_qs
+            import checkin
+            tok_q=(parse_qs(self.path.split('?',1)[1] if '?' in self.path else '').get('token') or [''])[0].strip()
+            if not checkin.verify_token(tok_q):
+                return self.payload({'error':'Invalid or expired check-in pass.'},400)
+            return self.send(checkin.qr_svg(checkin.checkin_url(tok_q)),'image/svg+xml')
         if path=='/api/call-detail':
             from urllib.parse import parse_qs
             prefix=(parse_qs(self.path.split('?',1)[1] if '?' in self.path else '').get('session') or [''])[0].strip()
@@ -373,6 +386,7 @@ class Handler(BaseHTTPRequestHandler):
                     payments=[dict(zip([col[0] for col in pay_cur.description],r)) for r in pay_cur]
                     now_s=booking.stamp()
                     is_live=(ended is None) and bool(seen and seen>now_s-75)
+                    import sentiment, whisper
                     with _tx_lock:
                         messages=list(_live_transcripts.get(tok[:8],[]))
                     return dict(
@@ -383,6 +397,8 @@ class Handler(BaseHTTPRequestHandler):
                         ended=ended,
                         duration_s=max(1,int((ended or seen or started)-started)) if started else 0,
                         messages=messages,
+                        sentiment=sentiment.snapshot(tok[:8]),
+                        whisperPending=whisper.peek(tok[:8]),
                         events=list(reversed(events)),
                         handoffs=handoffs,
                         payments=payments,
@@ -422,8 +438,12 @@ class Handler(BaseHTTPRequestHandler):
                 if call_status in ('completed','canceled','failed','busy','no-answer'):
                     def _end_twilio(s=sid):
                         try:
+                            import sentiment
+                            desk.recover_dropped_call(s)
                             desk.call(s,'end')
                             booking.end(s)
+                            sentiment.clear(desk.token(s)[:8])
+                            clear_cache('/api/desk','/api/records','queue_count')
                         except Exception:
                             pass
                     threading.Thread(target=_end_twilio,daemon=True).start()
@@ -487,7 +507,7 @@ class Handler(BaseHTTPRequestHandler):
         webhook=self.path=='/api/razorpay/webhook'
         patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/voice',
                         '/api/create-order','/api/verify-payment','/api/payment-status','/api/payment',
-                        '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token')
+                        '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token','/api/checkin')
         staff=public_api.admin(self.headers) if public else True
         if public and not webhook and self.path not in patient_routes and not staff:
             return self.payload({'error':'Staff authorization required.'},403)
@@ -546,8 +566,12 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path=='/api/end':
                     front_call.end(sid)
                     if production:
+                        import sentiment
+                        desk.recover_dropped_call(sid)
                         booking.end(sid)
                         desk.call(sid,'end')
+                        sentiment.clear(desk.token(sid)[:8])
+                        clear_cache('/api/desk','/api/records','queue_count')
                 return self.payload(dict(session=desk.token(sid)[:8],tts=runtime.mode,
                                          browserSpeechAllowed=runtime.browser_speech_allowed,
                                          **public_api.capabilities()))
@@ -672,6 +696,27 @@ class Handler(BaseHTTPRequestHandler):
                 desk.call(sid,'end')
                 booking.end(sid)
                 return self.payload({})
+            if self.path=='/api/whisper':
+                import whisper
+                sess_prefix=str(data.get('session') or '').strip()
+                note=str(data.get('note') or '').strip()
+                mode=str(data.get('mode') or 'prepend').strip()
+                try:
+                    queued=whisper.push(sess_prefix,note,mode)
+                    with _tx_lock:
+                        buf=_live_transcripts.setdefault(sess_prefix,[])
+                        buf.append({'at':booking.stamp(),'role':'staff_whisper','text':f'Queued whisper ({queued["mode"]}): {queued["note"]}'})
+                        if len(buf)>40:del buf[:-40]
+                    return self.payload(queued)
+                except ValueError as exc:
+                    return self.payload({'error':str(exc)},400)
+            if self.path=='/api/checkin':
+                import checkin
+                tok_in=str(data.get('token') or data.get('reference') or '').strip()
+                res=checkin.redeem(tok_in,allow_raw_ref=bool(data.get('reference') and staff))
+                if res.get('ok'):
+                    clear_cache('/api/desk','/api/records','queue_count')
+                return self.payload(res,200 if res.get('ok') else 400)
             if self.path=='/api/staff/delay':
                 import notifications
                 doc_id=str(data.get('doctor') or '').strip()

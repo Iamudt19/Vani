@@ -267,6 +267,21 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
         if payment:
             payment['demo'] = demo
             payment['smsEnabled'] = bool(bound) if not demo else False
+            pass_ref = payment.get('paidReference') or payment.get('receptionReference')
+            if pass_ref:
+                try:
+                    import checkin
+                    payment.update(checkin.pass_info(pass_ref))
+                except Exception:
+                    pass
+            if sid:
+                try:
+                    import whisper
+                    applied = whisper.apply_to_reply(desk.token(sid)[:8], payment, payment.get('detectedLang', lang))
+                    if applied:
+                        payment['_whisperNote'] = applied['note']
+                except Exception:
+                    pass
             return payment
     if not draft and re.search(r'\b(fever|cough|cold|diagnos|prescrib|medicine should)\b',clean):
         return booking.result('I cannot diagnose symptoms or recommend treatment. Reception can help arrange a general physician visit. Would you like to book a doctor?')
@@ -377,4 +392,21 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
     result['smsEnabled'] = not demo
     result['demo'] = demo
     result['detectedLang'] = lang
+    # Attach instant reception check-in QR pass when booking is confirmed/paid.
+    pass_ref = result.get('paidReference') or result.get('receptionReference')
+    if pass_ref:
+        try:
+            import checkin
+            result.update(checkin.pass_info(pass_ref))
+        except Exception:
+            pass
+    # Weave any pending staff whisper seamlessly into this turn's spoken reply.
+    if sid:
+        try:
+            import whisper
+            applied = whisper.apply_to_reply(desk.token(sid)[:8], result, lang)
+            if applied:
+                result['_whisperNote'] = applied['note']
+        except Exception:
+            pass
     return result

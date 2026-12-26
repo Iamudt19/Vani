@@ -10,6 +10,18 @@
       "destination": "https://vani-rfih.onrender.com/api/qr"
     },
     {
+      "source": "/api/checkin/qr",
+      "destination": "https://vani-rfih.onrender.com/api/checkin/qr"
+    },
+    {
+      "source": "/api/checkin",
+      "destination": "https://vani-rfih.onrender.com/api/checkin"
+    },
+    {
+      "source": "/api/whisper",
+      "destination": "https://vani-rfih.onrender.com/api/whisper"
+    },
+    {
       "source": "/api/staff/delay",
       "destination": "https://vani-rfih.onrender.com/api/staff/delay"
     },

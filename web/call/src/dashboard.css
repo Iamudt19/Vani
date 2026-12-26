@@ -25,7 +25,7 @@
 .db td,.db th{padding:13px 18px;border-bottom:1px solid #edf1f4}
 .db th{background:#f1f5f9;color:#43576a}
 .db .tag{background:#fff2dc;color:#87410b;border-radius:20px;padding:4px 10px;font-size:12px;font-weight:600}
-.db .Vacant,.db .Confirmed{background:#dcf7ed;color:#085f50}
+.db .Vacant,.db .Confirmed,.db .Arrived{background:#dcf7ed;color:#085f50}
 @media(max-width:740px){.db-grid{grid-template-columns:100%}.db section,.db nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.db h3{grid-column:span 2}.db nav button{font-size:12px;padding:9px 5px;gap:2px}}
 .db td button{padding:5px 9px;margin-right:4px;color:#0f766e}
 .db .Reserved,.db .Admitted{background:#dbeafe;color:#1e40af}
