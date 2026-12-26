@@ -44,6 +44,7 @@ SCHEMA = {
     'desk_handoffs': 'id token at department reason priority owner status summary transfer',
     'desk_payments': 'reference token amount state order_id link_id link_url payment_id paid_at sms_id link_ref sent_at preference notify_email receipt survey_opt_in feedback booking_state hold_until provider_request lease_until last_error mode',
     'durable_jobs': 'id kind payload state run_at attempts lease_until lease_token last_error created completed',
+    'booking_forms': 'id token service email payload reference state created expires',
 }
 SCHEMA = {name: fields.split() for name, fields in SCHEMA.items()}
 PRIMARY = {name: fields[0] for name, fields in SCHEMA.items() if name != 'sms_limits'}
