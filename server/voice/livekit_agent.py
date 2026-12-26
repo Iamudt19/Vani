@@ -188,7 +188,14 @@ def main():
             'Install LiveKit + Deepgram dependencies first:\n'
             '  pip install -r requirements-livekit.txt'
         )
-    agents.cli.run_app(agents.WorkerOptions(entrypoint_fnc=entrypoint))
+    agents.cli.run_app(
+        agents.WorkerOptions(
+            entrypoint_fnc=entrypoint,
+            num_idle_processes=0,
+            load_threshold=1.0,
+            port=0,
+        )
+    )
 
 
 if __name__ == '__main__':
