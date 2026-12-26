@@ -482,21 +482,28 @@ class Handler(BaseHTTPRequestHandler):
                     if result.get('handoff'):
                         reply+=' Our team has received your call summary.'
                 safe_reply=escape(reply)
-                # Use two consecutive inline <Gather> blocks instead of <Redirect>
-                # so silent pauses (e.g. reading an SMS OTP) never trigger Twilio's
-                # max-redirects limit.
+                # Keep en-IN without legacy speechModel/enhanced flags so Twilio
+                # picks its best multi-provider en-IN STT automatically.
+                # bargeIn="false" prevents Vani's own audio from echoing/clipping,
+                # hints boost domain words, and rate="106%" keeps 8 kHz PSTN crisp.
+                # Give digit/email steps a 2s pause window so input never cuts off.
+                step_now=(result or {}).get('step') if user_text else ''
+                sp_timeout='2' if step_now in ('mobile','otp','email') else '1'
+                hints=('book a bed, general, private, ICU, emergency, doctor, Sharma, Singh, Verma, '
+                       'Gupta, Kumar, blood test, CBC, MRI, X-ray, ECG, ultrasound, yes, confirm, '
+                       'cancel, resend code, email, payment link, reception')
                 twiml=(
                     '<?xml version="1.0" encoding="UTF-8"?>'
                     '<Response>'
                     f'<Gather input="speech dtmf" action="{hook_url}" method="POST" '
-                    'speechTimeout="auto" language="en-IN" timeout="20">'
-                    f'<Say voice="Polly.Aditi" language="en-IN"><prosody rate="fast">{safe_reply}</prosody></Say>'
+                    f'bargeIn="false" speechTimeout="{sp_timeout}" language="en-IN" timeout="20" hints="{hints}">'
+                    f'<Say voice="Polly.Aditi" language="en-IN"><prosody rate="106%">{safe_reply}</prosody></Say>'
                     '</Gather>'
                     f'<Gather input="speech dtmf" action="{hook_url}" method="POST" '
-                    'speechTimeout="auto" language="en-IN" timeout="20">'
-                    '<Say voice="Polly.Aditi" language="en-IN"><prosody rate="fast">Still here. Please tell me how I can help, or say goodbye.</prosody></Say>'
+                    f'bargeIn="false" speechTimeout="{sp_timeout}" language="en-IN" timeout="20" hints="{hints}">'
+                    '<Say voice="Polly.Aditi" language="en-IN"><prosody rate="106%">Still here. Please tell me how I can help, or say goodbye.</prosody></Say>'
                     '</Gather>'
-                    '<Say voice="Polly.Aditi" language="en-IN"><prosody rate="fast">No response received. Thank you for calling CarePlus Hospital. Goodbye.</prosody></Say>'
+                    '<Say voice="Polly.Aditi" language="en-IN"><prosody rate="106%">No response received. Thank you for calling CarePlus Hospital. Goodbye.</prosody></Say>'
                     '<Hangup/>'
                     '</Response>'
                 ).encode('utf-8')
