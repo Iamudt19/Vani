@@ -43,7 +43,7 @@ export type Summary={
 type Tables=Record<string,(string|number|null)[][]>;
 const clock=(t:number)=>new Date(t*1000).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"});
 
-export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables;refresh:()=>void;review:boolean}){
+export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summary;tables:Tables;refresh:()=>void;review:boolean;liveOnly?:boolean}){
  const [notice,setNotice]=useState('');
  const [callPhone,setCallPhone]=useState('');
  const [calling,setCalling]=useState(false);
@@ -87,6 +87,59 @@ export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables
    if(window.confirm("Apply this update to CarePlus?"))void update(fields);
  }
  function doctors(){return tables.doctors.slice(1).map(d=><option key={String(d[0])} value={String(d[0])}>Dr {d[1]} · {d[2]}</option>)}
+
+ if(liveOnly){
+   const calls=data.active_calls??[];
+   const recent=(data.reviews??[]).slice(0,12);
+   return <div className="console-page">
+     <div className="console-stats">
+       <div className="stat-card"><span className="stat-label">Live calls now</span><strong className="stat-value">{calls.length}</strong></div>
+       <div className="stat-card"><span className="stat-label">Calls today</span><strong className="stat-value">{data.hourly.reduce((a,b)=>a+b,0)}</strong></div>
+       <div className="stat-card"><span className="stat-label">Open handoffs</span><strong className="stat-value">{active.length}</strong></div>
+       <div className="stat-card"><span className="stat-label">Median first audio</span><strong className="stat-value">{data.median==null?"—":data.median+" ms"}</strong></div>
+     </div>
+     <section className="console-section">
+       <div className="section-head">
+         <h2>Ongoing live calls ({calls.length})</h2>
+         <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+           <form style={{display:'flex',gap:6}} onSubmit={async e=>{
+             e.preventDefault();
+             if(!callPhone.trim()||calling)return;
+             setCalling(true);setNotice('');
+             try{
+               const r=await fetch('/api/twilio/call-me',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mobile:callPhone.trim()})});
+               const j=await r.json();
+               setNotice(j.message||j.error||'Call status unavailable.');
+               if(r.ok){setCallPhone('');refresh();}
+             }catch{setNotice('Could not reach Twilio call endpoint.')}
+             finally{setCalling(false)}
+           }}>
+             <input type="tel" placeholder="10-digit SIM to call" value={callPhone} onChange={e=>setCallPhone(e.target.value)} style={{padding:'6px 10px',borderRadius:8,border:'1px solid #cbd5e1',width:165}}/>
+             <button type="submit" className="btn-chip" disabled={calling||!callPhone.trim()}>{calling?'Dialing…':'Call SIM (Twilio)'}</button>
+           </form>
+           <button className="btn-chip" onClick={refresh}>Refresh</button>
+         </div>
+       </div>
+       {notice&&<p role="status" style={{margin:'0 0 8px',fontWeight:600}}>{notice}</p>}
+       {!calls.length
+         ? <p style={{margin:0,color:'#64748b'}}>No active calls right now. Open <code>/phone</code> on one or more devices to monitor concurrent calls live (auto-refreshes every 5 seconds).</p>
+         : <div className="review-grid">{calls.map(c=><div className="handoff-item" key={c.session}>
+             <div className="handoff-top"><code>{c.session}</code><span className="queue-pill" style={{background:'#dcf7ed',color:'#085f50'}}>LIVE · {c.duration_s}s</span></div>
+             <b>{c.service} · {c.stage}</b>
+             <div>{c.turns} turns · {c.language}{c.reference?` · ${c.reference}`:''}</div>
+           </div>)}</div>}
+     </section>
+     <section className="console-section">
+       <h2>Recent call activity</h2>
+       {!recent.length?<p style={{margin:0,color:'#64748b'}}>No recent call activity yet.</p>:<div className="review-grid">{recent.map(r=><div className="handoff-item" key={r.session}>
+         <div className="handoff-top"><code>{r.session}</code><span className="queue-pill">{r.source}</span></div>
+         <b>{r.service} · {r.stage}</b>
+         <div>{clock(r.at)} · {r.turns} turns · {r.language}</div>
+         <div>{r.reference||"No booking reference"}</div>
+       </div>)}</div>}
+     </section>
+   </div>;
+ }
 
  if(review){
    const q=data.quality;

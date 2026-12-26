@@ -39,12 +39,12 @@ export default function Dashboard({view}:{view:string}){
       }catch{
         if(!controller.signal.aborted)setOffline(true);
       }finally{
-        if(!controller.signal.aborted)timer=window.setTimeout(load,15000);
+        if(!controller.signal.aborted)timer=window.setTimeout(load,view==="live"?5000:15000);
       }
     }
     void load();
     return ()=>{controller.abort();clearTimeout(timer)};
-  },[revision]);
+  },[revision,view]);
 
   const [columns=[],...rows]=tables[current]??[];
   const results=rows.filter(row=>row.map(v=>v??"Unassigned").join(" ").toLowerCase().includes(query.trim().toLowerCase()));
@@ -71,7 +71,7 @@ export default function Dashboard({view}:{view:string}){
   const metrics={"Physically vacant":vacant,"Occupied now":count("Occupied"),
     "Upcoming bookings":reserved.filter(s=>s.arrival>now).length,
     "Due now":reserved.filter(s=>s.arrival<=now).length};
-  if(view==="review"||view==="console")return summary?<>{offline&&<p role="alert">Offline · showing last update</p>}<Console data={summary} tables={tables} review={view==="review"} refresh={()=>refresh(n=>n+1)}/></>:<p>{offline?"Connection unavailable":"Loading front desk…"}</p>;
+  if(view==="review"||view==="console"||view==="live")return summary?<>{offline&&<p role="alert">Offline · showing last update</p>}<Console data={summary} tables={tables} review={view==="review"} liveOnly={view==="live"} refresh={()=>refresh(n=>n+1)}/></>:<p>{offline?"Connection unavailable":"Loading front desk…"}</p>;
   return <main className="db">
     <div className="db-title"><div><h1>{reception?"Unified reception":"CarePlus database"}</h1>
       <small role="status">{storage&&storage+' · '}{offline?"Disconnected · Updates paused":updated?"Updated "+updated+" · Refreshes every 5 seconds":"Connecting…"}</small></div>

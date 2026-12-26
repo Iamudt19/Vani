@@ -130,7 +130,7 @@ export function App() {
           <p className="subtitle">CarePlus Hospital · <strong>{status}</strong> · {sessionId} · {providerInfo.tts} ({activeVoice}){afterHours&&<span className="queue-pill" style={{marginLeft:8,background:'#fef3c7',color:'#92400e'}}>After-hours mode</span>}</p>
         </div>
         <div className="mode-toggle workspace" aria-label="Workspace">
-           {[["call",isLive?"Voice Call · Live":"Voice Call"],["phone","Phone App"],["console","Front Desk Console ("+pending+")"],["reception","Reception"],["review","Quality Review"],["","Database"],["architecture","Architecture & Tech Stack"]].map(([key,title])=>
+           {[["call",isLive?"Voice Call · Live":"Voice Call"],["live","Live Calls"],["console","Front Desk Console ("+pending+")"],["reception","Reception"],["review","Quality Review"],["","Database"],["architecture","Architecture & Tech Stack"]].map(([key,title])=>
              <button key={key} className={"btn-pill "+(key==="architecture"?"arch-tab ":"")+(tab===key?"active":"")} aria-pressed={tab===key} onClick={()=>navigate(key)}>{title}</button>)}
         </div>
       </header>
