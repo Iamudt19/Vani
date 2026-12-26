@@ -41,11 +41,13 @@ def is_after_hours():
 
 
 def capabilities():
+    import gemini_router
     import livekit_token
     return dict(workflow=workflow(), bookingEnabled=workflow() == 'booking',
                 smsConfigured=bool(sms_configured()), emailConfigured=payment_email.configured(),
                 paymentsConfigured=checkout.enabled(), afterHours=is_after_hours(),
-                livekitConfigured=livekit_token.configured())
+                livekitConfigured=livekit_token.configured(),
+                geminiConfigured=gemini_router.configured())
 
 
 def validate_config():
@@ -229,7 +231,21 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
         )
         _BOOKING_INTENT = re.search(r'\b(book|reserve|schedule|cancel|reschedule|need to see|want to see|want a|need a)\b', clean)
         if not draft and (_INFO_QUERY or (_HOSPITAL_TOPIC and not _BOOKING_INTENT)):
-            return language.translate(care.answer(normalized, previous, readonly=True, connection=c, public=True), lang)
+            res = care.answer(normalized, previous, readonly=True, connection=c, public=True)
+            if str(res.get('reply') or '').startswith('I could not find'):
+                import gemini_router
+                if gemini_router.configured():
+                    parsed = gemini_router.route_intent(question)
+                    if parsed and parsed['intent'] == 'emergency':
+                        return booking.result('For a possible emergency, contact local emergency services immediately. This assistant cannot diagnose, provide emergency treatment or dispatch help.', safety=True)
+                    if parsed and parsed['normalized_query'].lower() != normalized.lower():
+                        retry = care.answer(parsed['normalized_query'], previous, readonly=True, connection=c, public=True)
+                        if not str(retry.get('reply') or '').startswith('I could not find'):
+                            res = retry
+                            lang = parsed['lang']
+            out = language.translate(res, lang)
+            out['detectedLang'] = lang
+            return out
     if rates:
         values = ', '.join(f'{kind} {min(rates[kind])}' if len(rates[kind])==1 else
                            f'{kind} {min(rates[kind])} to {max(rates[kind])}'
@@ -280,6 +296,28 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
         result = booking.turn(sid, question, previous, lang, readonly=True, draft_loaded=True, draft_row=draft)
         if not demo:
             delivery.notify(sid, result, lang)
+    # Hybrid NLU fallback: only invoke Gemini Flash when deterministic rules
+    # couldn't understand a natural/paraphrased request (zero latency on known commands).
+    if (not draft and result and str(result.get('reply') or '').startswith(('I could not find', 'I can help with hospital'))):
+        import gemini_router
+        if gemini_router.configured():
+            parsed = gemini_router.route_intent(question)
+            if parsed and parsed['intent'] == 'emergency':
+                result = booking.result(
+                    'For a possible emergency, contact local emergency services immediately. '
+                    'This assistant cannot diagnose, provide emergency treatment or dispatch help.',
+                    safety=True,
+                )
+            elif parsed and parsed['normalized_query'].lower() != question.lower():
+                nq = parsed['normalized_query']
+                retry = desk.route(sid, nq, 'en', draft_loaded=True, draft_row=None)
+                if not retry:
+                    retry = booking.turn(sid, nq, previous, 'en', readonly=True, draft_loaded=True, draft_row=None)
+                    if not demo:
+                        delivery.notify(sid, retry, 'en')
+                if retry and not str(retry.get('reply') or '').startswith(('I could not find', 'I can help with hospital')):
+                    result = language.translate(retry, parsed['lang'])
+                    lang = parsed['lang']
     if not demo:
         result.pop('otp', None)
     ref = result.get('booking')
