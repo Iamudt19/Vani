@@ -6,6 +6,10 @@
       "destination": "/index.html"
     },
     {
+      "source": "/api/call-detail",
+      "destination": "https://vani-rfih.onrender.com/api/call-detail"
+    },
+    {
       "source": "/api/livekit/token",
       "destination": "https://vani-rfih.onrender.com/api/livekit/token"
     },

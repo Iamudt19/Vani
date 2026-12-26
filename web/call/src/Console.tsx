@@ -35,6 +35,17 @@ type ReadyHealth={
   livekitConfigured?:boolean;
   afterHours?:boolean;
 };
+type CallDetail={
+  session:string;
+  live:boolean;
+  started:number;
+  seen:number;
+  ended:number|null;
+  duration_s:number;
+  events:{at:number;language:string;service:string;stage:string;source:string;reference:string|null;latency:number|null}[];
+  handoffs:{id:number;at:number;department:string;reason:string;priority:string;owner:string;status:string;summary?:string;transfer?:string}[];
+  payments:{reference:string;amount:number;state:string;preference?:string;booking_state?:string;mode?:string}[];
+};
 type ActiveCall={session:string;started:number;seen:number;duration_s:number;turns:number;service:string;stage:string;language:string;reference:string};
 export type Summary={
   live:number;active_calls?:ActiveCall[];hourly:number[];median:number|null;states:string[];queues:string[];
@@ -54,6 +65,26 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
  const [evalSource,setEvalSource]=useState<'offline'|'live'>('offline');
  const [evalFilter,setEvalFilter]=useState('all');
  const [health,setHealth]=useState<ReadyHealth|null>(null);
+ const [selectedSession,setSelectedSession]=useState('');
+ const [callDetail,setCallDetail]=useState<CallDetail|null>(null);
+ const [detailBusy,setDetailBusy]=useState(false);
+ const [detailError,setDetailError]=useState('');
+
+ async function openCall(session:string){
+   setSelectedSession(session);
+   setDetailBusy(true);
+   setDetailError('');
+   try{
+     const r=await fetch(`/api/call-detail?session=${encodeURIComponent(session)}`,{cache:'no-store'});
+     const j=await r.json();
+     if(!r.ok)throw new Error(j.error||'Could not load call details.');
+     setCallDetail(j);
+   }catch(e){
+     setDetailError(e instanceof Error?e.message:'Could not load call details.');
+   }finally{
+     setDetailBusy(false);
+   }
+ }
  const active=data.handoffs.filter(h=>h.status!=="Resolved");
  const urgent=active.filter(h=>h.priority==="Urgent");
  const max=Math.max(...data.hourly,1);
@@ -124,20 +155,71 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
        {notice&&<p role="status" style={{margin:'0 0 8px',fontWeight:600}}>{notice}</p>}
        {!calls.length
          ? <p style={{margin:0,color:'#64748b'}}>No active calls right now. Open <code>/phone</code> on one or more devices to monitor concurrent calls live (auto-refreshes every 5 seconds).</p>
-         : <div className="review-grid">{calls.map(c=><div className="handoff-item" key={c.session}>
+         : <div className="review-grid">{calls.map(c=><button type="button" className="handoff-item" key={c.session}
+             onClick={()=>void openCall(c.session)}
+             style={{textAlign:'left',width:'100%',cursor:'pointer',border:selectedSession===c.session?'2px solid #0f766e':undefined}}>
              <div className="handoff-top"><code>{c.session}</code><span className="queue-pill" style={{background:'#dcf7ed',color:'#085f50'}}>LIVE · {c.duration_s}s</span></div>
              <b>{c.service} · {c.stage}</b>
              <div>{c.turns} turns · {c.language}{c.reference?` · ${c.reference}`:''}</div>
-           </div>)}</div>}
+             <small style={{color:'#0f766e',fontWeight:600}}>Click for full details →</small>
+           </button>)}</div>}
      </section>
+     {selectedSession && (
+       <section className="console-section" style={{border:'2px solid #0f766e'}}>
+         <div className="section-head">
+           <div>
+             <h2 style={{margin:0}}>Call details · <code>{selectedSession}</code> {callDetail?.live&&<span className="queue-pill" style={{background:'#dcf7ed',color:'#085f50'}}>LIVE</span>}</h2>
+             {callDetail&&<small>Started {clock(callDetail.started)} IST · Duration {callDetail.duration_s}s · {callDetail.events.length} logged turns</small>}
+           </div>
+           <div style={{display:'flex',gap:8}}>
+             <button className="btn-chip" disabled={detailBusy} onClick={()=>void openCall(selectedSession)}>{detailBusy?'Loading…':'Refresh'}</button>
+             <button className="btn-chip" onClick={()=>{setSelectedSession('');setCallDetail(null);setDetailError('')}}>Close</button>
+           </div>
+         </div>
+         {detailError&&<p role="alert" style={{color:'#991b1b'}}>{detailError}</p>}
+         {detailBusy&&!callDetail&&<p>Loading call details…</p>}
+         {callDetail&&(
+           <div style={{display:'grid',gap:12,marginTop:8}}>
+             <div>
+               <h3 style={{margin:'0 0 6px'}}>Turn-by-turn activity</h3>
+               {!callDetail.events.length
+                 ? <p style={{margin:0,color:'#64748b'}}>Call connected. No turns logged yet.</p>
+                 : <div style={{display:'grid',gap:6}}>{callDetail.events.map((ev,i)=><div key={i} className="handoff-item" style={{padding:10}}>
+                     <div className="handoff-top"><b>{ev.service} · {ev.stage}</b><small>{clock(ev.at)} IST</small></div>
+                     <small>{ev.source} · {ev.language}{ev.latency!=null?` · ${ev.latency} ms audio`:''}{ev.reference?` · Ref: ${ev.reference}`:''}</small>
+                   </div>)}</div>}
+             </div>
+             <div>
+               <h3 style={{margin:'0 0 6px'}}>Payments ({callDetail.payments.length})</h3>
+               {!callDetail.payments.length
+                 ? <p style={{margin:0,color:'#64748b'}}>No payment records for this call.</p>
+                 : callDetail.payments.map(p=><p key={p.reference} style={{margin:'2px 0'}}><code>{p.reference}</code> · ₹{p.amount} · <b>{p.state}</b>{p.preference?` · ${p.preference}`:''}{p.booking_state?` · ${p.booking_state}`:''}</p>)}
+             </div>
+             <div>
+               <h3 style={{margin:'0 0 6px'}}>Handoffs ({callDetail.handoffs.length})</h3>
+               {!callDetail.handoffs.length
+                 ? <p style={{margin:0,color:'#64748b'}}>No handoff tickets created for this call.</p>
+                 : callDetail.handoffs.map(h=><div key={h.id} className="handoff-item" style={{padding:10}}>
+                     <div className="handoff-top"><b>H-{h.id} · {h.department} ({h.priority})</b><span className="queue-pill">{h.status}</span></div>
+                     <small>Owner: {h.owner} · Transfer: {h.transfer||'Queued'}</small>
+                     {h.summary&&<p style={{margin:'4px 0 0',fontSize:12.5}}>{h.summary}</p>}
+                   </div>)}
+             </div>
+           </div>
+         )}
+       </section>
+     )}
      <section className="console-section">
        <h2>Recent call activity</h2>
-       {!recent.length?<p style={{margin:0,color:'#64748b'}}>No recent call activity yet.</p>:<div className="review-grid">{recent.map(r=><div className="handoff-item" key={r.session}>
+       {!recent.length?<p style={{margin:0,color:'#64748b'}}>No recent call activity yet.</p>:<div className="review-grid">{recent.map(r=><button type="button" className="handoff-item" key={r.session}
+         onClick={()=>void openCall(r.session)}
+         style={{textAlign:'left',width:'100%',cursor:'pointer',border:selectedSession===r.session?'2px solid #0f766e':undefined}}>
          <div className="handoff-top"><code>{r.session}</code><span className="queue-pill">{r.source}</span></div>
          <b>{r.service} · {r.stage}</b>
          <div>{clock(r.at)} · {r.turns} turns · {r.language}</div>
          <div>{r.reference||"No booking reference"}</div>
-       </div>)}</div>}
+         <small style={{color:'#0f766e',fontWeight:600}}>Click for full details →</small>
+       </button>)}</div>}
      </section>
    </div>;
  }

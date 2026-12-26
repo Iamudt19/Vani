@@ -153,6 +153,44 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload(cached_json('evals',30,load_evals))
             except (OSError,ValueError):
                 return self.payload({'available':False,'outcomes':[],'live_reviews':[]},500)
+        if path=='/api/call-detail':
+            from urllib.parse import parse_qs
+            prefix=(parse_qs(self.path.split('?',1)[1] if '?' in self.path else '').get('session') or [''])[0].strip()
+            if not prefix or len(prefix)<4 or len(prefix)>32 or not prefix.isalnum():
+                return self.payload({'error':'Invalid session id.'},400)
+            def load_detail():
+                with care.connect(readonly=True) as c:
+                    call_row=next((r for r in c.select('desk_calls',['token','started','seen','ended'],order=[('seen',-1)],limit=200)
+                                   if str(r[0]).startswith(prefix)),None)
+                    if not call_row:
+                        return None
+                    tok,started,seen,ended=call_row
+                    ev_cur=c.select('desk_events',['at','language','service','stage','source','reference','latency'],
+                                    where={'token':tok},order=[('id',-1)],limit=50)
+                    events=[dict(zip([col[0] for col in ev_cur.description],r)) for r in ev_cur]
+                    ho_cur=c.select('desk_handoffs',['id','at','department','reason','priority','owner','status','summary','transfer'],
+                                    where={'token':tok},order=[('id',-1)],limit=20)
+                    handoffs=[dict(zip([col[0] for col in ho_cur.description],r)) for r in ho_cur]
+                    pay_cur=c.select('desk_payments',['reference','amount','state','preference','booking_state','mode'],
+                                     where={'token':tok},order=[('_order',-1)],limit=20)
+                    payments=[dict(zip([col[0] for col in pay_cur.description],r)) for r in pay_cur]
+                    now_s=booking.stamp()
+                    is_live=(ended is None) and bool(seen and seen>now_s-75)
+                    return dict(
+                        session=tok[:8],
+                        live=is_live,
+                        started=started,
+                        seen=seen,
+                        ended=ended,
+                        duration_s=max(1,int((ended or seen or started)-started)) if started else 0,
+                        events=list(reversed(events)),
+                        handoffs=handoffs,
+                        payments=payments,
+                    )
+            detail=load_detail()
+            if not detail:
+                return self.payload({'error':'Call not found.'},404)
+            return self.payload(detail)
         if path=='/api/queue-count':
             def load_count():
                 with care.connect(readonly=True) as c:
