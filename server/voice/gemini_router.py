@@ -69,13 +69,16 @@ def route_intent(
         'contents': [{'role': 'user', 'parts': [{'text': context}]}],
         'generationConfig': {
             'temperature': 0.0,
-            'maxOutputTokens': 160,
+            'maxOutputTokens': 256,
             'responseMimeType': 'application/json',
+            'thinkingConfig': {'thinkingBudget': 0},
         },
     }
     try:
         resp = requests.post(url, params={'key': key}, json=body, timeout=timeout)
         if resp.status_code != 200:
+            import logging
+            logging.warning('Gemini NLU HTTP %s', resp.status_code)
             return None
         raw = resp.json()['candidates'][0]['content']['parts'][0]['text']
         data = json.loads(raw)
