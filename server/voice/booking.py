@@ -319,6 +319,25 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
     if r is not None:return r
     return care.answer(question,previous,readonly=readonly or public,public=readonly or public)
 
+def _available_summary(c, *, exclude=None, start=None, end=None):
+    """Return (available_list, full_list) across KINDS using only 2 DB queries."""
+    t=stamp()
+    if start is not None and end is not None:
+        blocked={row[0] for row in c.select('bookings',['bed'],{
+            'status':{'$in':ACTIVE_STATES},'arrival':{'$lt':end},'departure':{'$gt':start}})}
+    else:
+        blocked={row[0] for row in c.select('bookings',['bed'],{
+            'status':{'$in':ACTIVE_STATES},'arrival':{'$lte':t},'departure':{'$gt':t},
+            '$or':[{'status':{'$ne':'On Hold'}},{'expires':{'$gt':t}}]})}
+    counts={k:0 for k in KINDS}
+    for key,typ,status in c.select('beds',['id','type','status'],order=[('id',1)]):
+        if typ in counts and status=='Vacant' and key not in blocked:
+            counts[typ]+=1
+    avail=[f'{k} ({counts[k]})' for k in KINDS if k!=exclude and counts[k]>0]
+    full=[k for k in KINDS if k!=exclude and counts[k]==0]
+    return avail,full
+
+
 def advance(c,sid,d,q,approved=None):
     def ask(prefix='',**extra):
         text=conversation.remember(d,prefix+prompt(d))
@@ -331,12 +350,18 @@ def advance(c,sid,d,q,approved=None):
     kind=next((k for k in KINDS if re.search(r'\b'+k.lower()+r'\b',q)),None)
     if step=='type' or (kind and re.search('switch|change|instead|bed|room',q)):
         if not kind:
-            if not any(r[4]=='Vacant' for r in beds(c)):
+            avail,full=_available_summary(c)
+            if not avail:
                 return ask('All beds are full right now. For a future stay, choose a type. ')
-            return ask()
+            if full:
+                return ask(f"{', '.join(full)} beds are full right now. Available now: {', '.join(avail)}. ")
+            return ask(f"Available now: {', '.join(avail)}. ")
         if 'id' in d:
             changed=dict(d,kind=kind)
-            if not allocate(c,sid,changed): return ask('That type is unavailable. Your original hold remains. ')
+            if not allocate(c,sid,changed):
+                avail,_=_available_summary(c,exclude=kind,start=d['arrival'],end=d['arrival']+d['days']*86400)
+                alt=f" Available for your stay: {', '.join(avail)}." if avail else ' No other bed types are available for those dates.'
+                return ask(f'{kind} beds are full for your dates.{alt} Your original hold remains. ')
             d.update(changed)
             return ask(f"Switched to {kind} for {d['total']} rupees. ")
         d.update(kind=kind,step='arrival')
@@ -346,7 +371,12 @@ def advance(c,sid,d,q,approved=None):
             return ask(f'No {kind} beds are listed. ')
         rate=rate_row[0]
         available=sum(r[4]=='Vacant' for r in beds(c,kind))
-        availability=f'{available} available now. I’ll check your full stay once I have the dates.' if available else f'All {kind} beds are full right now. You can check a future date.'
+        if available:
+            availability=f'{available} available now. I’ll check your full stay once I have the dates.'
+        else:
+            avail,_=_available_summary(c,exclude=kind)
+            alt=f" Only {', '.join(avail)} available right now." if avail else ' No other beds are free right now.'
+            availability=f'All {kind} beds are full right now.{alt} You can still check a future date or switch type.'
         return ask(f'{kind} costs {rate} rupees per day. {availability} ')
     if step=='arrival':
         start=parse_arrival(q,d.get('arrival_date'))
@@ -364,8 +394,10 @@ def advance(c,sid,d,q,approved=None):
         d['days']=n
         if not allocate(c,sid,d):
             d['step']='type'
+            avail,_=_available_summary(c,exclude=d['kind'],start=d['arrival'],end=d['arrival']+n*86400)
             reason='The beds free now have overlapping reservations or holds.' if any(r[4]=='Vacant' for r in beds(c,d['kind'])) else 'No bed is free for the entire stay.'
-            return ask(f"All {d['kind']} beds are full for that period. {reason} Try another type or say cancel. ")
+            alt=f" Only these are available for your dates: {', '.join(avail)}." if avail else ' No other bed types are available for those dates.'
+            return ask(f"All {d['kind']} beds are full for that period. {reason}{alt} Try another type or say cancel. ")
         d['step']='name'
         return ask(f"Bed {d['bed']} is on hold for ten minutes. ")
     elif step=='name':

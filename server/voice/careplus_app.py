@@ -469,9 +469,9 @@ class Handler(BaseHTTPRequestHandler):
                     '<Response>'
                     f'<Gather input="speech dtmf" action="{hook_url}" method="POST" '
                     'speechTimeout="auto" language="en-IN" timeout="10">'
-                    f'<Say voice="Polly.Aditi" language="en-IN">{safe_reply}</Say>'
+                    f'<Say voice="Polly.Aditi" language="en-IN"><prosody rate="112%">{safe_reply}</prosody></Say>'
                     '</Gather>'
-                    '<Say voice="Polly.Aditi" language="en-IN">Still here. Please tell me how I can help, or say goodbye.</Say>'
+                    '<Say voice="Polly.Aditi" language="en-IN"><prosody rate="112%">Still here. Please tell me how I can help, or say goodbye.</prosody></Say>'
                     f'<Redirect method="POST">{hook_url}</Redirect>'
                     '</Response>'
                 ).encode('utf-8')
