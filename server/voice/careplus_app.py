@@ -453,8 +453,6 @@ class Handler(BaseHTTPRequestHandler):
                 user_text=speech or digits
                 base_url=os.getenv('RENDER_EXTERNAL_URL','https://vani-rfih.onrender.com').rstrip('/')
                 hook_url=escape(base_url+'/api/twilio/voice')
-                reprompt_url=escape(base_url+'/api/twilio/voice?reprompt=1')
-                is_reprompt='reprompt=1' in (self.path.split('?',1)[1] if '?' in self.path else '')
                 if user_text and user_text.lower().strip(' .!?') in ('bye','goodbye','hang up','end call'):
                     def _bye_twilio(s=sid):
                         try:
@@ -463,19 +461,16 @@ class Handler(BaseHTTPRequestHandler):
                         except Exception:
                             pass
                     threading.Thread(target=_bye_twilio,daemon=True).start()
-                    twiml='<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="Polly.Aditi" language="en-IN">Thank you for calling CarePlus Hospital. Goodbye.</Say><Hangup/></Response>'
+                    twiml='<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="Polly.Aditi" language="en-IN"><prosody rate="fast">Thank you for calling CarePlus Hospital. Goodbye.</prosody></Say><Hangup/></Response>'
                     return self.send(twiml.encode('utf-8'),'text/xml; charset=utf-8')
                 if not user_text:
-                    if is_reprompt:
-                        reply='I am still here. Please tell me how I can help, or say goodbye to end the call.'
-                    else:
-                        def _start_twilio(s=sid):
-                            try:
-                                desk.call(s,'start')
-                            except Exception:
-                                pass
-                        threading.Thread(target=_start_twilio,daemon=True).start()
-                        reply='Hello, this is CarePlus Hospital in Patna. How can I help you today? You can ask about doctors, beds, lab tests, or say book a bed.'
+                    def _start_twilio(s=sid):
+                        try:
+                            desk.call(s,'start')
+                        except Exception:
+                            pass
+                    threading.Thread(target=_start_twilio,daemon=True).start()
+                    reply='Hello, this is CarePlus Hospital in Patna. How can I help you today? You can ask about doctors, beds, lab tests, or say book a bed.'
                 else:
                     def _turn_twilio(s=sid):
                         try:
@@ -489,14 +484,22 @@ class Handler(BaseHTTPRequestHandler):
                     if result.get('handoff'):
                         reply+=' Our team has received your call summary.'
                 safe_reply=escape(reply)
+                # Use two consecutive inline <Gather> blocks instead of <Redirect>
+                # so silent pauses (e.g. reading an SMS OTP) never trigger Twilio's
+                # max-redirects limit.
                 twiml=(
                     '<?xml version="1.0" encoding="UTF-8"?>'
                     '<Response>'
                     f'<Gather input="speech dtmf" action="{hook_url}" method="POST" '
-                    'speechTimeout="auto" language="en-IN" timeout="10">'
+                    'speechTimeout="auto" language="en-IN" timeout="20">'
                     f'<Say voice="Polly.Aditi" language="en-IN"><prosody rate="fast">{safe_reply}</prosody></Say>'
                     '</Gather>'
-                    f'<Redirect method="POST">{reprompt_url}</Redirect>'
+                    f'<Gather input="speech dtmf" action="{hook_url}" method="POST" '
+                    'speechTimeout="auto" language="en-IN" timeout="20">'
+                    '<Say voice="Polly.Aditi" language="en-IN"><prosody rate="fast">Still here. Please tell me how I can help, or say goodbye.</prosody></Say>'
+                    '</Gather>'
+                    '<Say voice="Polly.Aditi" language="en-IN"><prosody rate="fast">No response received. Thank you for calling CarePlus Hospital. Goodbye.</prosody></Say>'
+                    '<Hangup/>'
                     '</Response>'
                 ).encode('utf-8')
                 return self.send(twiml,'text/xml; charset=utf-8')
