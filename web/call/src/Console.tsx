@@ -34,8 +34,9 @@ type ReadyHealth={
   paymentsConfigured?:boolean;
   afterHours?:boolean;
 };
+type ActiveCall={session:string;started:number;seen:number;duration_s:number;turns:number;service:string;stage:string;language:string;reference:string};
 export type Summary={
-  live:number;hourly:number[];median:number|null;states:string[];queues:string[];
+  live:number;active_calls?:ActiveCall[];hourly:number[];median:number|null;states:string[];queues:string[];
   handoffs:Ticket[];reviews:Review[];quality?:QualityMetrics;
   payments:{reference:string;amount:number;state:string;preference?:string}[];razorpay:boolean
 };
@@ -44,6 +45,8 @@ const clock=(t:number)=>new Date(t*1000).toLocaleString("en-IN",{timeZone:"Asia/
 
 export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables;refresh:()=>void;review:boolean}){
  const [notice,setNotice]=useState('');
+ const [callPhone,setCallPhone]=useState('');
+ const [calling,setCalling]=useState(false);
  const [busy,setBusy]=useState(false);
  const [doc,choose]=useState(String(tables.doctors[1][0]));
  const [evals,setEvals]=useState<EvalReport|null>(null);
@@ -215,6 +218,37 @@ export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables
     {Object.entries({"Live calls":data.live,"Calls today":data.hourly.reduce((a,b)=>a+b,0),"Median first audio":data.median==null?"—":data.median+" ms",...Object.fromEntries(data.queues.map(q=>[q,active.filter(h=>h.department===q).length]))}).map(([k,v])=>
      <div className="stat-card" key={k}><span className="stat-label">{k}</span><strong className="stat-value">{v}</strong></div>)}
    </div>
+   <section className="console-section">
+     <div className="section-head">
+       <h2>Ongoing live calls ({data.active_calls?.length??data.live})</h2>
+       <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+         <form style={{display:'flex',gap:6}} onSubmit={async e=>{
+           e.preventDefault();
+           if(!callPhone.trim()||calling)return;
+           setCalling(true);setNotice('');
+           try{
+             const r=await fetch('/api/twilio/call-me',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mobile:callPhone.trim()})});
+             const j=await r.json();
+             setNotice(j.message||j.error||'Call status unavailable.');
+             if(r.ok){setCallPhone('');refresh();}
+           }catch{setNotice('Could not reach Twilio call endpoint.')}
+           finally{setCalling(false)}
+         }}>
+           <input type="tel" placeholder="10-digit SIM to call" value={callPhone} onChange={e=>setCallPhone(e.target.value)} style={{padding:'6px 10px',borderRadius:8,border:'1px solid #cbd5e1',width:165}}/>
+           <button type="submit" className="btn-chip" disabled={calling||!callPhone.trim()}>{calling?'Dialing…':'Call SIM (Twilio)'}</button>
+         </form>
+         <button className="btn-chip" onClick={refresh}>Refresh</button>
+       </div>
+     </div>
+     {notice&&<p role="status" style={{margin:'0 0 8px',fontWeight:600}}>{notice}</p>}
+     {!(data.active_calls??[]).length
+       ? <p style={{margin:0,color:'#64748b'}}>No active calls right now. Open <code>/phone</code> on one or more devices to see concurrent calls live here.</p>
+       : <div className="review-grid">{(data.active_calls??[]).map(c=><div className="handoff-item" key={c.session}>
+           <div className="handoff-top"><code>{c.session}</code><span className="queue-pill" style={{background:'#dcf7ed',color:'#085f50'}}>LIVE · {c.duration_s}s</span></div>
+           <b>{c.service} · {c.stage}</b>
+           <div>{c.turns} turns · {c.language} {c.reference?`· ${c.reference}`:''}</div>
+         </div>)}</div>}
+   </section>
    <section className="console-section">
      <HandoffRoutingMap queues={data.queues} handoffs={data.handoffs}/>
    </section>

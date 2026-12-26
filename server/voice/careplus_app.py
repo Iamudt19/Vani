@@ -177,10 +177,61 @@ class Handler(BaseHTTPRequestHandler):
         self.send(file.read_bytes(),mimetypes.guess_type(file.name)[0] or 'application/octet-stream')
 
     def do_POST(self):
+        if self.path.split('?')[0]=='/api/twilio/voice':
+            from urllib.parse import parse_qs
+            from xml.sax.saxutils import escape
+            try:
+                size=int(self.headers.get('Content-Length','0'))
+                if not 0<=size<=32768:
+                    return self.send_error(400)
+                raw=self.rfile.read(size).decode('utf-8','replace')
+                form={k:v[0] for k,v in parse_qs(raw,keep_blank_values=True).items()}
+                call_sid=(form.get('CallSid') or '').strip()
+                if not call_sid or len(call_sid)>80:
+                    return self.send_error(400)
+                sid='twilio-'+call_sid
+                call_status=(form.get('CallStatus') or '').lower()
+                if call_status in ('completed','canceled','failed','busy','no-answer'):
+                    desk.call(sid,'end')
+                    booking.end(sid)
+                    return self.send(b'<Response/>','text/xml; charset=utf-8')
+                speech=(form.get('SpeechResult') or '').strip()
+                digits=(form.get('Digits') or '').strip()
+                user_text=speech or digits
+                if not user_text:
+                    desk.call(sid,'start')
+                    reply='Hello, this is CarePlus Hospital in Patna. How can I help you today? You can ask about doctors, beds, lab tests, or say book a bed.'
+                else:
+                    desk.call(sid,'turn')
+                    result=public_api.answer(sid,user_text,'','en')
+                    reply=(result or {}).get('reply') or 'Sorry, I did not catch that. How can I help you?'
+                    if result.get('handoff'):
+                        reply+=' Our team has received your call summary.'
+                safe_reply=escape(reply)
+                twiml=(
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<Response>'
+                    '<Gather input="speech dtmf" action="/api/twilio/voice" method="POST" '
+                    'speechTimeout="auto" language="en-IN" timeout="6">'
+                    f'<Say voice="Polly.Aditi" language="en-IN">{safe_reply}</Say>'
+                    '</Gather>'
+                    '<Say voice="Polly.Aditi" language="en-IN">I did not hear anything. Please say how I can help, or goodbye.</Say>'
+                    '<Redirect method="POST">/api/twilio/voice</Redirect>'
+                    '</Response>'
+                ).encode('utf-8')
+                return self.send(twiml,'text/xml; charset=utf-8')
+            except Exception as exc:
+                import logging
+                logging.warning('Twilio voice webhook error (%s)',type(exc).__name__)
+                fallback=(
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<Response><Say>Sorry, CarePlus Hospital assistant is temporarily unavailable. Please try again shortly.</Say></Response>'
+                ).encode('utf-8')
+                return self.send(fallback,'text/xml; charset=utf-8')
         webhook=self.path=='/api/razorpay/webhook'
         patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/voice',
                         '/api/create-order','/api/verify-payment','/api/payment-status','/api/payment',
-                        '/api/reminders','/api/reminders/respond','/api/notify')
+                        '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me')
         staff=public_api.admin(self.headers) if public else True
         if public and not webhook and self.path not in patient_routes and not staff:
             return self.payload({'error':'Staff authorization required.'},403)
@@ -236,6 +287,40 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload(dict(session=desk.token(sid)[:8],tts=runtime.mode,
                                          browserSpeechAllowed=runtime.browser_speech_allowed,
                                          **public_api.capabilities()))
+            if self.path=='/api/twilio/call-me':
+                import re as _re
+                number=_re.sub(r'\D','',str(data.get('mobile') or ''))
+                if _re.fullmatch(r'[6-9]\d{9}',number):
+                    number='+91'+number
+                elif _re.fullmatch(r'91[6-9]\d{9}',number):
+                    number='+'+number
+                else:
+                    return self.payload({'error':'Enter a valid 10-digit Indian mobile number.'},400)
+                if not all(os.getenv('TWILIO_'+k) for k in ('ACCOUNT_SID','AUTH_TOKEN','PHONE_NUMBER')):
+                    return self.payload({'error':'Twilio Voice is not configured on Render.'},503)
+                try:
+                    from twilio.rest import Client
+                    from twilio.http.http_client import TwilioHttpClient
+                    base_url=os.getenv('RENDER_EXTERNAL_URL','https://vani-rfih.onrender.com').rstrip('/')
+                    client=Client(os.environ['TWILIO_ACCOUNT_SID'],os.environ['TWILIO_AUTH_TOKEN'],
+                                  http_client=TwilioHttpClient(timeout=8))
+                    call=client.calls.create(
+                        to=number,
+                        from_=os.environ['TWILIO_PHONE_NUMBER'],
+                        url=base_url+'/api/twilio/voice',
+                        status_callback=base_url+'/api/twilio/voice',
+                        status_callback_event=['completed'],
+                    )
+                    desk.call('twilio-'+call.sid,'start')
+                    clear_cache('/api/desk')
+                    return self.payload({'ok':True,'callSid':call.sid,'message':f'Calling {number} from Vani…'})
+                except Exception as exc:
+                    code=getattr(exc,'code',None)
+                    if code==21608:
+                        return self.payload({'error':'Twilio trial: verify this number under Verified Caller IDs in Twilio Console first.'},400)
+                    if code==21215:
+                        return self.payload({'error':'Twilio Geo Permissions: enable India (+91) under Voice → Settings → Geo permissions.'},400)
+                    return self.payload({'error':f'Could not place call ({type(exc).__name__}).'},502)
             if self.path=='/api/notify':
                 import notifications,payment_email
                 ref,channel=data.get('reference'),data.get('channel')
@@ -324,6 +409,11 @@ class Handler(BaseHTTPRequestHandler):
                         return self.payload(booking.result('Please contact reception for patient records.'))
                     answer=(public_api.answer(sid,q,topic,lang,data.get('reminderMailbox')) if production else
                             front_call.answer(sid,q) if lang=='en' else care.answer(q, readonly=True,public=True))
+                    if production and sid:
+                        try:
+                            desk.call(sid,'turn')
+                        except Exception:
+                            pass
                     answer['responseMs']=round((time.monotonic()-started)*1000,2)
                     return self.payload(answer)
                 inbox_id=data.get('reminderMailbox')

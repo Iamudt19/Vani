@@ -247,8 +247,24 @@ def console(c):
         volume_by_day=days,
         top_reasons=top_reasons,
     )
+    live_cutoff=booking.stamp()-75
+    live_rows=c.select('desk_calls',['token','started','seen'],where={'$and':[{'ended':{'$eq':None}},{'seen':{'$gt':live_cutoff}}]},order=[('seen',-1)]).fetchall()
+    active_calls=[]
+    for tok,started,seen in live_rows:
+        last_ev=latest.get(tok)
+        active_calls.append(dict(
+            session=tok[:8],
+            started=started,
+            seen=seen,
+            duration_s=max(1,int((seen or started)-started)) if started else 0,
+            turns=turns.get(tok,0),
+            service=(last_ev or {}).get('service','General'),
+            stage=(last_ev or {}).get('stage','Connected'),
+            language=(last_ev or {}).get('language','en'),
+            reference=(last_ev or {}).get('reference') or '',
+        ))
     return dict(hourly=counts,median=round(statistics.median(lat)) if lat else None,
-        live=c.select('desk_calls', ['count(*)'], where={'$and': [{'ended': {'$eq': None}}, {'seen': {'$gt': booking.stamp()-75}}]}).fetchone()[0],
+        live=len(active_calls),active_calls=active_calls,
         handoffs=handoffs,reviews=reviews,quality=quality,
         payments=rows('desk_payments',['reference','amount','state','preference']),
         queues=queues,states=states,razorpay=checkout.enabled())

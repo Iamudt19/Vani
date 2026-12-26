@@ -5,6 +5,10 @@
       "destination": "/index.html"
     },
     {
+      "source": "/api/twilio/call-me",
+      "destination": "https://vani-rfih.onrender.com/api/twilio/call-me"
+    },
+    {
       "source": "/api/evals",
       "destination": "https://vani-rfih.onrender.com/api/evals"
     },
