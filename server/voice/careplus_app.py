@@ -479,7 +479,7 @@ class Handler(BaseHTTPRequestHandler):
                     reply='Hello, CarePlus Hospital Patna. How can I help you today?'
                 else:
                     t0=time.monotonic()
-                    result=public_api.answer(sid,user_text,'','en')
+                    result=public_api.answer(sid,user_text,'','en',async_otp=True)
                     elapsed_ms=int((time.monotonic()-t0)*1000)
                     import logging
                     logging.info('twilio_turn ms=%d step=%s',elapsed_ms,(result or {}).get('step') or 'info')

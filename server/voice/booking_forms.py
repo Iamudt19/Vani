@@ -365,9 +365,12 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             step='lookup-id', service='Lookup',
         )
 
-    # Fresh booking request -> offer Voice vs Email Form choice
+    # Fresh booking request -> offer Voice vs Email Form choice,
+    # EXCEPT when caller gave a detailed one-shot booking (3+ slots in one go).
     if _BOOK_TRIGGER.search(low) and payment_email.configured():
         service, prefill = _detect_service_and_prefill(clean)
+        if service == 'Bed' and len(booking._extract_bed_slots(low)) >= 3:
+            return None
         with _LOCK:
             _VOICE_SESSIONS[sid] = {
                 'step': 'choose_mode', 'service': service,

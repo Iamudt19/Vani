@@ -182,7 +182,7 @@ def _release_rate_limit(mobile):
         pass
 
 
-def notify(sid,r,lang):
+def notify(sid,r,lang,*,async_send=False):
     """Run only after the booking transaction commits. Never return a real OTP."""
     code=r.pop('otp',None)
     en=lang=='en'
@@ -202,6 +202,52 @@ def notify(sid,r,lang):
         r['reply']='Wait a minute before requesting a new SMS code.' if en else 'नए कोड के लिए एक मिनट रुकें।'
         return
     if code:
+        if async_send:
+            # Dispatch Twilio Verify off-thread so live PSTN webhooks return well
+            # under Twilio's 15-second HTTP timeout.
+            import threading
+            def _bg_send():
+                try:
+                    with care.connect(readonly=True) as c:
+                        row=c.select('booking_calls',['state'],where={'session':{'$eq':sid}}).fetchone()
+                        if not row or json.loads(row[0]).get('code')!=digest(sid,code):
+                            return
+                        state=json.loads(row[0])
+                    if state.get('use_verify'):
+                        challenge=verify_service().verifications.create(to='+91'+state['mobile'],channel='sms')
+                        if challenge.status!='pending' or not challenge.sid:
+                            raise RuntimeError()
+                        expected_code=digest(sid,code)
+                        def _save_vsid(c):
+                            current=c.select('booking_calls',['state'],{'session':sid}).fetchone()
+                            if current:
+                                current_state=json.loads(current[0])
+                                if current_state.get('code')==expected_code:
+                                    current_state['verification_sid']=challenge.sid
+                                    c.update('booking_calls',{'state':json.dumps(current_state)},{'session':sid})
+                        care.transact(_save_vsid,guards=[])
+                    else:
+                        send(state['mobile'],f'Vani verification code: {code}. Expires in 5 minutes. Enter only in Vani. Do not share.')
+                except Exception:
+                    try:
+                        with care.connect(readonly=True) as c:
+                            row=c.select('booking_calls',['state'],{'session':sid}).fetchone()
+                        st=json.loads(row[0]) if row else {}
+                        _release_rate_limit(st.get('mobile'))
+                        expected_code=digest(sid,code)
+                        def _revert(c):
+                            cur=c.select('booking_calls',['state'],{'session':sid}).fetchone()
+                            if cur and json.loads(cur[0]).get('code')==expected_code:
+                                sc=json.loads(cur[0])
+                                sc.update(step='mobile',prompt='Repeat the mobile number.')
+                                sc.pop('code',None)
+                                c.update('booking_calls',{'state':json.dumps(sc)},{'session':sid})
+                        care.transact(_revert,guards=[])
+                    except Exception:
+                        pass
+            threading.Thread(target=_bg_send,daemon=True).start()
+            r['reply']='Sending your verification code by SMS now. Say or dial the six-digit code when it arrives.' if en else 'एसएमएस पर छह अंकों का कोड भेजा जा रहा है। मिलते ही बोलें या कीपैड पर डालें।'
+            return
         with care.connect(readonly=True) as c:
             row=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
             if not row or json.loads(row[0]).get('code')!=digest(sid,code):

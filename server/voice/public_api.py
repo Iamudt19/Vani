@@ -178,7 +178,7 @@ def caller_booking_answer(sid, clean, lang='en'):
                           state=active.get('status', 'Confirmed'))
 
 
-def answer(sid, question, previous='', lang='en', mailbox=None):
+def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=False):
     """Use persisted local booking rules without the unsafe free-form staff path."""
     auto_lang = language.detect_language(question, lang)
     question = normalize_bed(question, previous)
@@ -319,7 +319,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
     if not result:
         result = booking.turn(sid, question, previous, lang, readonly=True, draft_loaded=True, draft_row=draft)
         if not demo:
-            delivery.notify(sid, result, lang)
+            delivery.notify(sid, result, lang, async_send=async_otp)
     # Context-aware Gemini NLU fallback: handles natural paraphrases, indirect
     # answers, and side questions mid-booking without forcing scripted keywords.
     reply_text = str((result or {}).get('reply') or '')
@@ -363,7 +363,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
                 if not retry:
                     retry = booking.turn(sid, nq, previous, 'en', readonly=True, draft_loaded=True, draft_row=draft, slots=parsed.get('slots'))
                     if not demo:
-                        delivery.notify(sid, retry, 'en')
+                        delivery.notify(sid, retry, 'en', async_send=async_otp)
                 if retry and not str(retry.get('reply') or '').startswith(('I could not find', 'I can help with hospital')):
                     result = language.translate(retry, parsed['lang'])
                     lang = parsed['lang']

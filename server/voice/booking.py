@@ -338,30 +338,41 @@ def _extract_bed_slots(q, hinted=None):
         arr=parse_arrival(hinted['arrival'].strip().lower())
     if arr is not None:
         out['arrival']=arr
-    # Number of days ("for 3 days", "2 nights", "a couple of nights", "one day")
+    # Number of days ("for 3 days", "2 nights", "one day", "a couple of nights", "a day")
+    _dwords={'a':1,'one':1,'two':2,'three':3,'four':4,'five':5,'six':6,'seven':7,'eight':8,'nine':9,'ten':10}
     dm=re.search(r'\b(?:for\s+)?(\d{1,2})\s+(?:days?|nights?)\b',q)
     if dm and 1<=int(dm[1])<=30:
         out['days']=int(dm[1])
     elif 'couple of nights' in q or 'couple of days' in q:
         out['days']=2
-    elif isinstance(hinted.get('days'),(int,float)) and 1<=int(hinted['days'])<=30:
-        out['days']=int(hinted['days'])
-    # Age ("age 32", "32 years old", "25 yrs")
-    am=re.search(r'\b(?:age(?: is)?\s+(\d{1,3})|(\d{1,3})\s+(?:years?|yrs?)\s*old)\b',q)
+    else:
+        wm=re.search(r'\b(?:for\s+)?(a|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:days?|nights?)\b',q)
+        if wm:
+            out['days']=_dwords[wm[1]]
+        elif isinstance(hinted.get('days'),(int,float)) and 1<=int(hinted['days'])<=30:
+            out['days']=int(hinted['days'])
+    # Age ("age 32", "32 years old", "25 yrs", "i am 20")
+    am=re.search(r'\b(?:age(?: is)?\s+(\d{1,3})|(\d{1,3})\s+(?:years?|yrs?)(?:\s*old)?)\b',q)
     if am:
         val=int(am[1] or am[2])
         if 0<=val<=120:
             out['age']=val
     elif isinstance(hinted.get('age'),(int,float)) and 0<=int(hinted['age'])<=120:
         out['age']=int(hinted['age'])
-    # Patient name when explicitly stated alongside other info
-    nm=re.search(r"\b(?:patient(?:'s|s)? name is|name is|for patient)\s+([a-z\u0900-\u097f][a-z\u0900-\u097f '-]{1,40})",q)
+    # Patient name ("my name is Udit", "name is Rahul Kumar", "patient full name is Udit")
+    nm=re.search(r"\b(?:my name is|i am|patient(?:'s|s)? (?:full )?name is|name is|for patient)\s+([a-z\u0900-\u097f][a-z\u0900-\u097f '-]{1,40})",q)
     if nm:
-        cand=re.split(r'\b(?:age|for|from|tomorrow|today|starting|\d)\b',nm[1],1)[0].strip()
-        if 2<=len(cand)<=50:
+        cand=re.split(r"\b(?:i|i'm|im|we|age|and|for|from|here|want|need|book|booking|general|private|icu|emergency|tomorrow|today|starting|mobile|number|phone|my|\d)\b",nm[1],1)[0].strip()
+        if 2<=len(cand)<=50 and cand.lower() not in ('here','looking','trying','calling','booking'):
             out['name']=cand.title()
     elif isinstance(hinted.get('name'),str) and 2<=len(hinted['name'].strip())<=50:
         out['name']=hinted['name'].strip().title()
+    # 10-digit Indian mobile number (even spaced out in voice transcripts)
+    mm=re.search(r'(?:91[\s-]*)?([6-9](?:[\s-]*\d){9})\b',q)
+    if mm:
+        digits=re.sub(r'\D','',mm[1])
+        if re.fullmatch(r'[6-9]\d{9}',digits):
+            out['mobile']=digits
     return out
 
 
@@ -434,11 +445,21 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
                 d['name']=extracted['name']
             if d.get('age') is None and extracted.get('age') is not None:
                 d['age']=extracted['age']
+            if not d.get('mobile') and extracted.get('mobile'):
+                d['mobile']=extracted['mobile']
+                notes.append(f"Mobile ending {d['mobile'][-4:]}.")
             # Advance to the first genuinely missing required field.
             for field,target in (('kind','type'),('arrival','arrival'),('days','days'),('name','name'),('age','age')):
                 if d.get(field) is None:
                     d['step']=target
                     return ask((' '.join(notes)+' ') if notes else '')
+            if d.get('mobile'):
+                code=delivery.issue(c,sid,d)
+                if not code:
+                    d['step']='mobile'
+                    return ask((' '.join(notes)+' ') if notes else '',limited=True)
+                d['step']='otp'
+                return ask((' '.join(notes)+' ') if notes else '',otp=code)
             d['step']='mobile'
             return ask((' '.join(notes)+' ') if notes else '')
     if step=='type' or (kind and re.search('switch|change|instead|bed|room',q)):
@@ -500,7 +521,16 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
     elif step=='age':
         n=quantity(q,'age')
         if n is None or not 0<=n<=120:return ask('Please provide an age from zero to 120. ')
-        d.update(age=n,step='mobile')
+        d['age']=n
+        if d.get('mobile'):
+            # Mobile was already given in a one-shot sentence — issue OTP immediately!
+            code=delivery.issue(c,sid,d)
+            if not code:
+                d['step']='mobile'
+                return ask(limited=True)
+            d['step']='otp'
+            return ask(otp=code)
+        d['step']='mobile'
     elif step=='mobile':
         mobile=re.sub(r'\D','',q)
         if not re.fullmatch(r'(?:91)?[6-9]\d{9}',mobile):return ask('Invalid number. ')
