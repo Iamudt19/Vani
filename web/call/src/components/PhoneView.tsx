@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { TranscriptItem } from "../hooks/useVoiceCall";
 import { useLiveKitCall } from "../hooks/useLiveKitCall";
 
@@ -69,8 +69,46 @@ export function PhoneView({
 }) {
   const [digits, setDigits] = useState("100");
   const [draft, setDraft] = useState("");
+  const [recording, setRecording] = useState(false);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recStreamRef = useRef<MediaStream | null>(null);
   const lk = useLiveKitCall();
   const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
+
+  async function toggleRecording() {
+    if (recording) {
+      recorderRef.current?.stop();
+      recStreamRef.current?.getTracks().forEach((t) => t.stop());
+      recorderRef.current = null;
+      recStreamRef.current = null;
+      setRecording(false);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: BlobPart[] = [];
+      const rec = new MediaRecorder(stream);
+      rec.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
+      };
+      rec.onstop = () => {
+        if (!chunks.length) return;
+        const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `vani-call-${Date.now()}.webm`;
+        a.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      };
+      rec.start();
+      recStreamRef.current = stream;
+      recorderRef.current = rec;
+      setRecording(true);
+    } catch {
+      setRecording(false);
+    }
+  }
 
   function pressKey(k: string) {
     if (k === "*") {
@@ -95,7 +133,16 @@ export function PhoneView({
       <div className="mobile-phone-top">
         <div>
           <strong>Vani Call</strong>
-          <small>CarePlus Hospital · {isLive ? "Connected (100)" : connecting ? "Connecting…" : status}</small>
+          <small>
+            CarePlus Hospital ·{" "}
+            {lk.connected
+              ? "Connected (LiveKit HD)"
+              : isLive
+                ? "Connected (100)"
+                : connecting || lk.connecting
+                  ? "Connecting…"
+                  : status}
+          </small>
         </div>
         <button type="button" className="btn-mini" onClick={onExit}>
           Full view
@@ -109,12 +156,19 @@ export function PhoneView({
             <strong>LiveKit HD Call · Deepgram</strong>
           </div>
           <div className="incall-transcript">
-            {lk.messages.map((t) => (
-              <div key={t.id} className={`msg msg-${t.role}`}>
-                <span className="msg-role">{t.role === "user" ? "You" : "Vani"}</span>
-                <p>{t.text}</p>
-              </div>
-            ))}
+            {lk.messages.length === 0 ? (
+              <p className="dialer-sub" style={{ padding: 12 }}>
+                Connected to LiveKit room. Waiting for the LiveKit agent worker to join —
+                use <strong>Call 100</strong> on the dialer if no worker is running.
+              </p>
+            ) : (
+              lk.messages.map((t) => (
+                <div key={t.id} className={`msg msg-${t.role}`}>
+                  <span className="msg-role">{t.role === "user" ? "You" : "Vani"}</span>
+                  <p>{t.text}</p>
+                </div>
+              ))
+            )}
           </div>
           {lk.bookings.length > 0 && (
             <div className="incall-cards">
@@ -146,12 +200,15 @@ export function PhoneView({
             <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type or speak into mic…" />
             <button type="submit" className="btn-mini" disabled={!draft.trim()}>Send</button>
           </form>
-          <div className="incall-controls" style={{ gridTemplateColumns: "1fr 1fr" }}>
+          <div className="incall-controls" style={{ gridTemplateColumns: "1fr 1fr 1fr" }}>
             <button type="button" className="btn-secondary" onClick={() => void lk.toggleMute()}>
               {lk.muted ? "Unmute" : "Mute"}
             </button>
-            <button type="button" className="btn-danger" onClick={lk.disconnect}>
-              End HD Call
+            <button type="button" className={recording ? "btn-warn" : "btn-secondary"} onClick={() => void toggleRecording()}>
+              {recording ? "Stop Rec" : "Record"}
+            </button>
+            <button type="button" className="btn-danger" onClick={() => { if (recording) void toggleRecording(); lk.disconnect(); }}>
+              End
             </button>
           </div>
           {lk.error && <p className="dialer-error">{lk.error}</p>}
@@ -170,19 +227,19 @@ export function PhoneView({
           <button
             type="button"
             className="dialer-call-btn"
-            disabled={lk.connecting || connecting}
-            onClick={() => void lk.connect()}
+            disabled={connecting || lk.connecting}
+            onClick={() => void startCall()}
           >
-            {lk.connecting ? "Connecting LiveKit HD…" : "Call 100 (LiveKit HD)"}
+            {connecting ? connectionNote || "Connecting…" : "Call 100"}
           </button>
           <button
             type="button"
             className="btn-secondary"
             style={{ borderRadius: 999, padding: 10 }}
-            disabled={connecting || lk.connecting}
-            onClick={() => void startCall()}
+            disabled={lk.connecting || connecting}
+            onClick={() => void lk.connect()}
           >
-            {connecting ? connectionNote || "Connecting…" : "Fallback: Standard Web Call"}
+            {lk.connecting ? "Connecting LiveKit HD…" : "LiveKit HD Call (requires worker)"}
           </button>
           {(lk.error || errorMsg) && <p className="dialer-error">{lk.error || errorMsg}</p>}
         </section>
@@ -256,14 +313,17 @@ export function PhoneView({
             <button type="submit" className="btn-mini" disabled={waiting || !draft.trim()}>Send</button>
           </form>
 
-          <div className="incall-controls">
+          <div className="incall-controls" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
             <button type="button" className="btn-secondary" onClick={toggleMicMute}>
               {micMuted ? "Unmute" : "Mute"}
             </button>
             <button type="button" className="btn-secondary" onClick={toggleSpeakerMute}>
               {speakerMuted ? "Sound Off" : "Speaker"}
             </button>
-            <button type="button" className="btn-danger" onClick={endCall}>
+            <button type="button" className={recording ? "btn-warn" : "btn-secondary"} onClick={() => void toggleRecording()}>
+              {recording ? "Stop" : "Rec"}
+            </button>
+            <button type="button" className="btn-danger" onClick={() => { if (recording) void toggleRecording(); endCall(); }}>
               End
             </button>
           </div>
