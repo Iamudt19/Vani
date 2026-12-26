@@ -238,17 +238,44 @@ class Handler(BaseHTTPRequestHandler):
                 sid='twilio-'+call_sid
                 call_status=(form.get('CallStatus') or '').lower()
                 if call_status in ('completed','canceled','failed','busy','no-answer'):
-                    desk.call(sid,'end')
-                    booking.end(sid)
+                    def _end_twilio(s=sid):
+                        try:
+                            desk.call(s,'end')
+                            booking.end(s)
+                        except Exception:
+                            pass
+                    threading.Thread(target=_end_twilio,daemon=True).start()
                     return self.send(b'<Response/>','text/xml; charset=utf-8')
                 speech=(form.get('SpeechResult') or '').strip()
                 digits=(form.get('Digits') or '').strip()
                 user_text=speech or digits
+                base_url=os.getenv('RENDER_EXTERNAL_URL','https://vani-rfih.onrender.com').rstrip('/')
+                hook_url=escape(base_url+'/api/twilio/voice')
+                if user_text and user_text.lower().strip(' .!?') in ('bye','goodbye','hang up','end call'):
+                    def _bye_twilio(s=sid):
+                        try:
+                            desk.call(s,'end')
+                            booking.end(s)
+                        except Exception:
+                            pass
+                    threading.Thread(target=_bye_twilio,daemon=True).start()
+                    twiml='<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="Polly.Aditi" language="en-IN">Thank you for calling CarePlus Hospital. Goodbye.</Say><Hangup/></Response>'
+                    return self.send(twiml.encode('utf-8'),'text/xml; charset=utf-8')
                 if not user_text:
-                    desk.call(sid,'start')
+                    def _start_twilio(s=sid):
+                        try:
+                            desk.call(s,'start')
+                        except Exception:
+                            pass
+                    threading.Thread(target=_start_twilio,daemon=True).start()
                     reply='Hello, this is CarePlus Hospital in Patna. How can I help you today? You can ask about doctors, beds, lab tests, or say book a bed.'
                 else:
-                    desk.call(sid,'turn')
+                    def _turn_twilio(s=sid):
+                        try:
+                            desk.call(s,'turn')
+                        except Exception:
+                            pass
+                    threading.Thread(target=_turn_twilio,daemon=True).start()
                     result=public_api.answer(sid,user_text,'','en')
                     reply=(result or {}).get('reply') or 'Sorry, I did not catch that. How can I help you?'
                     if result.get('handoff'):
@@ -257,12 +284,12 @@ class Handler(BaseHTTPRequestHandler):
                 twiml=(
                     '<?xml version="1.0" encoding="UTF-8"?>'
                     '<Response>'
-                    '<Gather input="speech dtmf" action="/api/twilio/voice" method="POST" '
+                    f'<Gather input="speech dtmf" action="{hook_url}" method="POST" '
                     'speechTimeout="auto" language="en-IN" timeout="6">'
                     f'<Say voice="Polly.Aditi" language="en-IN">{safe_reply}</Say>'
                     '</Gather>'
-                    '<Say voice="Polly.Aditi" language="en-IN">I did not hear anything. Please say how I can help, or goodbye.</Say>'
-                    '<Redirect method="POST">/api/twilio/voice</Redirect>'
+                    '<Say voice="Polly.Aditi" language="en-IN">I did not hear anything. Please say how I can help, or say goodbye.</Say>'
+                    f'<Redirect method="POST">{hook_url}</Redirect>'
                     '</Response>'
                 ).encode('utf-8')
                 return self.send(twiml,'text/xml; charset=utf-8')
