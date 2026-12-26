@@ -159,7 +159,7 @@ export function useVoiceCall(){
     }
     return result;
   }
-  const [speed,setSpeed]=useState(1);
+  const [speed,setSpeed]=useState(.9);
   const [records,setRecords]=useState<RecordsData>({});
   const [judgeProof,proof]=useState<Partial<JudgeProof>>({});
   const [smsList,setSms]=useState<SmsMessage[]>([]);
@@ -405,7 +405,7 @@ export function useVoiceCall(){
     return await new Promise<number>((resolve,reject)=>{
       const utterance=new SpeechSynthesisUtterance(text);
       utterance.lang=language.current==='en'?'en-IN':'hi-IN';
-      utterance.rate=Math.max(1.0,Math.min(1.18,rate+0.1));
+      utterance.rate=Math.max(0.88,Math.min(1.05,rate));
       utterance.pitch=1.04;
       const voices=window.speechSynthesis.getVoices();
       const langPrefix=language.current==='en'?'en':'hi';
