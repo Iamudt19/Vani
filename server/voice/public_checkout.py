@@ -19,8 +19,8 @@ def handle(sid, question, lang, mailbox):
     owner = desk.token(sid)
     value = question.lower().strip(' .!?।')
     counter = bool(re.search(r'\b(counter|reception|cash|pay later)\b|रिसेप्शन', value)) and not re.search(r'\b(online|email|e-?mail|link)\b', value)
-    yes = bool(re.search(r'^(?:yes|yeah|yep|ok|okay|confirm|correct|right|send|send it|go ahead|haan|हाँ|हां|सही)(?:\s+(?:please|confirm|it|book it|the link|email|link|with feedback|and feedback|that.s right))*$|\b(yes confirm|confirm booking|yes with feedback|that.s right|looks good|send the link|send email)\b', value))
-    online_choice = bool(re.search(r'\b(online|email|e-?mail|mail|link|deposit|razorpay|pay|both|sms)\b|ऑनलाइन|ईमेल|लिंक', value)) and not counter
+    yes = payment_email.is_affirmative(value)
+    online_choice = bool(re.search(r'\b(online|email|e-?mail|gmail|mail|link|deposit|razorpay|pay|both|sms|text|message|phone)\b|ऑनलाइन|ईमेल|लिंक', value)) and not counter
     def save(c):
         row = c.select('booking_calls', ['state','expires'], {'session':sid}).fetchone()
         if not row or row[1] <= booking.stamp():

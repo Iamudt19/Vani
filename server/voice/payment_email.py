@@ -169,6 +169,33 @@ def unavailable_link(owner,ref,lang):
         amount=result['amount'],bookingState=result['booking_state'],holdUntil=result['hold_until'])
 
 
+def is_affirmative(value):
+    """Match natural spoken confirmations without requiring exact keywords."""
+    v=(value or '').strip().lower().rstrip('?.!।')
+    if not v or '@' in v:return False
+    if re.search(r'\b(no|not|nope|wrong|change|edit|different|cancel|stop|skip|later|reception|counter|cash)\b|नहीं|गलत|बदल|रद्द',v):
+        return False
+    return bool(re.search(
+        r'\b(yes|yeah|yep|yup|sure|ok|okay|confirm(?:ed)?|correct|right|fine|good|great|proceed|go ahead|'
+        r'send(?:\s+it)?|that(?:\'?s| is)\s+(?:right|correct|good|fine)|looks good|done|approved?|haan|ha|sahi)\b|'
+        r'हाँ|हां|सही|भेज\s*दो|ठीक',
+        v,
+    ))
+
+
+def _detect_channel(value):
+    v=(value or '').lower()
+    if re.search(r'\b(both|email and sms|sms and email|email and phone|phone and email|email and text|text and email|email and message)\b',v):
+        return 'both'
+    if re.search(r'\b(whatsapp|whats app)\b',v):
+        return 'whatsapp'
+    if re.search(r'\b(sms|text|message|phone number|mobile)\b',v) and not re.search(r'\b(e-?mail|gmail|mail)\b',v):
+        return 'sms'
+    if re.search(r'\b(e-?mail|gmail|mail)\b|ईमेल',v):
+        return 'email'
+    return None
+
+
 def route(owner,q,lang,sid=None):
     en=lang=='en'
     value=q.strip().lower().rstrip('?.!।')
@@ -197,10 +224,10 @@ def route(owner,q,lang,sid=None):
                     return booking.result('Of course. Your booking is confirmed. You can pay at reception when you arrive.' if en else 'ठीक है। आपकी बुकिंग पक्की है। आप आने पर रिसेप्शन पर भुगतान कर सकते हैं।',receptionReference=ref)
         return
     if not current:
-        email_choice=bool(re.search(r'\b(?:email|e-mail|mail)\b|ईमेल',value))
+        chosen=_detect_channel(value)
         candidate=address(q)
-        resume_confirm=value in ('yes','yes please','confirm','send','send it','yes send it','हाँ','हां','haan','भेज दो')
-        if not email_choice and not candidate and not resume_confirm:return
+        resume_confirm=is_affirmative(value)
+        if not chosen and not candidate and not resume_confirm:return
         payment=latest(owner)
         if not payment:
             if resume_confirm:return
@@ -212,11 +239,12 @@ def route(owner,q,lang,sid=None):
         current=(payment['reference'],None,time.monotonic()+600)
         with lock:pending[owner]=current
     ref,to,expiry=current
-    if value in ('whatsapp','whats app','send on whatsapp','whatsapp link','email','email link','sms','sms link','send by sms','both','email and sms','send by both email and sms'):
-        if value in ('email','email link'):
+    chosen=_detect_channel(value)
+    if (not to or (isinstance(to,tuple) and not to[2])) and chosen and '@' not in value and not re.search(r'\s(at|एट)\s',value):
+        if chosen=='email':
             if not configured():return unavailable_link(owner,ref,lang)
             return start(owner,ref,lang)
-        if value in ('sms','sms link','send by sms'):
+        if chosen=='sms':
             if not sid:
                 return booking.result('SMS needs a verified mobile session. Choose email link or pay at reception.')
             with care.connect() as c:
@@ -227,11 +255,11 @@ def route(owner,q,lang,sid=None):
                 checkout.link_sms(owner,sid,ref)
                 with care.connect() as c:
                     link=c.select('desk_payments',['link_url','amount'],where={'reference':ref,'token':owner}).fetchone()
-                return booking.result('I’ve submitted the payment link by SMS. When you’re ready, ask me to check payment status.' if en else 'पेमेंट लिंक एसएमएस से भेज दिया है।',
+                return booking.result('I’ve sent the payment link by SMS only. When you’re ready, ask me to check payment status.' if en else 'पेमेंट लिंक एसएमएस से भेज दिया है।',
                                       link=link[0] if link else None,linkReference=ref,amount=link[1] if link else None,deliveryState='queued')
             except Exception:
                 return booking.result('SMS delivery could not be confirmed. Choose email link or pay at reception.')
-        if value in ('both','email and sms','send by both email and sms'):
+        if chosen=='both':
             if not configured():return unavailable_link(owner,ref,lang)
             if not sid:
                 return booking.result('SMS needs a verified mobile. Choose email link or pay at reception.')
@@ -270,12 +298,9 @@ def route(owner,q,lang,sid=None):
         return booking.result('Your booking is confirmed. You can pay when you arrive.' if en else 'बुकिंग पक्की है। आप आने पर भुगतान कर सकते हैं।')
     if not to and value in ('no','no link','no email','नहीं','nahi'):
         return route(owner,'pay at reception',lang)
-    if not to and value in ('yes','हाँ','haan','yes please'):
-        return booking.result('Would you like an email link, or will you pay at reception?' if en else 'ईमेल लिंक चाहिए या रिसेप्शन पर भुगतान करेंगे?',step='payment-choice',service='Payment')
-    if '@' not in value and not re.search(r'\s(at|एट)\s',value) and (re.search(r'\b(link|online|email|e-mail|mail)\b|लिंक|ईमेल',value) or value in ('no','नहीं','nahi')):
-        if not configured():return unavailable_link(owner,ref,lang)
-        return start(owner,ref,lang)
-    if to and value in ('yes with feedback','yes and feedback','yes','yes please','confirm','send','send it','yes send it','हाँ','हां','haan','भेज दो'):
+    if not to and is_affirmative(value) and not chosen:
+        return booking.result('Would you like the payment link by email, SMS, both, or will you pay at reception?' if en else 'ईमेल लिंक चाहिए, एसएमएस, दोनों, या रिसेप्शन पर भुगतान करेंगे?',step='payment-choice',service='Payment')
+    if to and is_affirmative(value):
         with lock:
             if pending.pop(owner,None)!=current:return booking.result('Please request the link again.')
         if not configured():return unavailable_link(owner,ref,lang)
