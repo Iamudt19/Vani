@@ -264,12 +264,12 @@ export function App() {
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Pay at reception")}>Pay at reception</button>
           </div>}
           {step.startsWith("email") && <div className="email-review" role="status">
-            <strong>{emailPreview?"Confirm the address for your booking email after test payment":"Which email should receive your booking confirmation?"}</strong>
+            <strong>{emailPreview?"Confirm this address for the payment link":"What email should receive your test payment link?"}</strong>
             {emailPreview && <><div>{emailPreview}</div>
               <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("yes")}>Send payment link</button>
               <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("yes with feedback")}>Send link and email a feedback request after the call</button>
               <button className="btn-chip" disabled={waiting} onClick={()=>{setDraft(emailPreview);void sendTextTurn("change email")}}>Edit address</button></>}
-            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("skip")}>Skip email</button>
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("pay at reception")}>Pay at reception</button>
           </div>}
           {step && step!=="payment-choice" && !step.startsWith("email") && <div role="status" style={{background:"#e6f6f3",padding:12,borderRadius:10}}>
             <strong>{service} booking · {step==="otp"?"Verify mobile":step}</strong>

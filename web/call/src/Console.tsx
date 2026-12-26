@@ -1,4 +1,5 @@
 import React,{useState} from "react";
+import {staffFetch} from "./staffAuth";
 
 type Ticket={id:number;session:string;at:number;department:string;reason:string;priority:string;owner:string;status:string;summary?:string;transfer?:string};
 type Review={session:string;at:number;language:string;service:string;stage:string;source:string;reference:string;latency:number;turns:number};
@@ -21,7 +22,7 @@ export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables
    if(busy)return;
    setBusy(true);
    try{
-    const r=await fetch('/api/manual',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const r=await staffFetch('/api/manual',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     if(!r.ok)throw Error();
     setNotice((await r.json()).message);refresh();
    }catch{setNotice("Could not verify this change. Check the fields and refresh before retrying.")}

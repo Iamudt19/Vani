@@ -73,18 +73,16 @@ def clear(owner):
 def offer(owner,ref,amount,lang):
     with lock:
         pending[owner]=(ref,'',time.monotonic()+600)
-    text=(f'You can pay a deposit of {amount} rupees through a link I’ll email you, or pay at reception. Which would you prefer?'
-          if lang=='en' else f'आप ईमेल लिंक से {amount} रुपये एडवांस दे सकते हैं या रिसेप्शन पर भुगतान कर सकते हैं। आप क्या पसंद करेंगे?')
-    if notifications.whatsapp_ready() and lang=='en':
-        text=f'For the {amount} rupee test deposit, say WhatsApp, email, or pay at reception. After verification we will email your booking details.'
-    return booking.result(text,step='payment-choice',service='Payment')
+    text=(f'Your booking is confirmed. What email address should I use for the {amount} rupee Razorpay test payment link? You can say it or type it. Say pay at reception if you prefer.'
+          if lang=='en' else f'आपकी बुकिंग पक्की है। {amount} रुपये के Razorpay टेस्ट पेमेंट लिंक के लिए कौन सा ईमेल पता इस्तेमाल करूँ? आप ईमेल बोल या टाइप कर सकते हैं। रिसेप्शन पर भुगतान करना हो तो रिसेप्शन कहें।')
+    return booking.result(text,step='email',service='Payment')
 
 
 def start(owner,ref,lang):
     with lock:
         pending[owner]=(ref,None,time.monotonic()+600)
-    return booking.result('What email address should I send the payment link to? You can say it or type it.'
-                          if lang=='en' else 'टेस्ट पेमेंट लिंक किस ईमेल पर भेजूँ? ईमेल बोलें, टाइप करें या स्किप कहें।',
+    return booking.result('What email address should I send the test payment link to? You can say it or type it. Say pay at reception if you prefer.'
+                          if lang=='en' else 'टेस्ट पेमेंट लिंक किस ईमेल पर भेजूँ? ईमेल बोलें या टाइप करें। रिसेप्शन पर भुगतान करना हो तो रिसेप्शन कहें।',
                           step='email',service='Payment')
 
 
