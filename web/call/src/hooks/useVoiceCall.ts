@@ -405,7 +405,7 @@ export function useVoiceCall(){
     return await new Promise<number>((resolve,reject)=>{
       const utterance=new SpeechSynthesisUtterance(text);
       utterance.lang=language.current==='en'?'en-IN':'hi-IN';
-      utterance.rate=Math.max(0.98,Math.min(1.22,rate+0.12));
+      utterance.rate=Math.max(1.06,Math.min(1.28,rate+0.18));
       utterance.pitch=1.04;
       const voices=window.speechSynthesis.getVoices();
       const langPrefix=language.current==='en'?'en':'hi';

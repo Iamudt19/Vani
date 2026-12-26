@@ -72,7 +72,7 @@ def verify_service():
     from twilio.rest import Client
     from twilio.http.http_client import TwilioHttpClient
     client=Client(os.environ['TWILIO_ACCOUNT_SID'],os.environ['TWILIO_AUTH_TOKEN'],
-                  http_client=TwilioHttpClient(timeout=8))
+                  http_client=TwilioHttpClient(timeout=4))
     return client.verify.v2.services(os.environ['TWILIO_VERIFY_SERVICE_SID'])
 
 
@@ -120,7 +120,7 @@ def approval(sid,q):
     """Check a pending challenge outside the SQLite write lock."""
     digits=spoken_digits(q)
     if len(digits)!=6 or not os.getenv('TWILIO_VERIFY_SERVICE_SID'):return
-    with care.connect() as c:
+    with care.connect(readonly=True) as c:
         row=c.select('booking_calls', ['state'], where={'$and': [{'session': {'$eq': sid}}, {'expires': {'$gt': time.time()}}]}).fetchone()
     if not row:return
     d=json.loads(row[0])
@@ -160,7 +160,7 @@ def send(number,body):
     if not re.fullmatch('[6-9][0-9]{9}',number):
         raise ValueError('Invalid Indian mobile')
     client=Client(os.environ['TWILIO_ACCOUNT_SID'],os.environ['TWILIO_AUTH_TOKEN'],
-                  http_client=TwilioHttpClient(timeout=8))
+                  http_client=TwilioHttpClient(timeout=4))
     msg=client.messages.create(to='+91'+number,from_=os.environ['TWILIO_PHONE_NUMBER'],body=body)
     if msg.status in ('failed','undelivered','canceled'):
         raise RuntimeError('SMS failed')
@@ -202,7 +202,7 @@ def notify(sid,r,lang):
         r['reply']='Wait a minute before requesting a new SMS code.' if en else 'नए कोड के लिए एक मिनट रुकें।'
         return
     if code:
-        with care.connect() as c:
+        with care.connect(readonly=True) as c:
             row=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
             if not row or json.loads(row[0]).get('code')!=digest(sid,code):
                 r.update(step='',reply='Code request expired.')
@@ -212,23 +212,27 @@ def notify(sid,r,lang):
             if state.get('use_verify'):
                 challenge=verify_service().verifications.create(to='+91'+state['mobile'],channel='sms')
                 if challenge.status!='pending' or not challenge.sid:raise RuntimeError()
-                with care.connect() as c:
+                expected_code=digest(sid,code)
+                def _save_vsid(c):
                     current=c.select('booking_calls',['state'],{'session':sid}).fetchone()
                     if current:
                         current_state=json.loads(current[0])
-                        if current_state.get('code')==digest(sid,code):
+                        if current_state.get('code')==expected_code:
                             current_state['verification_sid']=challenge.sid
                             c.update('booking_calls',{'state':json.dumps(current_state)},{'session':sid})
+                care.transact(_save_vsid,guards=[])
             else:
                 send(state['mobile'],f'Vani verification code: {code}. Expires in 5 minutes. Enter only in Vani. Do not share.')
         except Exception as exc:
             _release_rate_limit(state.get('mobile'))
-            with care.connect() as c:
-                state.update(step='mobile',prompt='Repeat the mobile number.')
-                state.pop('code',None)
+            expected_code=digest(sid,code)
+            def _revert_mobile(c):
+                state_copy=dict(state,step='mobile',prompt='Repeat the mobile number.')
+                state_copy.pop('code',None)
                 current=c.select('booking_calls',['state'],{'session':sid}).fetchone()
-                if current and json.loads(current[0]).get('code')==digest(sid,code):
-                    c.update('booking_calls',{'state':json.dumps(state)},{'session':sid})
+                if current and json.loads(current[0]).get('code')==expected_code:
+                    c.update('booking_calls',{'state':json.dumps(state_copy)},{'session':sid})
+            care.transact(_revert_mobile,guards=[])
             reason={
                 60238:'Twilio blocked verification for this destination. Check Verify permissions.',
                 60203:'Too many code requests. Please wait before retrying.',
