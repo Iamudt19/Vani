@@ -197,6 +197,34 @@ def _new_req_id(c) -> str:
     return f'REQ-{10000 + secrets.randbelow(90000)}'
 
 
+_EMAIL_MARKER_RE = re.compile(
+    r'\b(?:my\s+)?(?:e-?mail|gmail|mail)(?:\s+(?:id|address))?\s+(?:is|:)?\s*(.+)',
+    re.I,
+)
+
+
+def _extract_inline_email(text: str) -> str | None:
+    """Extract an email address embedded inside a longer natural sentence."""
+    if not text:
+        return None
+    m = _EMAIL_MARKER_RE.search(text)
+    if m:
+        tail = re.split(r'\b(?:and\s+(?:my|the)|phone|mobile|number|age|for\s+\d|book|please)\b|,', m[1], 1)[0].strip()
+        addr = payment_email.address(tail)
+        if addr:
+            return addr
+    # Short standalone email utterance (e.g. "I am Udit 19@gmail.com")
+    if '@' in text and len(text.split()) <= 5:
+        addr = payment_email.address(text)
+        if addr:
+            return addr
+    # Direct token fallback (when embedded without an 'email is' marker)
+    direct = re.search(r'\b([a-zA-Z0-9._+%-]{1,64}@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63})\b', text)
+    if direct:
+        return payment_email.address(direct[1])
+    return None
+
+
 def create_and_email(email: str, service: str, prefill: dict) -> dict:
     """Create booking_forms row with Unique ID REQ-XXXX and email the form link."""
     now = int(time.time())
@@ -377,7 +405,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                             pf['arrival'] = dt.datetime.fromtimestamp(v, care.now().tzinfo).strftime('%Y-%m-%dT%H:%M')
                         else:
                             pf.setdefault(k, v)
-            addr = payment_email.address(clean)
+            addr = _extract_inline_email(clean) or payment_email.address(clean)
             if not addr:
                 return booking.result(
                     'Got it. What email address should I send the booking form and payment link to?'
@@ -427,7 +455,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
     # and immediately ask ONLY for email to send the pre-filled form + payment link!
     if _BOOK_TRIGGER.search(low) and payment_email.configured():
         service, prefill = _detect_service_and_prefill(clean)
-        inline_email = payment_email.address(clean)
+        inline_email = _extract_inline_email(clean)
         if inline_email:
             try:
                 created = create_and_email(inline_email, service, prefill)
