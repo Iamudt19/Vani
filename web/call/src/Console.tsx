@@ -51,7 +51,7 @@ type CallDetail={
   handoffs:{id:number;at:number;department:string;reason:string;priority:string;owner:string;status:string;summary?:string;transfer?:string}[];
   payments:{reference:string;amount:number;state:string;preference?:string;booking_state?:string;mode?:string}[];
 };
-type ActiveCall={session:string;started:number;seen:number;duration_s:number;turns:number;service:string;stage:string;language:string;reference:string;sentiment?:SentimentInfo};
+type ActiveCall={session:string;started:number;seen:number;duration_s:number;turns:number;service:string;stage:string;language:string;reference:string;sentiment?:SentimentInfo;lastMessages?:{at:number;role:'caller'|'vani'|'staff_whisper';text:string}[]};
 export type Summary={
   live:number;active_calls?:ActiveCall[];hourly:number[];median:number|null;states:string[];queues:string[];
   handoffs:Ticket[];reviews:Review[];quality?:QualityMetrics;
@@ -78,22 +78,46 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
  const [whisperMode,setWhisperMode]=useState<'prepend'|'replace'>('prepend');
  const [whisperBusy,setWhisperBusy]=useState(false);
  const [whisperStatus,setWhisperStatus]=useState('');
+ const chatBoxRef=React.useRef<HTMLDivElement>(null);
+ const userClosedRef=React.useRef('');
 
- async function openCall(session:string){
+ async function openCall(session:string, silent=false){
    setSelectedSession(session);
-   setDetailBusy(true);
-   setDetailError('');
+   if(!silent){setDetailBusy(true);setDetailError('');userClosedRef.current='';}
    try{
      const r=await fetch(`/api/call-detail?session=${encodeURIComponent(session)}`,{cache:'no-store'});
      const j=await r.json();
      if(!r.ok)throw new Error(j.error||'Could not load call details.');
      setCallDetail(j);
    }catch(e){
-     setDetailError(e instanceof Error?e.message:'Could not load call details.');
+     if(!silent)setDetailError(e instanceof Error?e.message:'Could not load call details.');
    }finally{
-     setDetailBusy(false);
+     if(!silent)setDetailBusy(false);
    }
  }
+ // Auto-open the first active live call in Live Calls so live chat appears immediately.
+ useEffect(()=>{
+   if(!liveOnly)return;
+   const liveList=data.active_calls??[];
+   if(!liveList.length)return;
+   const first=liveList[0].session;
+   if(!selectedSession && userClosedRef.current!==first){
+     void openCall(first);
+   }
+ },[liveOnly,data.active_calls,selectedSession]);
+ // Silently refresh open live chat every 2.5s while the call is active.
+ useEffect(()=>{
+   if(!liveOnly||!selectedSession)return;
+   const isActive=(data.active_calls??[]).some(c=>c.session===selectedSession)||Boolean(callDetail?.live);
+   if(!isActive)return;
+   const id=window.setInterval(()=>{void openCall(selectedSession,true);},2500);
+   return ()=>window.clearInterval(id);
+ },[liveOnly,selectedSession,data.active_calls,callDetail?.live]);
+ // Keep live chat scrolled to the newest message.
+ useEffect(()=>{
+   const el=chatBoxRef.current;
+   if(el)el.scrollTop=el.scrollHeight;
+ },[callDetail?.messages?.length]);
  const active=data.handoffs.filter(h=>h.status!=="Resolved");
  const urgent=active.filter(h=>h.priority==="Urgent");
  const max=Math.max(...data.hourly,1);
@@ -183,8 +207,11 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
                </div>
                <b>{c.service} · {c.stage}</b>
                <div>{c.turns} turns · {c.language}{c.reference?` · ${c.reference}`:''}</div>
+               {(c.lastMessages??[]).length>0&&<div style={{marginTop:4,display:'grid',gap:2,fontSize:11.5,color:'#334155',borderTop:'1px solid #e2e8f0',paddingTop:4}}>
+                 {(c.lastMessages??[]).map((m,mi)=><div key={mi} style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}><strong>{m.role==='caller'?'Caller':m.role==='staff_whisper'?'Copilot':'Vani'}:</strong> {m.text}</div>)}
+               </div>}
                {c.sentiment&&c.sentiment.reasons.length>0&&<small style={{color:sev==='red'?'#991b1b':'#92400e',fontWeight:600}}>{c.sentiment.reasons.join(' · ')}</small>}
-               <small style={{color:'#0f766e',fontWeight:600}}>Click for full details →</small>
+               <small style={{color:'#0f766e',fontWeight:600}}>Click for full live chat →</small>
              </button>;
            })}</div>}
      </section>
@@ -197,7 +224,7 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
            </div>
            <div style={{display:'flex',gap:8}}>
              <button className="btn-chip" disabled={detailBusy} onClick={()=>void openCall(selectedSession)}>{detailBusy?'Loading…':'Refresh'}</button>
-             <button className="btn-chip" onClick={()=>{setSelectedSession('');setCallDetail(null);setDetailError('')}}>Close</button>
+             <button className="btn-chip" onClick={()=>{userClosedRef.current=selectedSession;setSelectedSession('');setCallDetail(null);setDetailError('')}}>Close</button>
            </div>
          </div>
          {detailError&&<p role="alert" style={{color:'#991b1b'}}>{detailError}</p>}
@@ -240,10 +267,10 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
                </form>
              )}
              <div>
-               <h3 style={{margin:'0 0 6px'}}>Live chat &amp; confirmations</h3>
+               <h3 style={{margin:'0 0 6px'}}>Live chat &amp; confirmations {callDetail.live&&<span className="queue-pill" style={{background:'#dcf7ed',color:'#085f50',marginLeft:6}}>Auto-updating</span>}</h3>
                {!(callDetail.messages??[]).length
-                 ? <p style={{margin:0,color:'#64748b'}}>No messages captured for this call yet.</p>
-                 : <div style={{display:'grid',gap:6,maxHeight:260,overflowY:'auto',padding:8,background:'#f8fafc',borderRadius:10,border:'1px solid #e2e8f0'}}>
+                 ? <p style={{margin:0,color:'#64748b'}}>Call connected — waiting for the first spoken turn…</p>
+                 : <div ref={chatBoxRef} style={{display:'grid',gap:6,maxHeight:300,overflowY:'auto',padding:8,background:'#f8fafc',borderRadius:10,border:'1px solid #e2e8f0'}}>
                      {(callDetail.messages??[]).map((m,i)=><div key={i} style={{alignSelf:m.role==='caller'?'end':'start',background:m.role==='caller'?'#18181b':m.role==='staff_whisper'?'#eef2ff':'#fff',color:m.role==='caller'?'#fff':m.role==='staff_whisper'?'#312e81':'#0f172a',padding:'6px 10px',borderRadius:10,maxWidth:'85%',border:'1px solid '+(m.role==='staff_whisper'?'#a5b4fc':'#e2e8f0'),fontSize:12.5}}>
                        <small style={{opacity:.7,display:'block',fontSize:10.5}}>{m.role==='caller'?'Caller':m.role==='staff_whisper'?'Staff Copilot':'Vani'} · {clock(m.at)}</small>
                        {m.text}{m.ref&&<strong style={{display:'block',marginTop:2,color:'#0f766e'}}>Ref: {m.ref}</strong>}

@@ -121,6 +121,17 @@ def _fetch_snapshot(tables):
         return _SnapshotStore(dict(pool.map(fetch, tables)))
 
 
+def _attach_live_previews(console_data):
+    active=console_data.get('active_calls') or []
+    if active:
+        with _tx_lock:
+            for item in active:
+                msgs=_live_transcripts.get(item['session'])
+                if msgs:
+                    item['lastMessages']=list(msgs[-2:])
+    return console_data
+
+
 def _build_desk_payload(include_console=True):
     if storage.backend() == 'mongodb':
         snap = _fetch_snapshot(_DESK_TABLES if include_console else _RECORD_TABLES)
@@ -129,7 +140,7 @@ def _build_desk_payload(include_console=True):
             now = booking.stamp()
             timeline = booking.schedule(snap) + list(services.events(snap, now))
             reminders.reception(snap, timeline)
-            data = dict(console=desk.console(snap), tables=data,
+            data = dict(console=_attach_live_previews(desk.console(snap)), tables=data,
                         schedule=sorted(timeline, key=lambda r: r['arrival']),
                         now=now, waitlist=waitlist.snapshot(snap, do_sweep=False))
         return data
@@ -139,7 +150,7 @@ def _build_desk_payload(include_console=True):
             now = booking.stamp()
             timeline = booking.schedule(c) + list(services.events(c, now))
             reminders.reception(c, timeline)
-            data = dict(console=desk.console(c), tables=data,
+            data = dict(console=_attach_live_previews(desk.console(c)), tables=data,
                         schedule=sorted(timeline, key=lambda r: r['arrival']),
                         now=now, waitlist=waitlist.snapshot(c, do_sweep=False))
         return data
