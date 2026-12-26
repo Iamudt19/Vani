@@ -147,7 +147,12 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
         if not draft and not re.search(r'\b(book|reserve|schedule|cancel|reschedule|want|need)\b', clean):
             return language.translate(care.answer(normalized, previous, readonly=True,public=True), lang)
         return booking.result('Booking verification is unavailable. Please contact reception; no booking was made.', unavailable=True)
-    delivery.bind(sid, not demo)
+    if not demo:
+        with care.connect(readonly=True) as c:
+            bound=c.select('sms_calls',['1'],{'session':sid,'enabled':1,
+                           'expires':{'$gt':int(time.time())+300}}).fetchone()
+    if demo or not bound:
+        delivery.bind(sid, not demo)
     if draft and not demo:
         state=json.loads(draft[0])
         if (state.get('step') in ('confirm','email','email-confirm','checkout')

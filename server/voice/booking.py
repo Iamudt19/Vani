@@ -250,8 +250,12 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
     def mutate(c):
         q=normalized
         row=c.select('booking_calls', ['state', 'expires'], where={'session': {'$eq': sid}}).fetchone()
-        expire(c)
-        if row and row[1]<=stamp(): return result('Your session expired. Please start a new booking.')
+        if row and row[1]<=stamp():
+            expire(c)
+            return result('Your session expired. Please start a new booking.')
+        # Name, phone and OTP input do not need a hospital-wide waitlist sweep.
+        if not c.is_mongo or not row or json.loads(row[0]).get('step') not in ('name','age','mobile','otp'):
+            expire(c)
         d=json.loads(row[0]) if row else None
         if d and d['step']=='otp' and q in ('resend','resend otp','resend code','फिर से भेजें'):
             code=delivery.issue(c,sid,d)

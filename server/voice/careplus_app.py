@@ -81,6 +81,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.payload({'alive':True})
         if path=='/ready':
             state=ready()
+            if public:
+                state.update(workflow=public_api.workflow(),revision=os.getenv('RENDER_GIT_COMMIT','')[:8])
             return self.payload(state,200 if state['ready'] else 503)
         if path=='/api/directory':
             with care.connect(readonly=True) as c:
