@@ -37,9 +37,13 @@ export function useLiveKitCall() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
       });
-      const data = await res.json();
-      if (!res.ok || !data.url || !data.token) {
-        throw new Error(data.error || "LiveKit is not configured on the server.");
+      const isJson = res.headers.get("content-type")?.includes("application/json");
+      const data = isJson ? await res.json() : null;
+      if (!res.ok || !data?.url || !data?.token) {
+        throw new Error(
+          data?.error ||
+            `LiveKit token endpoint unavailable (HTTP ${res.status}). Render may be redeploying or restarting.`,
+        );
       }
       const room = new Room({ adaptiveStream: true, dynacast: true });
       roomRef.current = room;

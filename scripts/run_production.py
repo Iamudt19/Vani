@@ -12,11 +12,13 @@ from pathlib import Path
 
 
 def _maybe_start_livekit(root: Path):
-    """Optionally launch the LiveKit + Deepgram worker on the same cloud host."""
+    """Optionally launch the LiveKit + Deepgram worker on the same cloud host.
+    Opt in via VANI_RUN_LIVEKIT_WORKER=true so 512MB free instances never OOM.
+    """
     required = ('LIVEKIT_URL', 'LIVEKIT_API_KEY', 'LIVEKIT_API_SECRET', 'DEEPGRAM_API_KEY')
-    if not all(os.environ.get(k, '').strip() for k in required):
+    if os.environ.get('VANI_RUN_LIVEKIT_WORKER', 'false').lower() != 'true':
         return
-    if os.environ.get('VANI_RUN_LIVEKIT_WORKER', 'true').lower() != 'true':
+    if not all(os.environ.get(k, '').strip() for k in required):
         return
     if importlib.util.find_spec('livekit') is None or importlib.util.find_spec('livekit.agents') is None:
         print('LiveKit env vars set, but livekit-agents is not installed; skipping worker.', flush=True)
