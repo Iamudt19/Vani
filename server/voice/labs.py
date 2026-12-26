@@ -27,14 +27,16 @@ def identify(q):
     return next((name for name,(_,pattern) in TESTS.items() if re.search(r'\b(?:'+pattern+r')\b',q)),None)
 
 def available(c,d,t,day):
+    import care
     name=d['resource']
     dept=TESTS[name][0]
-    hours=c.select('departments', ['hours'], where={'name': {'$eq': dept}}).fetchone()[0]
-    import care
+    deps=dict(care._cached_rows(c,'departments',60)) if hasattr(care,'_cached_rows') else dict(c.select('departments',['name','hours']))
+    hours=deps[dept]
     start,end=map(care.hour,hours.lower().split(' to '))
     if day.minute not in (0,30) or not start<=day.hour<end:return False
     if c.select('labs', ['1'], where={'$and': [{'$and': [{'department': {'$eq': dept}}, {'start': {'$eq': t}}]}, {'status': {'$in':['Confirmed','Awaiting payment']}}]}).fetchone():return False
-    fee=c.select('services', ['rupees'], where={'name': {'$eq': name}}).fetchone()[0]
+    svcs=dict(care._cached_rows(c,'services',60)) if hasattr(care,'_cached_rows') else dict(c.select('services',['name','rupees']))
+    fee=svcs[name]
     d.update(label=f'{name} at {dept}',department=dept,fee=fee)
     return True
 

@@ -494,7 +494,7 @@ class Handler(BaseHTTPRequestHandler):
                     '<Response>'
                     f'<Gather input="speech dtmf" action="{hook_url}" method="POST" '
                     'speechTimeout="auto" language="en-IN" timeout="10">'
-                    f'<Say voice="Polly.Aditi" language="en-IN"><prosody rate="110%">{safe_reply}</prosody></Say>'
+                    f'<Say voice="Polly.Aditi" language="en-IN">{safe_reply}</Say>'
                     '</Gather>'
                     f'<Redirect method="POST">{reprompt_url}</Redirect>'
                     '</Response>'

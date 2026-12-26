@@ -122,6 +122,33 @@ def next_slot(c,d,after):
                         d.update(label='Doctor '+name,fee=fee)
                         return t
         return
+    if d['service']=='Lab':
+        name=d['resource']
+        dept=labs.TESTS[name][0]
+        deps=dict(care._cached_rows(c,'departments',60))
+        hours=deps.get(dept)
+        if not hours:return
+        h_start,h_end=map(care.hour,hours.lower().split(' to '))
+        svcs=dict(care._cached_rows(c,'services',60))
+        fee=svcs.get(name)
+        if fee is None:return
+        busy={r[0] for r in c.select('labs',['start'],{
+            'department':dept,'start':{'$gt':after,'$lt':after+15*86400},
+            'status':{'$in':['Confirmed','Awaiting payment']}})}
+        slots={sid:st for sid,st,res in c.select('waitlist_slots',['id','start','resource'],{
+            'service':'Lab','start':{'$gt':after,'$lt':after+15*86400}})
+            if res in labs.TESTS and labs.TESTS[res][0]==dept}
+        if slots:
+            busy.update(slots[slot] for slot,alert in c.select('waitlist_alerts',['slot','id'],
+                {'slot':{'$in':list(slots)},'status':'Offered','expires':{'$gt':int(care.now().timestamp())}})
+                if alert!=d.get('_waitlist_offer'))
+        for t in range((after//1800+1)*1800,after+15*86400,1800):
+            day=local(t)
+            if day.minute not in (0,30) or not h_start<=day.hour<h_end:continue
+            if t!=d.get('original') and t not in busy:
+                d.update(label=f'{name} at {dept}',department=dept,fee=fee)
+                return t
+        return
     for t in range((after//1800+1)*1800,after+15*86400,1800):
         if available(c,d,t):return t
 
