@@ -34,7 +34,7 @@ _LOCK = threading.Lock()
 _VOICE_SESSIONS: dict[str, dict] = {}
 _ephemeral_secret = secrets.token_bytes(32)
 
-_REQ_RE = re.compile(r'\b(?:req|r\s*e\s*q)\s*-?\s*(\d{4,5})\b', re.I)
+_REQ_RE = re.compile(r'\b(?:req|r\s*e\s*q)\s*-?\s*((?:\d\s*){4,5})\b', re.I)
 _REF_RE = re.compile(r'\b(van|trip|lab|a)\s*-?\s*(\d[\d\s]{0,6})', re.I)
 _BOOK_TRIGGER = re.compile(
     r'\b(book|reserve|schedule|arrange|want a|need a|make a)\b.*\b(bed|room|doctor|appointment|lab|blood test|cbc|mri|ct scan|x-?ray|ultrasound|ecg|ambulance)\b',
@@ -76,14 +76,14 @@ def extract_id(text: str) -> str | None:
         return None
     m_req = _REQ_RE.search(text)
     if m_req:
-        return f'REQ-{m_req[1]}'
+        return f'REQ-{re.sub(r"\s+", "", m_req[1])}'
     digits_norm = re.sub(r'\b(?:oh|zero|one|two|three|four|five|six|seven|eight|nine)\b',
                          lambda m: str({'oh':0,'zero':0,'one':1,'two':2,'three':3,'four':4,
                                         'five':5,'six':6,'seven':7,'eight':8,'nine':9}[m[0].lower()]),
                          text, flags=re.I)
     m_req = _REQ_RE.search(digits_norm)
     if m_req:
-        return f'REQ-{m_req[1]}'
+        return f'REQ-{re.sub(r"\s+", "", m_req[1])}'
     m_ref = _REF_RE.search(digits_norm)
     if m_ref:
         prefix = m_ref[1].upper()

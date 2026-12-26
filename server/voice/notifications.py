@@ -228,13 +228,16 @@ def send_job(job):
                     detail = 'Dr. '+doctor[0]
             subject = f'Vani booking confirmation | {ref}'
             prep = labs.prep_note(active['resource']) if active['service'] == 'Lab' else ''
-            import checkin
+            import booking_forms, checkin
+            req_id = booking_forms.linked_req_id(c, ref)
+            id_line = f'Unique Booking ID: {ref}' + (f' (Form Ref: {req_id})' if req_id else '')
             qr_info = checkin.pass_info(ref, int(active['original']) + 14 * 86400)
-            body = (f"Your reservation is saved.\nBooking: {ref}\n"
+            body = (f"Your reservation is saved.\n{id_line}\n"
                     f"Service: {active['service']} — {detail}\n"
                     f"Scheduled: {booking.display(active['original'])} IST\n"
                     'Booking status: pay at counter\nPayment: unpaid. Please pay at reception.\n'
                     f"Reception Check-In QR Pass: {qr_info['checkinUrl']}\n"
+                    'Call Vani anytime with this ID to check your booking.\n'
                     'This message does not confirm an online payment.\n')
             if prep:
                 body += f"\nPre-visit preparation:\n- {prep}\n"
@@ -249,13 +252,16 @@ def send_job(job):
                     detail = 'Dr. '+doctor[0]
             subject = f'Vani payment received | {ref}'
             prep = labs.prep_note(active['resource']) if active['service'] == 'Lab' else ''
-            import checkin
+            import booking_forms, checkin
+            req_id = booking_forms.linked_req_id(c, ref)
+            id_line = f'Unique Booking ID: {ref}' + (f' (Form Ref: {req_id})' if req_id else '')
             qr_info = checkin.pass_info(ref, int(active['original']) + 14 * 86400)
-            body = (f"Your INR {p['amount']} deposit was verified.\nBooking: {ref}\n"
+            body = (f"Your INR {p['amount']} deposit was verified.\n{id_line}\n"
                     f"Service: {active['service']} — {detail}\nStatus: confirmed\n"
                     f"Scheduled: {booking.display(active['original'])} IST\n"
                     f"Payment ID: {p['payment_id']}\n"
-                    f"Instant Reception Check-In QR Pass: {qr_info['checkinUrl']}\n")
+                    f"Instant Reception Check-In QR Pass: {qr_info['checkinUrl']}\n"
+                    f"Quote ID {ref} anytime on a Vani call to confirm status.\n")
             if prep:
                 body += f"\nPre-visit preparation:\n- {prep}\n"
             if p['state'] == 'Test paid':

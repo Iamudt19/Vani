@@ -5,8 +5,10 @@ import AppointmentReminders from './components/AppointmentReminders';
 import PhoneCallMonitor from './components/PhoneCallMonitor';
 import {Intro,Payment} from './Workspace';
 import {PhoneView} from './components/PhoneView';
+import {BookForm} from './components/BookForm';
 const route=()=>{
   if(location.pathname==='/phone')return 'phone';
+  if(location.pathname==='/book')return 'book';
   const params=new URLSearchParams(location.search);
   if(params.get('checkin'))return 'reception';
   return params.get('dashboard')??'call';
@@ -101,6 +103,7 @@ export function App() {
     setDraft("");
   };
 
+  if(tab==='book')return <BookForm/>;
   return (
 
     <>

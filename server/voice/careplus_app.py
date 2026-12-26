@@ -356,6 +356,12 @@ class Handler(BaseHTTPRequestHandler):
             buf=io.BytesIO()
             img.save(buf)
             return self.send(buf.getvalue(),'image/svg+xml')
+        if path=='/api/booking-form':
+            from urllib.parse import parse_qs
+            import booking_forms
+            tok_q=(parse_qs(self.path.split('?',1)[1] if '?' in self.path else '').get('token') or [''])[0].strip()
+            res=booking_forms.load_form(tok_q)
+            return self.payload(res,200 if res.get('ok') else 400)
         if path=='/api/checkin/qr':
             from urllib.parse import parse_qs
             import checkin
@@ -491,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
                 sp_timeout='2' if step_now in ('mobile','otp','email') else '1'
                 hints=('book a bed, general, private, ICU, emergency, doctor, Sharma, Singh, Verma, '
                        'Gupta, Kumar, blood test, CBC, MRI, X-ray, ECG, ultrasound, yes, confirm, '
-                       'cancel, resend code, email, payment link, reception')
+                       'cancel, resend code, email form, on call, email, payment link, reception, REQ, VAN')
                 twiml=(
                     '<?xml version="1.0" encoding="UTF-8"?>'
                     '<Response>'
@@ -519,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
         webhook=self.path=='/api/razorpay/webhook'
         patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/voice',
                         '/api/create-order','/api/verify-payment','/api/payment-status','/api/payment',
-                        '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token','/api/checkin')
+                        '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token','/api/checkin','/api/booking-form/submit')
         staff=public_api.admin(self.headers) if public else True
         if public and not webhook and self.path not in patient_routes and not staff:
             return self.payload({'error':'Staff authorization required.'},403)
@@ -708,6 +714,14 @@ class Handler(BaseHTTPRequestHandler):
                 desk.call(sid,'end')
                 booking.end(sid)
                 return self.payload({})
+            if self.path=='/api/booking-form/submit':
+                import booking_forms
+                try:
+                    res=booking_forms.submit_form(data.get('token',''),data)
+                    clear_cache('/api/desk','/api/records','queue_count')
+                    return self.payload(res)
+                except ValueError as exc:
+                    return self.payload({'ok':False,'error':str(exc)},400)
             if self.path=='/api/whisper':
                 import whisper
                 sess_prefix=str(data.get('session') or '').strip()
