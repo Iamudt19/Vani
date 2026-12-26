@@ -1,6 +1,7 @@
 """Public checkout after mobile verification. Never call providers in a transaction."""
 import json
 import os
+import re
 import time
 
 import booking
@@ -17,11 +18,9 @@ import services
 def handle(sid, question, lang, mailbox):
     owner = desk.token(sid)
     value = question.lower().strip(' .!?।')
-    counter = value in ('counter', 'pay at reception', 'reception', 'pay at counter',
-                        'pay at the counter', 'cash', 'रिसेप्शन', 'रिसेप्शन पर भुगतान')
-    yes = value in ('confirm', 'confirm it', 'yes', 'yes please', 'yes confirm',
-                    'yes confirm it', 'yes book it', 'i confirm', 'confirm booking',
-                    'yes with feedback', 'हाँ', 'हां', 'haan', 'send', 'send it')
+    counter = bool(re.search(r'\b(counter|reception|cash|pay later)\b|रिसेप्शन', value)) and not re.search(r'\b(online|email|e-?mail|link)\b', value)
+    yes = bool(re.search(r'^(?:yes|yeah|yep|ok|okay|confirm|correct|right|send|send it|go ahead|haan|हाँ|हां|सही)(?:\s+(?:please|confirm|it|book it|the link|email|link|with feedback|and feedback|that.s right))*$|\b(yes confirm|confirm booking|yes with feedback|that.s right|looks good|send the link|send email)\b', value))
+    online_choice = bool(re.search(r'\b(online|email|e-?mail|mail|link|deposit|razorpay|pay|both|sms)\b|ऑनलाइन|ईमेल|लिंक', value)) and not counter
     def save(c):
         row = c.select('booking_calls', ['state','expires'], {'session':sid}).fetchone()
         if not row or row[1] <= booking.stamp():
@@ -43,28 +42,28 @@ def handle(sid, question, lang, mailbox):
             c.update('booking_calls',{'state':json.dumps(draft)},{'session':sid})
             return booking.result(text,step=step,service='Payment',**fields)
 
-        if stage=='confirm' and not (yes or counter or value in ('online','pay online')):
+        if stage=='confirm' and not (yes or counter or online_choice):
             return ask('confirm',draft.get('prompt','Confirm the details to continue or say cancel.'))
         if stage=='confirm' or value in ('change email','edit email','no'):
             draft.pop('email',None)
             draft['counter']=counter
-            return ask('email','What email address should receive your payment link or counter confirmation? You can type it or say it.' if lang=='en' else 'पेमेंट लिंक या बुकिंग की पुष्टि के लिए ईमेल बताएं या टाइप करें।')
+            return ask('email','What email address should receive your payment link or counter confirmation? You can say it like name at gmail dot com, or type it.' if lang=='en' else 'पेमेंट लिंक या बुकिंग की पुष्टि के लिए ईमेल बोलें या टाइप करें।')
         if stage=='email' or (stage=='email-confirm' and not yes and not counter):
             address=payment_email.address(question)
             if not address:
-                return ask('email','Please type the complete email address or say cancel.')
+                return ask('email','I didn’t catch a complete email address. Please say it like name at gmail dot com, type it, or say cancel.' if lang=='en' else 'पूरा ईमेल समझ नहीं आया। कृपया दोबारा बोलें, टाइप करें या cancel कहें।')
             draft['email']=address
-            return ask('email-confirm','Check the address on screen. Say yes if correct, or give the correct address.' if lang=='en' else 'स्क्रीन पर ईमेल देखें। सही है तो हाँ कहें या सही ईमेल बताएं।',emailPreview=address)
+            return ask('email-confirm',f'I heard {address}. Say yes if correct, or give the correct address.' if lang=='en' else f'मैंने {address} सुना। सही है तो हाँ कहें या सही ईमेल बताएं।',emailPreview=address)
         if stage=='email-confirm':
             if not yes:
                 draft['counter']=counter
-                return ask(stage,'Please confirm this email address first.',emailPreview=draft['email'])
-            draft['feedback']=value=='yes with feedback'
+                return ask(stage,'Please say yes to confirm this email address, or give the correct address.',emailPreview=draft['email'])
+            draft['feedback']='feedback' in value
             if draft.get('counter'):
                 return reserve(c,draft,True)
         if counter:
             return reserve(c,draft,True)
-        if stage=='checkout' and value in ('online','pay online','email me the link','email link','send payment link','ऑनलाइन'):
+        if stage=='checkout' and (online_choice or yes):
             if not checkout.enabled():
                 return ask('checkout','Online payments are unavailable. Say pay at reception or cancel.')
             return reserve(c,draft,False)

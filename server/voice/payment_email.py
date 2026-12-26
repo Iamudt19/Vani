@@ -21,14 +21,34 @@ lock=threading.Lock()
 
 def address(text):
     if not isinstance(text,str):return
-    text=text.strip().rstrip('.।')
+    text=text.strip().rstrip('.।,')
     if re.search(r'[\r\n]',text):return
-    text=re.sub(r'^(?:my (?:e-?mail|gmail)(?: address)? is|(?:e-?mail|gmail)(?: address)? is|मेरा ईमेल है) +','',text,flags=re.I)
+    text=re.sub(r'^(?:please\s+)?(?:send(?:\s+it)?\s+to|my\s+(?:e-?mail|gmail)(?:\s+address)?\s+is|(?:e-?mail|gmail)(?:\s+address)?\s+is|मेरा\s+ईमेल\s+है)\s+','',text,flags=re.I)
+    lowered=text.lower()
     if '@' not in text:
-        text=re.sub(r'^(?:my email(?: address)? is|मेरा ईमेल है) +','',text,flags=re.I)
-        for word,char in [('at(?: the rate)?|एट','@'),('dot|डॉट','.'),('underscore','_'),('dash','-'),('plus','+')]:
-            text=re.sub(r'\s+(?:'+word+r')\s+',char,text,flags=re.I)
-        text=text.lower()
+        for word,char in [
+            (r'at\s+the\s+rate(?:\s+of)?','@'),
+            (r'\bat\b|एट','@'),
+            (r'\bdot\s*com\b','.com'),
+            (r'\bdot\s*in\b','.in'),
+            (r'\bdot\s*org\b','.org'),
+            (r'\bdot\b|डॉट','.'),
+            (r'\bunderscore\b','_'),
+            (r'\b(?:dash|hyphen)\b','-'),
+            (r'\bplus\b','+'),
+        ]:
+            lowered=re.sub(r'\s*(?:'+word+r')\s*',char,lowered,flags=re.I)
+        if '@' in lowered:
+            local,domain=lowered.split('@',1)
+            local=re.sub(r'\s+','',local)
+            domain=re.sub(r'\s+','',domain)
+            text=f'{local}@{domain}'
+        else:
+            text=lowered
+    else:
+        local,domain=text.split('@',1)
+        text=re.sub(r'\s+','',local)+'@'+re.sub(r'\s+','',domain)
+    text=text.lower().strip()
     if len(text)>254 or '..' in text:return
     if re.fullmatch(r"[a-zA-Z0-9_+%-][a-zA-Z0-9._+%-]{0,63}@(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}",text):
         if '.@' not in text:return text

@@ -198,7 +198,8 @@ def console(c):
     for row in handoffs:row['session']=row.pop('token')[:8]
     latest={}
     turns={}
-    for row in rows('desk_events',['id','token','at','language','service','stage','source','reference','latency'],[('id',-1)]):
+    all_events=rows('desk_events',['id','token','at','language','service','stage','source','reference','latency'],[('id',-1)])
+    for row in all_events:
         owner=row['token']
         turns[owner]=turns.get(owner,0)+1
         latest.setdefault(owner,row)
@@ -207,9 +208,48 @@ def console(c):
         owner=row.pop('token')
         row.pop('id')
         row.update(session=owner[:8],turns=turns[owner])
+    # 7-day aggregated call quality metrics
+    week_start=today-6*86400
+    week_calls=rows('desk_calls',['started','seen','ended'])
+    recent_calls=[r for r in week_calls if (r.get('started') or 0)>=week_start]
+    durations=[max(1,int((r['ended'] or r['seen'] or r['started'])-r['started']))
+               for r in recent_calls if r.get('started')]
+    avg_duration=round(sum(durations)/len(durations)) if durations else 0
+    week_handoffs=[h for h in handoffs if (h.get('at') or 0)>=week_start]
+    days=[]
+    by_day={}
+    for offset in range(6,-1,-1):
+        day_dt=care.now()-dt.timedelta(days=offset)
+        key=day_dt.strftime('%Y-%m-%d')
+        entry={'day':day_dt.strftime('%a'),'date':key,'Booking':0,'General':0,'Safety':0,'Payment':0}
+        by_day[key]=entry
+        days.append(entry)
+    reason_counts={'Book or reschedule':0,'Doctor availability':0,'Lab & diagnostics':0,'Directions & timings':0,'Billing / payments':0,'Safety / triage':0}
+    for ev in all_events:
+        at=ev.get('at') or 0
+        if at<week_start:continue
+        dkey=services.local(at).strftime('%Y-%m-%d')
+        svc=str(ev.get('service') or 'General')
+        bucket='Safety' if svc=='Triage nurse line' else ('Payment' if svc in ('Payment','Billing desk') else ('Booking' if svc in ('Bed','Doctor','Lab','Ambulance','Manage') else 'General'))
+        if dkey in by_day:by_day[dkey][bucket]+=1
+        if svc in ('Bed','Doctor','Ambulance','Manage'):reason_counts['Book or reschedule']+=1
+        elif svc in ('Lab','Diagnostics'):reason_counts['Lab & diagnostics']+=1
+        elif svc in ('Payment','Billing desk'):reason_counts['Billing / payments']+=1
+        elif svc=='Triage nurse line':reason_counts['Safety / triage']+=1
+        elif str(ev.get('stage') or '').lower().startswith('answer'):reason_counts['Directions & timings']+=1
+        else:reason_counts['Doctor availability']+=1
+    top_reasons=[{'reason':k,'count':v} for k,v in sorted(reason_counts.items(),key=lambda item:-item[1])]
+    quality=dict(
+        calls_answered=len(recent_calls),
+        handoffs_total=len(week_handoffs),
+        handoffs_urgent=sum(1 for h in week_handoffs if h.get('priority')=='Urgent'),
+        avg_call_duration_s=avg_duration,
+        volume_by_day=days,
+        top_reasons=top_reasons,
+    )
     return dict(hourly=counts,median=round(statistics.median(lat)) if lat else None,
         live=c.select('desk_calls', ['count(*)'], where={'$and': [{'ended': {'$eq': None}}, {'seen': {'$gt': booking.stamp()-75}}]}).fetchone()[0],
-        handoffs=handoffs,reviews=reviews,
+        handoffs=handoffs,reviews=reviews,quality=quality,
         payments=rows('desk_payments',['reference','amount','state','preference']),
         queues=queues,states=states,razorpay=checkout.enabled())
 

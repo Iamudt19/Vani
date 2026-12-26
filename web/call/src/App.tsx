@@ -278,6 +278,21 @@ export function App() {
           {hint&&<small role="status">{hint}</small>}
           {errorMsg && <div className="alert">{errorMsg}</div>}
 
+          {(() => {
+            const hasUser=transcripts.some(t=>t.role==='user');
+            const hasResolved=transcripts.some(t=>t.card?.kind==='confirmed');
+            const hasHandoff=transcripts.some(t=>t.card?.kind==='handoff');
+            const stage=hasHandoff?4:hasResolved?3:hasUser?2:isLive?1:0;
+            const steps=[['01','Answer'],['02','Understand'],['03','Resolve'],['04','Hand off']];
+            return <div className="flow-stepper" aria-label="Call progress">
+              {steps.map(([num,label],i)=>{
+                const n=i+1;
+                return <div key={num} className={`flow-step ${stage>n?'is-done':stage===n?'is-active':''}`}>
+                  <span>{num}</span><strong>{label}</strong>
+                </div>;
+              })}
+            </div>;
+          })()}
           <div ref={transcriptRef} className="transcript-box">
             {transcripts.length === 0 ? (
               <p className="placeholder">
@@ -295,7 +310,8 @@ export function App() {
                   </span>
                   <p>{t.text}</p>
 
-                  {t.card&&<div className={"action-card action-"+t.card.kind}><span className="action-dot">•</span><div><strong>{t.card.title}</strong><div className="action-sub">{t.card.detail}</div></div></div>}
+                  {t.card&&<div className={"action-card action-"+t.card.kind}><span className="action-dot">{t.card.kind==='confirmed'?'✓':t.card.kind==='handoff'?'→':'•'}</span><div><strong>{t.card.title}</strong><div className="action-sub">{t.card.detail}</div></div></div>}
+                  {t.tags&&t.tags.length>0&&<div className="context-pills">{t.tags.map((tag,i)=><span key={`${tag}-${i}`} className="context-pill">{tag}</span>)}</div>}
                 </div>
               ))
             )}

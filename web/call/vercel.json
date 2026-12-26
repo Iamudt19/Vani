@@ -1,6 +1,14 @@
 {
   "rewrites": [
     {
+      "source": "/api/evals",
+      "destination": "https://vani-rfih.onrender.com/api/evals"
+    },
+    {
+      "source": "/ready",
+      "destination": "https://vani-rfih.onrender.com/ready"
+    },
+    {
       "source": "/api/queue-count",
       "destination": "https://vani-rfih.onrender.com/api/queue-count"
     },

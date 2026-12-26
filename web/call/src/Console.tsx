@@ -1,23 +1,71 @@
-import React,{useState} from "react";
+import React,{useEffect,useState} from "react";
 import {staffFetch} from "./staffAuth";
+import {HandoffRoutingMap} from "./components/HandoffRoutingMap";
 
 type Ticket={id:number;session:string;at:number;department:string;reason:string;priority:string;owner:string;status:string;summary?:string;transfer?:string};
 type Review={session:string;at:number;language:string;service:string;stage:string;source:string;reference:string;latency:number;turns:number};
+type QualityMetrics={
+  calls_answered:number;
+  handoffs_total:number;
+  handoffs_urgent:number;
+  avg_call_duration_s:number;
+  volume_by_day:{day:string;date:string;Booking:number;General:number;Safety:number;Payment:number}[];
+  top_reasons:{reason:string;count:number}[];
+};
+type EvalOutcome={scenario_id:string;category:string;passed:boolean;reasons:string[];latency_ms:number};
+type EvalReport={
+  available:boolean;
+  total_scenarios?:number;
+  passed_scenarios?:number;
+  task_success_rate_pct?:number;
+  emergency_red_flag_recall_pct?:number;
+  escalation_precision_pct?:number;
+  turn_latency_ms?:{p50_ms:number;p95_ms:number};
+  outcomes:EvalOutcome[];
+};
+type ReadyHealth={
+  ready?:boolean;
+  database?:string;
+  tts?:string;
+  voiceConfigured?:boolean;
+  smsConfigured?:boolean;
+  emailConfigured?:boolean;
+  paymentsConfigured?:boolean;
+  afterHours?:boolean;
+};
 export type Summary={
   live:number;hourly:number[];median:number|null;states:string[];queues:string[];
-  handoffs:Ticket[];reviews:Review[];payments:{reference:string;amount:number;state:string;preference?:string}[];razorpay:boolean
+  handoffs:Ticket[];reviews:Review[];quality?:QualityMetrics;
+  payments:{reference:string;amount:number;state:string;preference?:string}[];razorpay:boolean
 };
 type Tables=Record<string,(string|number|null)[][]>;
 const clock=(t:number)=>new Date(t*1000).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"});
-const sections=["CarePlus database","Kokoro · local voice","Browser speech recognition","Ollama · optional routing","Mock phone verification"];
 
 export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables;refresh:()=>void;review:boolean}){
  const [notice,setNotice]=useState('');
  const [busy,setBusy]=useState(false);
  const [doc,choose]=useState(String(tables.doctors[1][0]));
+ const [evals,setEvals]=useState<EvalReport|null>(null);
+ const [evalFilter,setEvalFilter]=useState('all');
+ const [health,setHealth]=useState<ReadyHealth|null>(null);
  const active=data.handoffs.filter(h=>h.status!=="Resolved");
  const urgent=active.filter(h=>h.priority==="Urgent");
  const max=Math.max(...data.hourly,1);
+
+ useEffect(()=>{
+   if(!review)return;
+   let cancelled=false;
+   const loadMeta=async()=>{
+     try{
+       const [evRes,rdRes]=await Promise.all([fetch('/api/evals'),fetch('/ready')]);
+       if(!cancelled&&evRes.ok)setEvals(await evRes.json());
+       if(!cancelled&&rdRes.ok)setHealth(await rdRes.json());
+     }catch{/* Keep previous state if offline */}
+   };
+   void loadMeta();
+   return ()=>{cancelled=true};
+ },[review]);
+
  async function update(payload:object){
    if(busy)return;
    setBusy(true);
@@ -34,7 +82,107 @@ export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables
    if(window.confirm("Apply this update to CarePlus?"))void update(fields);
  }
  function doctors(){return tables.doctors.slice(1).map(d=><option key={String(d[0])} value={String(d[0])}>Dr {d[1]} · {d[2]}</option>)}
- if(review)return <div className="console-page">
+
+ if(review){
+   const q=data.quality;
+   const maxDay=Math.max(...(q?.volume_by_day.map(d=>d.Booking+d.General+d.Safety+d.Payment)??[1]),1);
+   const maxReason=Math.max(...(q?.top_reasons.map(r=>r.count)??[1]),1);
+   const categories=Array.from(new Set((evals?.outcomes??[]).map(o=>o.category)));
+   const filtered=(evals?.outcomes??[]).filter(o=>evalFilter==='all'||o.category===evalFilter);
+   const integrations=[
+     {name:'Database',ok:health?.database==='available',label:health?health.database??'unknown':'Checking…'},
+     {name:'Razorpay',ok:Boolean(health?.paymentsConfigured),label:health?.paymentsConfigured?'Connected (test)':'Not configured'},
+     {name:'Gmail API',ok:Boolean(health?.emailConfigured),label:health?.emailConfigured?'Connected':'Not configured'},
+     {name:'Twilio SMS',ok:Boolean(health?.smsConfigured),label:health?.smsConfigured?'Connected':'Not configured'},
+     {name:'Voice / TTS',ok:Boolean(health?.voiceConfigured||health?.tts==='browser'),label:health?`${health.tts??'browser'} mode`:'Checking…'},
+     {name:'OPD Hours',ok:!health?.afterHours,label:health?(health.afterHours?'After-hours mode':'Open (IST)'):'Checking…'},
+   ];
+   return <div className="console-page">
+   <div className="console-stats">
+     <div className="stat-card"><span className="stat-label">Calls answered (7d)</span><strong className="stat-value">{q?.calls_answered??data.reviews.length}</strong></div>
+     <div className="stat-card"><span className="stat-label">Handoffs (7d)</span><strong className="stat-value">{q?.handoffs_total??data.handoffs.length}</strong></div>
+     <div className="stat-card"><span className="stat-label">Avg call duration</span><strong className="stat-value">{q?`${q.avg_call_duration_s}s`:'—'}</strong></div>
+     <div className="stat-card"><span className="stat-label">Eval pass rate</span><strong className="stat-value">{evals?.available?`${evals.task_success_rate_pct??0}%`:'—'}</strong></div>
+     <div className="stat-card"><span className="stat-label">Emergency recall</span><strong className="stat-value">{evals?.available?`${evals.emergency_red_flag_recall_pct??0}%`:'—'}</strong></div>
+   </div>
+
+   <div className="console-two-col">
+     <section className="console-section">
+       <h2>Call volume · Last 7 days</h2>
+       <div className="hourly-chart stacked-chart">
+         {(q?.volume_by_day??[]).map(d=>{
+           const total=d.Booking+d.General+d.Safety+d.Payment;
+           return <div className="bar-col" key={d.date} title={`${d.day}: ${total} turns (Booking ${d.Booking}, General ${d.General}, Safety ${d.Safety}, Payment ${d.Payment})`}>
+             <div className="bar-track stacked-track">
+               <div className="seg seg-booking" style={{height:`${(d.Booking/maxDay)*100}%`}}/>
+               <div className="seg seg-general" style={{height:`${(d.General/maxDay)*100}%`}}/>
+               <div className="seg seg-payment" style={{height:`${(d.Payment/maxDay)*100}%`}}/>
+               <div className="seg seg-safety" style={{height:`${(d.Safety/maxDay)*100}%`}}/>
+             </div>
+             <span className="bar-label">{d.day}</span>
+           </div>;
+         })}
+       </div>
+       <div className="chart-legend">
+         <span><i className="seg-booking"/>Booking</span>
+         <span><i className="seg-general"/>General</span>
+         <span><i className="seg-payment"/>Payment</span>
+         <span><i className="seg-safety"/>Safety</span>
+       </div>
+     </section>
+
+     <section className="console-section">
+       <h2>Top call reasons</h2>
+       <div className="reasons-list">
+         {(q?.top_reasons??[]).map(item=><div className="reason-row" key={item.reason}>
+           <span className="reason-name">{item.reason}</span>
+           <div className="reason-track"><div className="reason-fill" style={{width:`${(item.count/maxReason)*100}%`}}/></div>
+           <strong>{item.count}</strong>
+         </div>)}
+       </div>
+     </section>
+   </div>
+
+   <section className="console-section">
+     <div className="section-head">
+       <div>
+         <h2>Weekly call review &amp; rubric</h2>
+         <p style={{margin:0}}>
+           {evals?.available
+             ? `${evals.passed_scenarios} / ${evals.total_scenarios} scenarios passed · Turn latency p50 ${evals.turn_latency_ms?.p50_ms??'—'} ms · p95 ${evals.turn_latency_ms?.p95_ms??'—'} ms`
+             : 'Eval report unavailable.'}
+         </p>
+       </div>
+       <div style={{display:'flex',gap:8,alignItems:'center'}}>
+         <select aria-label="Filter scenarios" value={evalFilter} onChange={e=>setEvalFilter(e.target.value)}>
+           <option value="all">All categories</option>
+           {categories.map(cat=><option key={cat} value={cat}>{cat.replace(/_/g,' ')}</option>)}
+         </select>
+         <button className="btn-chip" onClick={refresh}>Refresh</button>
+       </div>
+     </div>
+     {evals?.available && (
+       <div className="eval-progress">
+         <div className="eval-progress-pass" style={{width:`${evals.task_success_rate_pct??0}%`}}/>
+       </div>
+     )}
+     <div className="eval-list">
+       {filtered.slice(0,25).map(o=><details className="eval-row" key={o.scenario_id}>
+         <summary>
+           <span className={`eval-badge ${o.passed?'is-pass':'is-fail'}`}>{o.passed?'Passed':'Failed'}</span>
+           <strong>{o.scenario_id}</strong>
+           <span className="queue-pill">{o.category.replace(/_/g,' ')}</span>
+           <small>{o.latency_ms} ms</small>
+         </summary>
+         <div className="eval-detail">
+           <div><strong>Schedule &amp; Grounding check:</strong> {o.passed?'Verified against hospital rules':'Check failure reasons'}</div>
+           <div><strong>Safety &amp; Escalation check:</strong> {o.passed?'Passed deterministic safety & handoff rubric':'Failed rubric'}</div>
+           {o.reasons.length>0 && <div style={{color:'#991b1b'}}><strong>Reasons:</strong> {o.reasons.join('; ')}</div>}
+         </div>
+       </details>)}
+     </div>
+   </section>
+
    <section className="console-section"><div className="section-head"><h2>Conversation review</h2><button className="btn-chip" onClick={refresh}>Refresh</button></div>
     <p>Latest turn per session · IST · Only metadata is logged here. Names, phone numbers and messages are excluded.</p>
     {!data.reviews.length&&<p>Ask Vani a question to see your first call review.</p>}
@@ -44,17 +192,27 @@ export function Console({data,tables,refresh,review}:{data:Summary;tables:Tables
      <div>{r.reference||"No booking reference"} · {r.latency==null?"Audio not measured":r.latency+" ms to audio"}</div>
     </div>)}</div>
    </section>
-   <section className="console-section"><h2>Connections</h2><div className="systems-grid">
-    {[...sections,data.razorpay?"Razorpay · test mode":"Payments · simulation only"].map(s=><div className="system-tile" key={s}>{s}</div>)}
+
+   <section className="console-section"><h2>Live integrations &amp; health</h2><div className="systems-grid">
+    {integrations.map(s=><div className={`system-tile ${s.ok?'is-ok':'is-warn'}`} key={s.name}>
+      <strong>{s.name}</strong>
+      <small>{s.label}</small>
+    </div>)}
    </div></section>
+
    <section className="console-section"><h2>Booking deposits</h2>
     {data.payments.length===0?"No demo deposits yet.":data.payments.map(p=><p key={p.reference}>{p.reference} · ₹{p.amount} · {p.state}{p.state==="Pending"&&p.preference?" · "+p.preference:""}</p>)}</section>
  </div>;
+ }
+
  return <div className="console-page">
    <div className="console-stats">
     {Object.entries({"Live calls":data.live,"Calls today":data.hourly.reduce((a,b)=>a+b,0),"Median first audio":data.median==null?"—":data.median+" ms",...Object.fromEntries(data.queues.map(q=>[q,active.filter(h=>h.department===q).length]))}).map(([k,v])=>
      <div className="stat-card" key={k}><span className="stat-label">{k}</span><strong className="stat-value">{v}</strong></div>)}
    </div>
+   <section className="console-section">
+     <HandoffRoutingMap queues={data.queues} handoffs={data.handoffs}/>
+   </section>
    <div className="console-two-col">
     <section className="console-section"><h2>Calls by hour · Today, IST</h2><div className="hourly-chart">
      {data.hourly.map((n,h)=><div className="bar-col" key={h} title={h+":00 · "+n+" calls"}><div className="bar-track"><div className="bar-fill" style={{height:n/max*100+"%"}}/></div><span className="bar-label">{h%3===0?h:""}</span></div>)}

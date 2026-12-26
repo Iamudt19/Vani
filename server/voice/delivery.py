@@ -76,9 +76,49 @@ def verify_service():
     return client.verify.v2.services(os.environ['TWILIO_VERIFY_SERVICE_SID'])
 
 
+_DIGIT_WORDS = {
+    'zero':'0','oh':'0','o':'0','शून्य':'0','जीरो':'0',
+    'one':'1','won':'1','एक':'1',
+    'two':'2','to':'2','too':'2','दो':'2',
+    'three':'3','तीन':'3',
+    'four':'4','for':'4','चार':'4',
+    'five':'5','पांच':'5','पाँच':'5',
+    'six':'6','छह':'6','छः':'6',
+    'seven':'7','सात':'7',
+    'eight':'8','आठ':'8',
+    'nine':'9','नौ':'9',
+}
+
+
+def spoken_digits(text):
+    """Extract digits from typed or voice-dictated OTP / mobile phrases."""
+    if not isinstance(text,str):return ''
+    direct=re.sub(r'\D','',text)
+    if len(direct)>=6:
+        return direct
+    tokens=re.findall(r'[a-zA-Z0-9\u0900-\u097F]+',text.lower())
+    out=[]
+    i=0
+    while i<len(tokens):
+        tok=tokens[i]
+        if tok in ('double','triple') and i+1<len(tokens):
+            count=2 if tok=='double' else 3
+            nxt=tokens[i+1]
+            if nxt.isdigit():
+                out.extend([nxt]*count);i+=2;continue
+            if nxt in _DIGIT_WORDS:
+                out.extend([_DIGIT_WORDS[nxt]]*count);i+=2;continue
+        if tok.isdigit():
+            out.append(tok)
+        elif tok in _DIGIT_WORDS:
+            out.append(_DIGIT_WORDS[tok])
+        i+=1
+    return ''.join(out)
+
+
 def approval(sid,q):
     """Check a pending challenge outside the SQLite write lock."""
-    digits=re.sub(r'\D','',q)
+    digits=spoken_digits(q)
     if len(digits)!=6 or not os.getenv('TWILIO_VERIFY_SERVICE_SID'):return
     with care.connect() as c:
         row=c.select('booking_calls', ['state'], where={'$and': [{'session': {'$eq': sid}}, {'expires': {'$gt': time.time()}}]}).fetchone()
@@ -95,7 +135,7 @@ def approval(sid,q):
 
 
 def check(c,sid,d,q,approved=None):
-    digits=re.sub(r'\D','',q)
+    digits=spoken_digits(q)
     if 'deadline' not in d:
         return not real(c,sid) and digits==d['code']
     if time.time()>=d['deadline'] or d['attempts']>=5:
@@ -202,6 +242,6 @@ def notify(sid,r,lang):
                         if getattr(exc,'code',None)==21608 else 'नंबर और ट्विलियो खाते की सेटिंग जाँचें।')
             r.update(step='mobile',reply=('SMS could not be sent. ' if en else 'एसएमएस नहीं भेजा गया। ')+reason)
             return
-        r['reply']='Check your SMS. Enter the six digit code on the keypad within five minutes.' if en else 'पाँच मिनट में एसएमएस का छह अंकों का कोड कीपैड पर डालें।'
+        r['reply']='Check your SMS. You can say the six-digit code out loud or type it on the keypad within five minutes.' if en else 'पाँच मिनट में एसएमएस का छह अंकों का कोड बोलें या कीपैड पर डालें।'
     elif not r.get('detour'):
         r['reply']='Please enter the valid SMS code or say resend code.' if en else 'सही कोड डालें या resend code बोलें।'

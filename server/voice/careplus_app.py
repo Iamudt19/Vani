@@ -23,6 +23,29 @@ if public and storage.backend() == 'mongodb':
 elif os.getenv('VANI_SKIP_STARTUP_SETUP') != '1':
     care.setup(); booking.setup(); desk.setup()
 runtime = SpeechRuntime(root, public=public)
+_response_cache = {}
+_cache_lock = threading.Lock()
+
+
+def cached_json(key, ttl, builder):
+    now = time.monotonic()
+    with _cache_lock:
+        entry = _response_cache.get(key)
+        if entry and entry[0] > now:
+            return entry[1]
+    value = builder()
+    with _cache_lock:
+        _response_cache[key] = (now + ttl, value)
+    return value
+
+
+def clear_cache(*keys):
+    with _cache_lock:
+        if not keys:
+            _response_cache.clear()
+        else:
+            for key in keys:
+                _response_cache.pop(key, None)
 
 
 def ready():
@@ -85,10 +108,12 @@ class Handler(BaseHTTPRequestHandler):
                 state.update(workflow=public_api.workflow(),revision=os.getenv('RENDER_GIT_COMMIT','')[:8])
             return self.payload(state,200 if state['ready'] else 503)
         if path=='/api/directory':
-            with care.connect(readonly=True) as c:
-                keys=['Hospital','Location','OPD days','OPD hours','Visitors','Emergency']
-                rows=c.select('hospital',['detail','value'],{'detail':{'$in':keys}}).fetchall()
-                return self.payload(dict(directory=dict(hospital=[['detail','value'],*rows])))
+            def load_directory():
+                with care.connect(readonly=True) as c:
+                    keys=['Hospital','Location','OPD days','OPD hours','Visitors','Emergency']
+                    rows=c.select('hospital',['detail','value'],{'detail':{'$in':keys}}).fetchall()
+                    return dict(directory=dict(hospital=[['detail','value'],*rows]))
+            return self.payload(cached_json('directory',30,load_directory))
         if public and path=='/api/queue-count' and not public_api.admin(self.headers):
             return self.payload({'count':0,'available':False})
         if public and not public_api.admin(self.headers):
@@ -106,27 +131,43 @@ class Handler(BaseHTTPRequestHandler):
                                      sampleRate=8000,extension='100',
                                      transfer='staff-summary-v1',receptionExtension='6002'))
         if path=='/api/storage':
-            with care.connect() as c:
-                collections=[dict(name=name,count=c.select(name,['count(*)']).fetchone()[0])
-                             for name in storage.SCHEMA if c.has_table(name)]
-            return self.payload(dict(database=os.getenv('MONGODB_DATABASE','vani') if storage.backend()=='mongodb' else care.db.name,
-                                     collections=collections))
+            def load_storage():
+                with care.connect(readonly=True) as c:
+                    collections=[dict(name=name,count=c.select(name,['count(*)']).fetchone()[0])
+                                 for name in storage.SCHEMA if c.has_table(name)]
+                return dict(database=os.getenv('MONGODB_DATABASE','vani') if storage.backend()=='mongodb' else care.db.name,
+                            collections=collections)
+            return self.payload(cached_json('storage',15,load_storage))
+        if path=='/api/evals':
+            def load_evals():
+                report_path=root.parents[1]/'Aman'/'server'/'eval'/'reports'/'eval_report.json'
+                if not report_path.is_file():
+                    return {'available':False,'outcomes':[]}
+                data=json.loads(report_path.read_text(encoding='utf-8'))
+                data['available']=True
+                return data
+            try:
+                return self.payload(cached_json('evals',60,load_evals))
+            except (OSError,ValueError):
+                return self.payload({'available':False,'outcomes':[]},500)
         if path=='/api/queue-count':
-            with care.connect() as c:
-                return self.payload(dict(count=c.select('desk_handoffs', ['count(*)'], where={'status': {'$ne': 'Resolved'}}).fetchone()[0]))
+            def load_count():
+                with care.connect(readonly=True) as c:
+                    return dict(count=c.select('desk_handoffs', ['count(*)'], where={'status': {'$ne': 'Resolved'}}).fetchone()[0])
+            return self.payload(cached_json('queue_count',10,load_count))
         if path in ('/api/records','/api/desk'):
-            with care.connect() as c:
-                c.execute('BEGIN IMMEDIATE')
-                booking.expire(c)
-                data=booking.records(c)
-                if path=='/api/desk':
-                    now=booking.stamp()
-                    timeline=booking.schedule(c)+list(services.events(c,now))
-                    reminders.sync(c,now)
-                    reminders.reception(c,timeline)
-                    data=dict(console=desk.console(c),tables=data, schedule=sorted(timeline,key=lambda r:r['arrival']), now=now,
-                              waitlist=waitlist.snapshot(c))
-            return self.payload(data)
+            def load_desk():
+                with care.connect(readonly=True) as c:
+                    data=booking.records(c)
+                    if path=='/api/desk':
+                        now=booking.stamp()
+                        timeline=booking.schedule(c)+list(services.events(c,now))
+                        reminders.reception(c,timeline)
+                        data=dict(console=desk.console(c),tables=data,
+                                  schedule=sorted(timeline,key=lambda r:r['arrival']),
+                                  now=now,waitlist=waitlist.snapshot(c))
+                    return data
+            return self.payload(cached_json(path,4,load_desk))
         file=(web/('index.html' if path=='/' else path.lstrip('/'))).resolve()
         if not file.is_relative_to(web) or not file.is_file():
             return self.send_error(404)
@@ -227,7 +268,9 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     return self.payload(dict(error=str(exc)),400)
             if self.path=='/api/manual':
-                return self.payload(dict(message=desk.manual(data)))
+                result_msg=desk.manual(data)
+                clear_cache('/api/desk','/api/records','queue_count')
+                return self.payload(dict(message=result_msg))
             if self.path=='/api/waitlist':
                 try:
                     return self.payload(waitlist.action(data))
@@ -260,8 +303,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload({})
             if self.path=='/api/staff':
                 if data.get('action')=='Send reminder':
-                    return self.payload(dict(message=reminders.send_now(data['id'])))
-                return self.payload(dict(message=booking.staff(data['action'],data['id'],data.get('time'))))
+                    result_msg=reminders.send_now(data['id'])
+                else:
+                    result_msg=booking.staff(data['action'],data['id'],data.get('time'))
+                clear_cache('/api/desk','/api/records','queue_count')
+                return self.payload(dict(message=result_msg))
             if self.path=='/api/ask':
                 q=data['question']
                 topic=data.get('topic','')

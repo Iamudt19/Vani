@@ -33,10 +33,16 @@ def sms_configured():
             bool(os.getenv('TWILIO_VERIFY_SERVICE_SID') or os.getenv('TWILIO_PHONE_NUMBER')))
 
 
+def is_after_hours():
+    """CarePlus OPD runs Mon-Sat, 08:00-20:00 IST by default."""
+    now = care.now()
+    return now.weekday() == 6 or now.hour < 8 or now.hour >= 20
+
+
 def capabilities():
     return dict(workflow=workflow(), bookingEnabled=workflow() == 'booking',
                 smsConfigured=bool(sms_configured()), emailConfigured=payment_email.configured(),
-                paymentsConfigured=checkout.enabled())
+                paymentsConfigured=checkout.enabled(), afterHours=is_after_hours())
 
 
 def validate_config():
@@ -119,6 +125,53 @@ def normalize_bed(text, previous=''):
     return text
 
 
+def caller_booking_answer(sid, clean, lang='en'):
+    """Answer questions about the current caller's own booking (strictly session-scoped)."""
+    ref = services.reference(clean)
+    asking = bool(re.search(
+        r'\b(when can i come|when do i come|when should i come|what time is my|when is my|'
+        r'check my booking|my booking|booking status|booking details|my reservation|'
+        r'confirm my booking|i have a booking|where do i come|which bed|my room)\b|'
+        r'मेरी बुकिंग|कब आना',
+        clean,
+    ))
+    if not asking and not ref:
+        return None
+    owner = desk.token(sid)
+    with care.connect(readonly=True) as c:
+        if ref:
+            row = c.select('desk_payments', ['reference', 'amount', 'state', 'preference'],
+                           {'token': owner, 'reference': ref}).fetchone()
+        else:
+            row = c.select('desk_payments', ['reference', 'amount', 'state', 'preference'],
+                           {'token': owner}, order=[('_order', -1)], limit=1).fetchone()
+        if not row:
+            return None
+        bref, amount, pstate, pref = row
+        active = services.existing(c, bref, include_holds=True)
+    if not active:
+        return booking.result(
+            f'Booking {bref} is no longer active. Please contact reception or make a new booking.'
+            if lang == 'en' else f'बुकिंग {bref} अब सक्रिय नहीं है।'
+        )
+    when_str = booking.display(active['original'])
+    resource = active.get('resource') or ''
+    svc = active.get('service') or 'Booking'
+    status_note = (
+        f'Your {amount} rupee deposit is verified.'
+        if pstate in ('Test paid', 'Paid')
+        else 'You chose to pay at reception.'
+        if pref == 'Reception'
+        else 'Payment is still pending.'
+    )
+    if lang == 'en':
+        text = f'Your {svc.lower()} booking {bref} ({resource}) is scheduled for {when_str} IST. {status_note}'
+    else:
+        text = f'आपकी {svc} बुकिंग {bref} ({resource}) {when_str} IST के लिए तय है।'
+    return booking.result(text, booking=bref if pstate in ('Test paid', 'Paid') else None,
+                          state=active.get('status', 'Confirmed'))
+
+
 def answer(sid, question, previous='', lang='en', mailbox=None):
     """Use persisted local booking rules without the unsafe free-form staff path."""
     question = normalize_bed(question, previous)
@@ -153,7 +206,8 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
     # For example, "What email should I use?" must not leave the email step.
     if not draft:
         payment = (payment_email.route(desk.token(sid), question, lang, sid) or
-                   desk.payment_question(sid, question, lang))
+                   desk.payment_question(sid, question, lang) or
+                   caller_booking_answer(sid, clean, lang))
         if payment:
             payment['demo'] = os.getenv('VANI_DEMO_MODE') == 'true'
             with care.connect(readonly=True) as c:

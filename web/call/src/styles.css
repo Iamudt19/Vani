@@ -535,6 +535,59 @@ button:disabled {
   background: rgba(250, 250, 252, 0.65);
 }
 
+.flow-stepper {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.flow-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(241, 245, 249, 0.85);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  color: #64748b;
+  font-size: 0.76rem;
+}
+
+.flow-step span {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.flow-step.is-active {
+  background: #1f1630;
+  color: #ffffff;
+  border-color: #1f1630;
+}
+
+.flow-step.is-done {
+  background: #dcf7ed;
+  color: #085f50;
+  border-color: #86efac;
+}
+
+.context-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.context-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
 .placeholder {
   color: #52525b;
   margin: auto;

@@ -478,10 +478,10 @@ def process_event(data):
 
 def watch():
     """Process leased jobs while this service instance is awake."""
+    import logging
     while True:
         time.sleep(10)
         try:
             durable_jobs.run_once()
-        except Exception:
-            import logging
-            logging.warning('Payment worker temporarily unavailable')
+        except Exception as error:
+            logging.warning('Payment worker temporarily unavailable (%s)', type(error).__name__)

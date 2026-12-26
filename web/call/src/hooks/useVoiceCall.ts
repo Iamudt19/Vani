@@ -7,6 +7,7 @@ export type CallStatus = "idle" | "connecting" | "active" | "escalated" | "ended
 
 export interface TranscriptItem {
   card?:{title:string;detail:string;kind:string};
+  tags?:string[];
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
@@ -370,8 +371,8 @@ export function useVoiceCall(){
     };
     try{r.start();setActive(true)}catch{pause();error('Use text or retry the microphone.')}
   }
-  function message(role:TranscriptItem['role'],text:string,card?:TranscriptItem['card'],safety=false){
-    setLog(items=>[...items,{id:crypto.randomUUID(),role,text,card,safety,ts:Date.now()}]);
+  function message(role:TranscriptItem['role'],text:string,card?:TranscriptItem['card'],safety=false,tags?:string[]){
+    setLog(items=>[...items,{id:crypto.randomUUID(),role,text,card,safety,tags,ts:Date.now()}]);
   }
   function finish(){
     quiet();busy.current=false;listen();
@@ -508,10 +509,12 @@ export function useVoiceCall(){
           setPaymentNote('');
           setDeposit(result.deposit?{reference:result.booking,amount:result.deposit,razorpay:result.razorpay,link:result.link}:null);
         }
-        const card=result.booking?{title:result.booking,detail:result.state,kind:'confirmed'}:
-          result.handoff?{title:result.handoff,detail:result.department,kind:'handoff'}:
+        const card=result.booking?{title:result.booking,detail:`${result.state} · Confirmation queued`,kind:'confirmed'}:
+          result.link?{title:'Payment link ready',detail:result.deliveryState==='queued'?'Queued via Email / SMS':'Open on screen or check status',kind:'confirmed'}:
+          result.handoff?{title:`Transferred to ${result.department}`,detail:`${result.handoff} · Summary of the call attached`,kind:'handoff'}:
           result.holdUntil?{title:'Temporary hold',detail:'Expires '+new Date(result.holdUntil*1000).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})+' IST',kind:'hold'}:undefined;
-        lastReply.current=text;message('assistant',text,card,result.safety);
+        const tags=[...(result.verified?['Caller verified']:[]),...(Array.isArray(result.context)?result.context.filter(Boolean):[])].slice(0,4);
+        lastReply.current=text;message('assistant',text,card,result.safety,tags);
         if(import.meta.env.DEV)void refreshJudgeProof();
         const ms=Math.round(performance.now()-start);
         proof(p=>({...p,scheduling_adapter:'CarePlus '+(result.storage??'database'),booking_ref:result.booking??text.match(/A\d+|bed number \d+ for you/i)?.[0]??p.booking_ref,

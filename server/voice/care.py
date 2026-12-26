@@ -1,5 +1,5 @@
 import datetime as dt
-import json, re, sqlite3, urllib.request
+import json, os, re, sqlite3, urllib.request
 from contextlib import nullcontext
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -73,6 +73,8 @@ def records(c):
     return data
 
 def lookup(q):
+    if (os.getenv('RENDER') or os.getenv('PORT')) and os.getenv('VANI_OLLAMA_ENABLED','false').lower()!='true':
+        return 'unknown'
     choices=['identity','beds','free','used','doctors','hospital','nurses','patients','appointments','departments','services','unknown']
     body=dict(model='qwen3:1.7b',think=False,stream=False,options={'temperature':0,'num_ctx':2048},
               prompt='Classify only the caller’s request. identity means which hospital they reached. free means space for a patient or vacant beds. used means occupied beds. For unrelated speech or unclear requests choose unknown. Question: '+q,

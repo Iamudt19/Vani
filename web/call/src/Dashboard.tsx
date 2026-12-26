@@ -39,7 +39,7 @@ export default function Dashboard({view}:{view:string}){
       }catch{
         if(!controller.signal.aborted)setOffline(true);
       }finally{
-        if(!controller.signal.aborted)timer=window.setTimeout(load,5000);
+        if(!controller.signal.aborted)timer=window.setTimeout(load,15000);
       }
     }
     void load();
