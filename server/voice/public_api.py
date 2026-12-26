@@ -296,23 +296,48 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
         result = booking.turn(sid, question, previous, lang, readonly=True, draft_loaded=True, draft_row=draft)
         if not demo:
             delivery.notify(sid, result, lang)
-    # Hybrid NLU fallback: only invoke Gemini Flash when deterministic rules
-    # couldn't understand a natural/paraphrased request (zero latency on known commands).
-    if (not draft and result and str(result.get('reply') or '').startswith(('I could not find', 'I can help with hospital'))):
+    # Context-aware Gemini NLU fallback: handles natural paraphrases, indirect
+    # answers, and side questions mid-booking without forcing scripted keywords.
+    reply_text = str((result or {}).get('reply') or '')
+    needs_nlu = (
+        reply_text.startswith((
+            'I could not find',
+            'I can help with hospital',
+            "I didn't catch",
+            'I didn’t catch',
+            'Please repeat',
+            'Please give a valid',
+            'Please provide an age',
+            'Number not accepted',
+            'Unavailable.',
+        ))
+        or (draft and result and result.get('step') == json.loads(draft[0]).get('step'))
+    )
+    if needs_nlu:
         import gemini_router
         if gemini_router.configured():
-            parsed = gemini_router.route_intent(question)
-            if parsed and parsed['intent'] == 'emergency':
+            d_obj = json.loads(draft[0]) if draft else {}
+            d_step = d_obj.get('step', '')
+            d_svc = d_obj.get('service', 'Bed' if d_obj else '')
+            d_prompt = d_obj.get('prompt', '')
+            parsed = gemini_router.route_intent(question, step=d_step, service=d_svc, prompt=d_prompt)
+            if parsed and parsed['action'] == 'emergency':
                 result = booking.result(
                     'For a possible emergency, contact local emergency services immediately. '
                     'This assistant cannot diagnose, provide emergency treatment or dispatch help.',
                     safety=True,
                 )
+            elif parsed and parsed['action'] == 'side_question':
+                with care.connect(readonly=True) as c_side:
+                    info_res = care.answer(parsed['normalized_query'], previous, readonly=True, connection=c_side, public=True)
+                follow = f" Back to your booking: {d_prompt}" if d_prompt else ''
+                result = booking.result(str(info_res.get('reply') or '') + follow,
+                                        step=d_step, service=d_svc or info_res.get('topic', ''))
             elif parsed and parsed['normalized_query'].lower() != question.lower():
-                nq = parsed['normalized_query']
-                retry = desk.route(sid, nq, 'en', draft_loaded=True, draft_row=None)
+                nq = 'confirm' if parsed['action'] == 'confirm' else ('cancel' if parsed['action'] == 'cancel' else parsed['normalized_query'])
+                retry = desk.route(sid, nq, 'en', draft_loaded=True, draft_row=draft)
                 if not retry:
-                    retry = booking.turn(sid, nq, previous, 'en', readonly=True, draft_loaded=True, draft_row=None)
+                    retry = booking.turn(sid, nq, previous, 'en', readonly=True, draft_loaded=True, draft_row=draft)
                     if not demo:
                         delivery.notify(sid, retry, 'en')
                 if retry and not str(retry.get('reply') or '').startswith(('I could not find', 'I can help with hospital')):
