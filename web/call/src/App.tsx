@@ -14,8 +14,8 @@ import { useVoiceCall } from "./hooks/useVoiceCall";
 
 export function App() {
   const {
-    emailPreview,activeVoice,context,deposit,verifiedBookings,afterHours,paymentNote,pay,smsEnabled,mobileSuffix,requestSmsCode,
-    playing,barge,toggleBarge,hint,interrupt,lang, changeLanguage, service, waiting, step, holdUntil, voice, setVoice, speed, setSpeed, sessionId,
+    emailPreview,deposit,verifiedBookings,afterHours,paymentNote,pay,smsEnabled,mobileSuffix,requestSmsCode,
+    playing,hint,interrupt,lang, changeLanguage, service, waiting, step, holdUntil,
     status,connectionNote,
     micActive,
     micMuted,
@@ -27,7 +27,6 @@ export function App() {
     verifiedName,
     verifyError,
     refreshJudgeProof,
-    providerInfo,
     startCall,
     endCall,
     toggleMicMute,
@@ -35,7 +34,7 @@ export function App() {
     talkToPerson,
     sendTextTurn,
     submitKeypadOtp,
-    browserVoice,browserVoiceSupported,toggleBrowserVoice,micWaveform,micWaveformReady,
+    micWaveform,micWaveformReady,
   } = useVoiceCall();
 
   const [draft, setDraft] = useState("");
@@ -83,11 +82,6 @@ export function App() {
   const [intro,showIntro]=useState(()=>route()==='call'&&!matchMedia('(prefers-reduced-motion: reduce)').matches);
   const closeIntro=React.useCallback(()=>showIntro(false),[]);
   const [pending,setPending]=useState(0);
-  function previewVoice(){
-    if(!isLive)return;
-    const greeting=lang==='en'?'Welcome to CarePlus Hospital.':'केयर प्लस अस्पताल में आपका स्वागत है।';
-    void sendTextTurn([...transcripts].reverse().find(t=>t.role==='assistant')?.text??greeting,lang,true);
-  }
   React.useEffect(()=>{
     const change=()=>setTab(route());window.addEventListener('popstate',change);
     const count=async()=>{try{const r=await fetch('/api/queue-count');if(r.ok)setPending((await r.json()).count)}catch{}};
@@ -113,7 +107,11 @@ export function App() {
       <header className="topbar">
         <div className="brand-block">
           <VaniLogo variant="header" isLive={isLive} speaking={playing||speaking} onClick={()=>showIntro(true)} title="Replay Vani intro"/>
-          <p className="subtitle">CarePlus Hospital · <strong>{status}</strong> · {sessionId} · {providerInfo.tts} ({activeVoice}){afterHours&&<span className="queue-pill" style={{marginLeft:8,background:'#fef3c7',color:'#92400e'}}>After-hours mode</span>}</p>
+          <p className="subtitle">
+            CarePlus Hospital · Patna
+            {isLive&&<span className="queue-pill" style={{marginLeft:8,background:'#dcf7ed',color:'#085f50'}}>Live</span>}
+            {afterHours&&<span className="queue-pill" style={{marginLeft:8,background:'#fef3c7',color:'#92400e'}}>After-hours</span>}
+          </p>
         </div>
         <div className="mode-toggle workspace" aria-label="Workspace">
            {[["call",isLive?"Voice Call · Live":"Voice Call"],["live","Live Calls"],["console","Console ("+pending+")"],["reception","Reception"],["review","Quality"],["","Database"],["architecture","Architecture"]].map(([key,title])=>
@@ -196,36 +194,20 @@ export function App() {
           </div>
 
 
-          <div className="voice-bar">
-            <label className="voice-field">Voice
-             <select aria-label="Voice" value={lang==="en"?voice:voice==="am_michael"?voice:"af_heart"} onChange={e=>setVoice(e.target.value)}>
-              <option value="af_heart">{lang==="en"?"Heart · Female":"Ananya · Hindi"}</option>
-              <option value="am_michael">{lang==="en"?"Michael · Male":"Omega · Hindi"}</option>
-              {lang==="en"&&<><option value="soft_warm">Vani · Soft Warm</option><option value="af_nicole">Nicole · Whisper Soft</option><option value="af_bella">Bella · Gentle</option><option value="af_sarah">Sarah · Calm</option></>}
-             </select>
-            </label>
-            <label className="voice-field">Pace<select aria-label="Speed" value={speed} onChange={e=>setSpeed(Number(e.target.value))}>
-              {[.8,.85,.9,1].map(n=><option key={n} value={n}>{n}×</option>)}</select></label>
-            <button className="btn-chip" disabled={waiting||connecting||!isLive} title={isLive?'Replay the last reply':'Start a call, then choose Replay to hear the selected voice.'} onClick={previewVoice}>{isLive?'Replay':'Start call for voice'}</button>
-            <label><input type="checkbox" checked={barge} onChange={toggleBarge}/> Voice interruptions</label>
-            {browserVoiceSupported&&<label><input type="checkbox" disabled={!isLive} checked={browserVoice} onChange={toggleBrowserVoice}/> Browser voice (may process text online)</label>}
-          </div>
-          {context.length>0&&<div className="context-strip">{context.map((c,i)=><span className="context-chip" key={i}>{c}</span>)}</div>}
-          {step==="checkout" && <div className="email-review" role="status"><strong>Choose payment</strong><button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("pay online")}>Email payment link</button><button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("pay at reception")}>Pay at reception</button></div>}
+          {step==="checkout" && <div className="email-review" role="status"><strong>Choose payment</strong><button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("email")}>Email link</button><button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("sms")}>SMS link</button><button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("both")}>Both</button><button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("pay at reception")}>Pay at reception</button></div>}
           {step==="payment-choice" && <div className="email-review" role="status">
-            <strong>Booking confirmed. How would you like to receive the payment link?</strong>
-            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Email me the link")}>Email link (Gmail)</button>
-            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("SMS link")}>SMS link (Twilio)</button>
-            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Send by both email and SMS")}>Both (Email + SMS)</button>
-            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Pay at reception")}>Pay at reception</button>
+            <strong>How would you like to receive the payment link?</strong>
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("email")}>Email</button>
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("sms")}>SMS</button>
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("both")}>Both</button>
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("pay at reception")}>Pay at reception</button>
           </div>}
           {step.startsWith("email") && <div className="email-review" role="status">
-            <strong>{emailPreview?"Confirm your email address":"Which email should receive your booking messages?"}</strong>
+            <strong>{emailPreview?"Confirm email address":"Enter email address"}</strong>
             {emailPreview && <><div>{emailPreview}</div>
               <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("yes")}>Confirm email</button>
-              <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("yes with feedback")}>Confirm and request feedback after the call</button>
-              <button className="btn-chip" disabled={waiting} onClick={()=>{setDraft(emailPreview);void sendTextTurn("change email")}}>Edit address</button></>}
-            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("cancel")}>Cancel request</button>
+              <button className="btn-chip" disabled={waiting} onClick={()=>{setDraft(emailPreview);void sendTextTurn("change email")}}>Edit</button></>}
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("cancel")}>Cancel</button>
           </div>}
           {step && step!=="checkout" && step!=="payment-choice" && !step.startsWith("email") && <div role="status" style={{background:"#e6f6f3",padding:12,borderRadius:10}}>
             <strong>{service} booking · {step==="otp"?"Verify mobile":step}</strong>
@@ -253,7 +235,7 @@ export function App() {
           <div ref={transcriptRef} className="transcript-box">
             {transcripts.length === 0 ? (
               <p className="placeholder">
-                Demo hospital. No real ambulance dispatch. {smsEnabled?"Use your own mobile for SMS.":"SMS is simulated."} Click <strong>Start Voice Call</strong> and speak into your mic, type below, or click a Journey button.
+                Tap <strong>Start Voice Call</strong> and speak or type below.
               </p>
             ) : (
               transcripts.map((t) => (
@@ -304,7 +286,7 @@ export function App() {
           <div className="phone-frame">
             <div className="phone-notch" />
             <div className="phone-header">
-              <span>Caller Phone (Out-of-Band)</span>
+              <span>Caller Verification</span>
               <span style={{ fontSize: "0.72rem", color: verifiedName ? "#34d399" : "#94a3b8" }}>
                 {verifiedName ? `Verified: ${verifiedName}` : "Unverified"}
               </span>
