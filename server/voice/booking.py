@@ -230,7 +230,7 @@ def quantity(q,field):
         q=re.sub(r'\s+(?:days?|nights?)$','',q)
     return language.number(q)
 
-def turn(sid,question,previous,lang='en',*,readonly=False,public=False,draft_loaded=False,draft_row=None):
+def turn(sid,question,previous,lang='en',*,readonly=False,public=False,draft_loaded=False,draft_row=None,slots=None):
     import language
     if draft_loaded:
         row=draft_row
@@ -270,13 +270,13 @@ def turn(sid,question,previous,lang='en',*,readonly=False,public=False,draft_loa
         clean=language.normalize(question,step)
     elif lang!='en' and step in ('age','mobile','otp') and not info:
         clean=language.normalize(question,step)
-    r=process_turn(sid,clean,previous,lang,info,readonly=readonly or public,public=public)
+    r=process_turn(sid,clean,previous,lang,info,readonly=readonly or public,public=public,slots=slots)
     if r.pop('localized',False):
         r['detour']=True
         return r
     return language.translate(r,lang)
 
-def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,public=False):
+def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,public=False,slots=None):
     q=' '.join(question.lower().translate(str.maketrans('','',',!?')).split()).replace('i c u','icu')
     q=re.sub(r'(?<!\d)\.|\.(?!\d)','',q)
     words='zero one two three four five six seven eight nine ten eleven twelve'.split()
@@ -315,13 +315,58 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
             if reply:return reply
         if d or (re.search(r'\b(book|reserve|need|want|booking)\b',q) and re.search(r'\b(bed|room)\b',q) and not re.search(r"\b(cancel|not|never|don't|dont)\b",q)):
             if not sid: return result('Start a voice call to book a bed.')
-            return advance(c,sid,d or {'step':'type'},q,approved)
+            return advance(c,sid,d or {'step':'type'},q,approved,slots=slots)
     r=care.transact(mutate)
     if r is not None:return r
     return care.answer(question,previous,readonly=readonly or public,public=readonly or public)
 
+def _extract_bed_slots(q, hinted=None):
+    """Extract multiple bed-booking fields from a single natural utterance."""
+    out={}
+    hinted=hinted if isinstance(hinted,dict) else {}
+    kind=next((k for k in KINDS if re.search(r'\b'+k.lower()+r'\b',q)),None)
+    if not kind and isinstance(hinted.get('kind'),str):
+        hk=hinted['kind'].strip().lower()
+        kind=next((k for k in KINDS if k.lower()==hk),None)
+    if kind:
+        out['kind']=kind
+    # Arrival time/date (supports "for tomorrow at 10 am", "right now", "starting today 5 pm")
+    arr=parse_arrival(q)
+    if arr is None and re.search(r'\b(now|immediately|right now|as soon as possible)\b',q):
+        arr=stamp()
+    if arr is None and isinstance(hinted.get('arrival'),str) and hinted['arrival'].strip():
+        arr=parse_arrival(hinted['arrival'].strip().lower())
+    if arr is not None:
+        out['arrival']=arr
+    # Number of days ("for 3 days", "2 nights", "a couple of nights", "one day")
+    dm=re.search(r'\b(?:for\s+)?(\d{1,2})\s+(?:days?|nights?)\b',q)
+    if dm and 1<=int(dm[1])<=30:
+        out['days']=int(dm[1])
+    elif 'couple of nights' in q or 'couple of days' in q:
+        out['days']=2
+    elif isinstance(hinted.get('days'),(int,float)) and 1<=int(hinted['days'])<=30:
+        out['days']=int(hinted['days'])
+    # Age ("age 32", "32 years old", "25 yrs")
+    am=re.search(r'\b(?:age(?: is)?\s+(\d{1,3})|(\d{1,3})\s+(?:years?|yrs?)\s*old)\b',q)
+    if am:
+        val=int(am[1] or am[2])
+        if 0<=val<=120:
+            out['age']=val
+    elif isinstance(hinted.get('age'),(int,float)) and 0<=int(hinted['age'])<=120:
+        out['age']=int(hinted['age'])
+    # Patient name when explicitly stated alongside other info
+    nm=re.search(r"\b(?:patient(?:'s|s)? name is|name is|for patient)\s+([a-z\u0900-\u097f][a-z\u0900-\u097f '-]{1,40})",q)
+    if nm:
+        cand=re.split(r'\b(?:age|for|from|tomorrow|today|starting|\d)\b',nm[1],1)[0].strip()
+        if 2<=len(cand)<=50:
+            out['name']=cand.title()
+    elif isinstance(hinted.get('name'),str) and 2<=len(hinted['name'].strip())<=50:
+        out['name']=hinted['name'].strip().title()
+    return out
+
+
 def _available_summary(c, *, exclude=None, start=None, end=None):
-    """Return (available_list, full_list) across KINDS using only 2 DB queries."""
+    """Return (available_types, full_types) across KINDS WITHOUT exposing exact counts."""
     t=stamp()
     if start is not None and end is not None:
         blocked={row[0] for row in c.select('bookings',['bed'],{
@@ -334,12 +379,12 @@ def _available_summary(c, *, exclude=None, start=None, end=None):
     for key,typ,status in c.select('beds',['id','type','status'],order=[('id',1)]):
         if typ in counts and status=='Vacant' and key not in blocked:
             counts[typ]+=1
-    avail=[f'{k} ({counts[k]})' for k in KINDS if k!=exclude and counts[k]>0]
+    avail=[k for k in KINDS if k!=exclude and counts[k]>0]
     full=[k for k in KINDS if k!=exclude and counts[k]==0]
     return avail,full
 
 
-def advance(c,sid,d,q,approved=None):
+def advance(c,sid,d,q,approved=None,*,slots=None):
     def ask(prefix='',**extra):
         text=conversation.remember(d,prefix+prompt(d))
         c.insert('booking_calls', {'session': sid, 'state': json.dumps(d), 'expires': d.get('expires',stamp()+TTL)}, replace=True)
@@ -348,20 +393,67 @@ def advance(c,sid,d,q,approved=None):
     if re.fullmatch(r'(please )?(cancel|stop|never mind|nevermind|no|no thanks)( (my |the |this )?(reservation|booking|it|please))?',q):
         cancel(c,sid)
         return result('Booking cancelled. No bed is held.')
-    kind=next((k for k in KINDS if re.search(r'\b'+k.lower()+r'\b',q)),None)
+    extracted=_extract_bed_slots(q,slots)
+    kind=extracted.get('kind')
+    # Handle natural multi-slot requests (e.g. "book a general bed for tomorrow at 10 AM").
+    if step in ('type','arrival','days','name','age') and not (kind and 'id' in d and re.search('switch|change|instead',q)):
+        if len(extracted)>=2 or (step=='type' and extracted):
+            notes=[]
+            if not d.get('kind') and extracted.get('kind'):
+                d['kind']=extracted['kind']
+                rate_row=c.select('beds',['daily'],where={'type':{'$eq':d['kind']}}).fetchone()
+                if not rate_row:
+                    d.pop('kind',None)
+                else:
+                    rate=rate_row[0]
+                    available=any(r[4]=='Vacant' for r in beds(c,d['kind']))
+                    if available:
+                        notes.append(f"{d['kind']} costs {rate} rupees per day.")
+                    else:
+                        avail,_=_available_summary(c,exclude=d['kind'])
+                        alt=f" Only {', '.join(avail)} available right now." if avail else ' No other bed types are free right now.'
+                        notes.append(f"All {d['kind']} beds are full right now.{alt}")
+            if not d.get('arrival') and extracted.get('arrival'):
+                d['arrival']=extracted['arrival']
+                d.pop('arrival_date',None)
+                notes.append(f"Arrival {display(d['arrival'])}.")
+            if not d.get('days') and extracted.get('days'):
+                d['days']=extracted['days']
+                notes.append(f"For {d['days']} day{'s' if d['days']!=1 else ''}.")
+            if d.get('kind') and d.get('arrival') and d.get('days') and not d.get('id'):
+                if not allocate(c,sid,d):
+                    full_kind=d['kind']
+                    days_val=d['days']
+                    d.pop('kind',None);d.pop('days',None)
+                    avail,_=_available_summary(c,exclude=full_kind,start=d['arrival'],end=d['arrival']+days_val*86400)
+                    alt=f" Only {', '.join(avail)} available for those dates." if avail else ' No other bed types are available for those dates.'
+                    d['step']='type'
+                    return ask(f'All {full_kind} beds are full for that period.{alt} ')
+                notes.append(f"Bed {d['bed']} held for 10 min ({d['total']} rupees).")
+            if not d.get('name') and extracted.get('name'):
+                d['name']=extracted['name']
+            if d.get('age') is None and extracted.get('age') is not None:
+                d['age']=extracted['age']
+            # Advance to the first genuinely missing required field.
+            for field,target in (('kind','type'),('arrival','arrival'),('days','days'),('name','name'),('age','age')):
+                if d.get(field) is None:
+                    d['step']=target
+                    return ask((' '.join(notes)+' ') if notes else '')
+            d['step']='mobile'
+            return ask((' '.join(notes)+' ') if notes else '')
     if step=='type' or (kind and re.search('switch|change|instead|bed|room',q)):
         if not kind:
             avail,full=_available_summary(c)
             if not avail:
                 return ask('All beds are full right now. For a future stay, choose a type. ')
             if full:
-                return ask(f"{', '.join(full)} beds are full right now. Available now: {', '.join(avail)}. ")
-            return ask(f"Available now: {', '.join(avail)}. ")
+                return ask(f"{', '.join(full)} beds are full right now. Only {', '.join(avail)} available. ")
+            return ask(f"{', '.join(avail)} beds are available. ")
         if 'id' in d:
             changed=dict(d,kind=kind)
             if not allocate(c,sid,changed):
                 avail,_=_available_summary(c,exclude=kind,start=d['arrival'],end=d['arrival']+d['days']*86400)
-                alt=f" Available for your stay: {', '.join(avail)}." if avail else ' No other bed types are available for those dates.'
+                alt=f" Only {', '.join(avail)} available for your stay." if avail else ' No other bed types are available for those dates.'
                 return ask(f'{kind} beds are full for your dates.{alt} Your original hold remains. ')
             d.update(changed)
             return ask(f"Switched to {kind} for {d['total']} rupees. ")
@@ -371,9 +463,9 @@ def advance(c,sid,d,q,approved=None):
             d['step']='type'
             return ask(f'No {kind} beds are listed. ')
         rate=rate_row[0]
-        available=sum(r[4]=='Vacant' for r in beds(c,kind))
+        available=any(r[4]=='Vacant' for r in beds(c,kind))
         if available:
-            availability=f'{available} available now. I’ll check your full stay once I have the dates.'
+            availability='Available now.'
         else:
             avail,_=_available_summary(c,exclude=kind)
             alt=f" Only {', '.join(avail)} available right now." if avail else ' No other beds are free right now.'

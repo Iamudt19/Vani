@@ -353,7 +353,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
                 nq = 'confirm' if parsed['action'] == 'confirm' else ('cancel' if parsed['action'] == 'cancel' else parsed['normalized_query'])
                 retry = desk.route(sid, nq, 'en', draft_loaded=True, draft_row=draft)
                 if not retry:
-                    retry = booking.turn(sid, nq, previous, 'en', readonly=True, draft_loaded=True, draft_row=draft)
+                    retry = booking.turn(sid, nq, previous, 'en', readonly=True, draft_loaded=True, draft_row=draft, slots=parsed.get('slots'))
                     if not demo:
                         delivery.notify(sid, retry, 'en')
                 if retry and not str(retry.get('reply') or '').startswith(('I could not find', 'I can help with hospital')):

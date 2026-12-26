@@ -25,24 +25,26 @@ _http = requests.Session()
 _SYSTEM_PROMPT = (
     'You are the natural-language understanding layer for CarePlus Hospital (Patna, India) AI frontdesk. '
     'Understand what the caller actually means given the current step and last question — do NOT require scripted keywords. '
+    'Extract ALL booking details mentioned in the utterance even if not asked yet. '
     'Output ONLY strict JSON:\n'
     '{\n'
     '  "action": "answer_step|side_question|new_intent|confirm|cancel|emergency",\n'
     '  "intent": "info|book|reschedule|cancel|lookup|payment|staff|emergency|unknown",\n'
     '  "normalized_query": "concise clean English value or question for the hospital system",\n'
     '  "service": "Bed|Doctor|Lab|Ambulance|General|null",\n'
-    '  "lang": "en|hi|hinglish"\n'
+    '  "lang": "en|hi|hinglish",\n'
+    '  "slots": {"kind":"General|Private|ICU|Emergency|null","arrival":"e.g. tomorrow at 10 AM or now or null","days":null,"name":null,"age":null}\n'
     '}\n'
     'Rules:\n'
-    '- If step="type" and user says "regular one is fine" -> {"action":"answer_step","intent":"book","normalized_query":"general","service":"Bed","lang":"en"}.\n'
-    '- If step="age" and user says "he just turned twenty five" -> {"action":"answer_step","intent":"book","normalized_query":"25","service":"Bed","lang":"en"}.\n'
-    '- If step="arrival" and user says "I will come tomorrow morning around 10" -> {"action":"answer_step","intent":"book","normalized_query":"tomorrow at 10 AM","service":"Bed","lang":"en"}.\n'
-    '- If step="days" and user says "just for a couple of nights" -> {"action":"answer_step","intent":"book","normalized_query":"2 days","service":"Bed","lang":"en"}.\n'
+    '- "I want to book a bed for tomorrow at 10 am in general" -> slots:{"kind":"General","arrival":"tomorrow at 10 AM","days":null,"name":null,"age":null}, intent:"book", service:"Bed".\n'
+    '- "my dad needs a regular room for a couple of nights starting tomorrow morning" -> slots:{"kind":"General","arrival":"tomorrow at 9 AM","days":2,"name":null,"age":null}.\n'
+    '- If step="type" and user says "regular one is fine" -> {"action":"answer_step","intent":"book","normalized_query":"general","service":"Bed","lang":"en","slots":{"kind":"General"}}.\n'
+    '- If step="age" and user says "he just turned twenty five" -> {"action":"answer_step","intent":"book","normalized_query":"25","service":"Bed","lang":"en","slots":{"age":25}}.\n'
     '- If user asks a side question mid-booking (e.g. "wait how much is ICU?" or "is pharmacy open?") -> action="side_question", normalized_query="clean question".\n'
     '- If user wants to confirm/proceed ("yes sure", "go ahead", "confirm the email", "haan pakka") -> action="confirm".\n'
     '- If user reports chest pain, breathing trouble, bleeding, stroke, suicide, or urgent emergency -> action="emergency", intent="emergency".\n'
     '- For Hindi/Hinglish (e.g. "bhaiya khun janch ka rate batao") -> translate normalized_query to clean English, keep lang="hi" or "hinglish".\n'
-    '- Never invent prices, slots, booking IDs, or medical advice.'
+    '- Never invent prices, slots, booking IDs, or medical advice. Only fill slots explicitly stated by the caller.'
 )
 
 
@@ -122,12 +124,14 @@ def route_intent(
             _last_status = 'empty_query'
             return None
         _last_status = f'ok:{used_model}'
+        raw_slots = data.get('slots') if isinstance(data.get('slots'), dict) else {}
         return {
             'action': str(data.get('action') or 'new_intent'),
             'intent': str(data.get('intent') or 'unknown'),
             'normalized_query': nq,
             'service': data.get('service'),
             'lang': data.get('lang') if data.get('lang') in ('en', 'hi', 'hinglish') else 'en',
+            'slots': raw_slots,
         }
     except Exception as exc:
         _last_status = f'{type(exc).__name__}:{used_model}'
