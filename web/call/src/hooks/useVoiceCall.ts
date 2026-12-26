@@ -144,7 +144,7 @@ export function useVoiceCall(){
   const [mobileSuffix,setMobileSuffix]=useState('');
   const [smsEnabled,setSmsEnabled]=useState(false);
   const [deposit,setDeposit]=useState<{reference:string;amount:number;razorpay:boolean;link?:string}|null>(null);
-  const [verifiedBookings,setVerifiedBookings]=useState<Array<{reference:string;service:string;resource:string;when:string;payment:string;status:string}>>([]);
+  const [verifiedBookings,setVerifiedBookings]=useState<Array<{reference:string;service:string;resource:string;patient?:string;when:string;payment:string;status:string}>>([]);
   const [afterHours,setAfterHours]=useState(false);
   const [paymentNote,setPaymentNote]=useState('');
   async function pay(action:string,extra:object={}){
@@ -500,6 +500,9 @@ export function useVoiceCall(){
         if(result.verified){verify(smsActive?'SMS verified':'Demo caller');otpError('');setSms([])}
         if(Array.isArray(result.bookings))setVerifiedBookings(result.bookings);
         if(typeof result.afterHours==='boolean')setAfterHours(result.afterHours);
+        if(result.detectedLang&&['en','hi','hinglish'].includes(result.detectedLang)&&result.detectedLang!==language.current){
+          language.current=result.detectedLang;setLang(result.detectedLang);
+        }
         if(result.booking)setSms([{id:result.booking,sender:'CarePlus · Booking',message:result.booking+' · '+result.state,ts:Date.now()}]);
         if(result.step!=='otp' && step==='otp' && !result.booking)setSms([]);
         topic.current=result.topic;text=result.reply;

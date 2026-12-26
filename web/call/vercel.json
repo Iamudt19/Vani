@@ -6,6 +6,14 @@
       "destination": "/index.html"
     },
     {
+      "source": "/api/qr",
+      "destination": "https://vani-rfih.onrender.com/api/qr"
+    },
+    {
+      "source": "/api/staff/delay",
+      "destination": "https://vani-rfih.onrender.com/api/staff/delay"
+    },
+    {
       "source": "/api/call-detail",
       "destination": "https://vani-rfih.onrender.com/api/call-detail"
     },

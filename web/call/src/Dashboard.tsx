@@ -83,7 +83,25 @@ export default function Dashboard({view}:{view:string}){
         <button type="submit">Check &amp; move</button><button type="button" onClick={()=>move("")}>Keep original</button>
       </form>}
       {notice&&<p role="status">{notice}</p>}
-      {reception?<><Reception act={act} schedule={schedule} now={now} ids={beds.map(row=>String(row[0]))}/>
+      {reception?<><form className="db-title" style={{padding:'12px 16px',background:'#fff',border:'1px solid #dae3e8',borderRadius:12,marginBottom:14}} onSubmit={async e=>{
+        e.preventDefault();
+        const fd=new FormData(e.currentTarget);
+        try{
+          const r=await staffFetch('/api/staff/delay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({doctor:fd.get('doctor'),minutes:Number(fd.get('minutes')||30)})});
+          notify((await r.json()).message||'Delay alert processed.');
+        }catch{notify('Could not send delay alert.');}
+      }}>
+        <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+          <strong>Doctor delay broadcast:</strong>
+          <select name="doctor" aria-label="Doctor" style={{padding:'6px 10px',borderRadius:8,border:'1px solid #dae3e8'}}>
+            {(tables.doctors?.slice(1)??[]).map(d=><option key={String(d[0])} value={String(d[0])}>Dr. {d[1]} · {d[2]}</option>)}
+          </select>
+          <select name="minutes" aria-label="Delay minutes" defaultValue="30" style={{padding:'6px 10px',borderRadius:8,border:'1px solid #dae3e8'}}>
+            {[15,30,45,60].map(m=><option key={m} value={m}>+{m} min</option>)}
+          </select>
+          <button type="submit">Notify today’s patients</button>
+        </div>
+      </form><Reception act={act} schedule={schedule} now={now} ids={beds.map(row=>String(row[0]))}/>
         {waitlist&&<Waitlist data={waitlist} now={now} offline={offline} refresh={()=>refresh(n=>n+1)}/>}</>:<>
       <p>Vacant beds can have future reservations. <a href="/?dashboard=reception">View arrival and departure times →</a></p>
       <div className="db-grid">

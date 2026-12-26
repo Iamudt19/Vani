@@ -210,6 +210,15 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
        </section>
      )}
      <section className="console-section">
+       <div style={{display:'flex',alignItems:'center',gap:18,flexWrap:'wrap'}}>
+         <img src="/api/qr" alt="Scan to open Vani /phone dialer" width={116} height={116} style={{border:'1px solid #e2e8f0',borderRadius:12,padding:6,background:'#fff'}}/>
+         <div>
+           <h2 style={{margin:'0 0 4px'}}>Scan to call live</h2>
+           <p style={{margin:0,color:'#64748b',fontSize:13}}>Scan on any phone to open <code>/phone</code> and join live calls simultaneously — every caller appears above in real time.</p>
+         </div>
+       </div>
+     </section>
+     <section className="console-section">
        <h2>Recent call activity</h2>
        {!recent.length?<p style={{margin:0,color:'#64748b'}}>No recent call activity yet.</p>:<div className="review-grid">{recent.map(r=><button type="button" className="handoff-item" key={r.session}
          onClick={()=>void openCall(r.session)}

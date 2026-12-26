@@ -37,3 +37,20 @@ def available(c,d,t,day):
     fee=c.select('services', ['rupees'], where={'name': {'$eq': name}}).fetchone()[0]
     d.update(label=f'{name} at {dept}',department=dept,fee=fee)
     return True
+
+
+PREP_CHECKLIST = {
+    'Blood sugar': 'Fast for 8–10 hours (plain water is allowed). Bring prior sugar records.',
+    'Blood test': 'Stay hydrated with water. Check with your doctor if fasting is required.',
+    'CBC': 'No fasting required. Wear loose sleeves for an easy blood draw.',
+    'Thyroid': 'Take your morning sample before thyroid medication if advised by your doctor.',
+    'Ultrasound': 'For abdominal scan, fast 6 hours. For pelvic scan, drink 3–4 glasses of water 1 hour prior.',
+    'MRI': 'Remove all metal objects, watches, jewelry, and inform staff about implants or pacemakers.',
+    'CT scan': 'Fast 4 hours if contrast is ordered. Bring previous scans and kidney function reports.',
+    'X-ray': 'Remove metal jewelry or zippers from the area being scanned. Inform staff if pregnant.',
+    'ECG': 'Avoid heavy lotions or oils on the chest before the test. Wear comfortable clothing.',
+}
+
+
+def prep_note(test_name):
+    return PREP_CHECKLIST.get(test_name, '')

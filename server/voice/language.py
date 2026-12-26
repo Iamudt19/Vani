@@ -194,3 +194,23 @@ def translate(r,lang):
     for a,b in [('beds are vacant right now','बेड अभी खाली हैं'),('with reservations or holds. Ask about a specific arrival time.','बेड पर बुकिंग या होल्ड है।'),('doctors scheduled','डॉक्टर ड्यूटी पर हैं'),(' nurses.', ' नर्स हैं।'),(' costs ',' का शुल्क '),(' rupees',' रुपये'),('There are ', 'कुल '),(' beds.', ' बेड हैं।'),(' is open ',' खुलने का समय '),('OPD hours are ','ओपीडी का समय '),(' works on ',' उपलब्ध हैं '),('Consultation costs ','परामर्श शुल्क '),('No changes made.','कोई बदलाव नहीं किया गया।')]:
         text=text.replace(a,b)
     return say(text)
+
+
+_HINGLISH_MARKERS = re.compile(
+    r'\b(kya|kitna|kitne|kitni|batao|bataiye|chahiye|chaiye|karna|karwana|karwani|'
+    r'karani|karana|meri|mera|mere|mujhe|aaj|kal|parso|baje|subah|shaam|sham|'
+    r'dopahar|raat|khali|khaali|sahi|nahi|nahin|theek|thik|pakka|radd|badalna|'
+    r'badlo|aspatal|dikhana|milna|paisa|paise|bhugtan|ruko|chhodo)\b',
+    re.I,
+)
+
+
+def detect_language(text, fallback='en'):
+    """Detect Devanagari Hindi or Romanized Hinglish mid-call."""
+    if not isinstance(text, str) or not text.strip() or '@' in text:
+        return fallback
+    if re.search(r'[\u0900-\u097F]', text):
+        return 'hi'
+    if len(_HINGLISH_MARKERS.findall(text)) >= 1:
+        return 'hinglish'
+    return fallback

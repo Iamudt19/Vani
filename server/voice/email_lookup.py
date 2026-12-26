@@ -124,13 +124,20 @@ def _fetch_bookings_for_email(email, question=''):
                     continue
             when_str = booking.display(active['original']) + ' IST' if active else 'not active'
             resource = active.get('resource') if active else 'released'
+            patient_name = ''
+            if active:
+                tbl = {'Bed': 'bookings', 'Doctor': 'appointments', 'Lab': 'labs', 'Ambulance': 'trips'}.get(svc)
+                if tbl:
+                    prow = c.select(tbl, ['patient'], {'id': ref}).fetchone()
+                    if prow and prow[0]:
+                        patient_name = str(prow[0])
             if pstate in ('Test paid', 'Paid'):
                 pay_str = f'₹{amount} deposit verified'
             elif pref == 'Reception':
                 pay_str = f'₹{amount} due at reception'
             else:
                 pay_str = f'₹{amount} payment {str(pstate).lower()}'
-            items.append(dict(reference=ref, service=svc, resource=resource,
+            items.append(dict(reference=ref, service=svc, resource=resource, patient=patient_name,
                               when=when_str, payment=pay_str, state=pstate,
                               status=active.get('status', 'Confirmed') if active else 'Inactive'))
     return items
@@ -146,7 +153,8 @@ def _format_summary(items, lang='en'):
         )
     parts = []
     for item in items[:5]:
-        parts.append(f"{item['reference']} ({item['service']} · {item['resource']}, {item['when']}, {item['payment']})")
+        who = f" for {item['patient']}" if item.get('patient') else ''
+        parts.append(f"{item['reference']}{who} ({item['service']} · {item['resource']}, {item['when']}, {item['payment']})")
     more = f' (+{len(items)-5} more)' if len(items) > 5 else ''
     return (
         f"Email verified. Here are your bookings: {'; '.join(parts)}{more}. "
@@ -188,7 +196,11 @@ def route(sid, question, lang='en'):
                     old = services.existing(c, pending_cancel, include_holds=True)
                     if not old:
                         return None
-                    return services.apply(c, dict(old, key=pending_cancel, action='cancel'))
+                    res = services.apply(c, dict(old, key=pending_cancel, action='cancel'))
+                    if res:
+                        import notifications
+                        notifications.queue_waitlist_alerts(c)
+                    return res
                 cancelled = care.transact(do_cancel)
                 refreshed = _fetch_bookings_for_email(state['email'], '')
                 if cancelled:

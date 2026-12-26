@@ -51,6 +51,11 @@ def call(sid,event):
     def record_call(c):
         if event=='end':
             c.update('desk_calls', {'ended': now}, {'token': {'$eq': token(sid)}})
+            try:
+                import notifications
+                notifications.queue_post_call_summary(c, token(sid))
+            except Exception:
+                pass
         else:
             c.upsert('desk_calls',{'token':token(sid)},{'seen':now},dict(started=now,ended=None))
     care.transact(record_call,guards=[])

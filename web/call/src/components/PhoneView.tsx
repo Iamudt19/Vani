@@ -5,6 +5,7 @@ type VerifiedBooking = {
   reference: string;
   service: string;
   resource: string;
+  patient?: string;
   when: string;
   payment: string;
   status: string;
@@ -144,7 +145,7 @@ export function PhoneView({
             <div className="incall-cards">
               {verifiedBookings.map((b) => (
                 <div key={b.reference} className="sms-bubble">
-                  <div className="sms-sender">Verified · {b.reference}</div>
+                  <div className="sms-sender">Verified · {b.reference}{b.patient ? ` · ${b.patient}` : ""}</div>
                   <div><strong>{b.service} · {b.resource}</strong> · {b.when}</div>
                   <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{b.status} · {b.payment}</div>
                 </div>

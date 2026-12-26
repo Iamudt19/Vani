@@ -341,7 +341,7 @@ export function App() {
             {deposit&&step!=="payment-choice"&&!step.startsWith("email")&&<div className="android-summary"><Payment key={deposit.reference} {...deposit} sms={smsEnabled} pay={pay} check={()=>sendTextTurn('Check payment status')}/></div>}
             {verifiedBookings.length>0&&<div className="sms-list" aria-label="Verified bookings">
               {verifiedBookings.map(b=><div key={b.reference} className="sms-bubble">
-                <div className="sms-sender">Verified · {b.reference} ({b.service})</div>
+                <div className="sms-sender">Verified · {b.reference}{b.patient?` · ${b.patient}`:''} ({b.service})</div>
                 <div><strong>{b.resource}</strong> · {b.when}</div>
                 <div style={{fontSize:'0.75rem',color:'#94a3b8'}}>{b.status} · {b.payment}</div>
               </div>)}

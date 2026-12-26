@@ -177,8 +177,10 @@ def caller_booking_answer(sid, clean, lang='en'):
 
 def answer(sid, question, previous='', lang='en', mailbox=None):
     """Use persisted local booking rules without the unsafe free-form staff path."""
+    auto_lang = language.detect_language(question, lang)
     question = normalize_bed(question, previous)
-    normalized = language.normalize(question, '') if lang != 'en' else question
+    normalized = language.normalize(question, '') if auto_lang != 'en' else question
+    lang = auto_lang
     clean = normalized.lower().strip(' .!?')
     if (desk.checker.check_sync(question).matched or
             re.search(r'^(?:an? |it.s an? |this is an? )?emergency$|\b(urgent ambulance|ambulance immediately|cannot breathe|chest pain)\b',clean)):
@@ -310,4 +312,5 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
             result['mobileSuffix'] = json.loads(current[0]).get('mobile', '')[-4:]
     result['smsEnabled'] = not demo
     result['demo'] = demo
+    result['detectedLang'] = lang
     return result

@@ -114,12 +114,81 @@ def enqueue_due(c):
     return ids
 
 
+def queue_waitlist_alerts(c):
+    """Notify offered waitlist entries with a 15-minute claim window."""
+    ids = []
+    if not c.has_table('waitlist_alerts'):
+        return ids
+    now = int(time.time())
+    for alert_id, entry_id, slot_id, expires in c.select(
+        'waitlist_alerts', ['id', 'entry', 'slot', 'expires'],
+        {'status': 'Offered', 'expires': {'$gt': now}},
+    ).fetchall():
+        entry = c.select('waitlist', ['service', 'resource', 'patient', 'mobile'], {'id': entry_id}).fetchone()
+        slot = c.select('waitlist_slots', ['start'], {'id': slot_id}).fetchone()
+        if not entry or not slot:
+            continue
+        ids.append(durable_jobs.enqueue(c, 'notification', f'waitlist:{alert_id}', dict(
+            reference=entry_id, owner='waitlist', event='waitlist_offer', channel='SMS',
+            mobile=entry[3], service=entry[0], resource=entry[1], patient=entry[2],
+            start=slot[0], expires=expires,
+        )))
+    return ids
+
+
+def queue_doctor_delay(c, doctor_id, minutes=30):
+    """Queue delay alerts for upcoming confirmed appointments today for doctor_id."""
+    doc = c.select('doctors', ['name'], {'id': doctor_id}).fetchone()
+    if not doc:
+        raise ValueError('Doctor not found')
+    doc_name = 'Dr. ' + doc[0]
+    today_str = str(care.now().date())
+    now = int(time.time())
+    queued = 0
+    for ref, patient, clock in c.select(
+        'appointments', ['id', 'patient', 'time'],
+        {'doctor': doctor_id, 'date': today_str, 'status': 'Confirmed'},
+    ).fetchall():
+        start_ts = services.epoch(today_str, clock)
+        if start_ts < now - 900:
+            continue
+        pay = c.select('desk_payments', ['token', 'notify_email'], {'reference': ref}).fetchone()
+        if not pay or not pay[1]:
+            continue
+        durable_jobs.enqueue(c, 'notification', f'delay:{ref}:{minutes}:{now//300}', dict(
+            reference=ref, owner=pay[0], event='doctor_delay', channel='Email',
+            doctor=doc_name, patient=patient, minutes=int(minutes), scheduled_start=start_ts,
+        ))
+        queued += 1
+    return {'doctor': doc_name, 'minutes': int(minutes), 'queued': queued}
+
+
+def queue_post_call_summary(c, owner):
+    """Queue a deterministic post-call care recap for the latest booking with email."""
+    row = c.select('desk_payments', ['reference', 'notify_email'],
+                   {'token': owner}, order=[('_order', -1)], limit=1).fetchone()
+    if not row or not row[1]:
+        return None
+    ref = row[0]
+    return durable_jobs.enqueue(c, 'notification', f'summary:{owner}:{ref}', dict(
+        reference=ref, owner=owner, event='post_call_summary', channel='Email',
+    ))
+
+
 def send_job(job):
     import checkout
     import delivery
+    import labs
     import payment_email
     data = job['payload']
     ref, owner, event = (data[k] for k in ('reference', 'owner', 'event'))
+    if event == 'waitlist_offer':
+        when_s = booking.display(int(data['start'])) + ' IST'
+        mins = max(1, (int(data['expires']) - int(time.time())) // 60)
+        msg = (f"CarePlus: A {data['service']} slot ({data['resource']}) opened for {when_s}. "
+               f"Call Vani within {mins} min to claim it. Ref {ref}.")
+        delivery.send(data['mobile'], msg)
+        return
     with care.connect(readonly=True) as c:
         p = checkout.get(c, ref, owner)
         active = services.existing(c, ref, include_holds=event=='payment_link')
@@ -158,11 +227,14 @@ def send_job(job):
                 if doctor:
                     detail = 'Dr. '+doctor[0]
             subject = f'Vani booking confirmation | {ref}'
+            prep = labs.prep_note(active['resource']) if active['service'] == 'Lab' else ''
             body = (f"Your reservation is saved.\nBooking: {ref}\n"
                     f"Service: {active['service']} — {detail}\n"
                     f"Scheduled: {booking.display(active['original'])} IST\n"
                     'Booking status: pay at counter\nPayment: unpaid. Please pay at reception.\n'
                     'This message does not confirm an online payment.\n')
+            if prep:
+                body += f"\nPre-visit preparation:\n- {prep}\n"
             to = p.get('notify_email')
         elif event == 'receipt':
             if p['state'] not in ('Test paid', 'Paid') or not p['payment_id'] or not active:
@@ -173,12 +245,41 @@ def send_job(job):
                 if doctor:
                     detail = 'Dr. '+doctor[0]
             subject = f'Vani payment received | {ref}'
+            prep = labs.prep_note(active['resource']) if active['service'] == 'Lab' else ''
             body = (f"Your INR {p['amount']} deposit was verified.\nBooking: {ref}\n"
                     f"Service: {active['service']} — {detail}\nStatus: confirmed\n"
                     f"Scheduled: {booking.display(active['original'])} IST\n"
                     f"Payment ID: {p['payment_id']}\n")
+            if prep:
+                body += f"\nPre-visit preparation:\n- {prep}\n"
             if p['state'] == 'Test paid':
                 body += 'TEST MODE: no real money was charged.\n'
+            to = p.get('notify_email')
+        elif event == 'doctor_delay':
+            subject = f"Schedule update: {data['doctor']} delayed ~{data['minutes']} min"
+            body = (f"Hello {data.get('patient') or 'Patient'},\n\n"
+                    f"{data['doctor']} is running approximately {data['minutes']} minutes behind schedule.\n"
+                    f"Booking: {ref}\nOriginal slot: {booking.display(int(data['scheduled_start']))} IST\n"
+                    'Please plan your arrival accordingly. Contact CarePlus Hospital reception if you need to reschedule.\n')
+            to = p.get('notify_email')
+        elif event == 'post_call_summary':
+            if not active:
+                return
+            detail = active['resource']
+            if active['service'] == 'Doctor':
+                doctor = c.select('doctors', ['name'], {'id': detail}).fetchone()
+                if doctor:
+                    detail = 'Dr. '+doctor[0]
+            prep = labs.prep_note(active['resource']) if active['service'] == 'Lab' else ''
+            subject = f'Your CarePlus call summary | {ref}'
+            body = (f"Thank you for calling CarePlus Hospital, Patna.\n\n"
+                    f"Booking: {ref}\nService: {active['service']} — {detail}\n"
+                    f"Scheduled: {booking.display(active['original'])} IST\n"
+                    f"Deposit status: ₹{p['amount']} ({p['state']})\n"
+                    'OPD hours: Mon–Sat, 8 AM–8 PM IST\n'
+                    'Emergency: Available 24 hours (for emergencies, call local emergency services immediately).\n')
+            if prep:
+                body += f"\nPre-visit preparation:\n- {prep}\n"
             to = p.get('notify_email')
         elif event == 'feedback':
             if p.get('survey_opt_in') != 'yes' or not c.select('desk_calls', ['1'],

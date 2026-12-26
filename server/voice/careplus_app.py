@@ -153,6 +153,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload(cached_json('evals',30,load_evals))
             except (OSError,ValueError):
                 return self.payload({'available':False,'outcomes':[],'live_reviews':[]},500)
+        if path=='/api/qr':
+            import io, qrcode, qrcode.image.svg
+            base=os.getenv('VANI_ALLOWED_ORIGINS','https://vani-sepia-five.vercel.app').split(',')[0].strip().rstrip('/')
+            target=base+'/phone'
+            img=qrcode.make(target,image_factory=qrcode.image.svg.SvgPathImage,border=2)
+            buf=io.BytesIO()
+            img.save(buf)
+            return self.send(buf.getvalue(),'image/svg+xml')
         if path=='/api/call-detail':
             from urllib.parse import parse_qs
             prefix=(parse_qs(self.path.split('?',1)[1] if '?' in self.path else '').get('session') or [''])[0].strip()
@@ -445,6 +453,17 @@ class Handler(BaseHTTPRequestHandler):
                 desk.call(sid,'end')
                 booking.end(sid)
                 return self.payload({})
+            if self.path=='/api/staff/delay':
+                import notifications
+                doc_id=str(data.get('doctor') or '').strip()
+                mins=int(data.get('minutes') or 30)
+                if not doc_id or not 5<=mins<=240:
+                    return self.payload({'error':'Choose a doctor and delay (5–240 min).'},400)
+                try:
+                    info=care.transact(lambda c: notifications.queue_doctor_delay(c,doc_id,mins),guards=[])
+                    return self.payload({'ok':True,**info,'message':f"Queued delay alert (+{mins} min) for {info['queued']} patient(s) of {info['doctor']}."})
+                except ValueError as exc:
+                    return self.payload({'error':str(exc)},400)
             if self.path=='/api/staff':
                 if data.get('action')=='Send reminder':
                     result_msg=reminders.send_now(data['id'])
