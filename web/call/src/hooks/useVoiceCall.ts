@@ -189,7 +189,7 @@ export function useVoiceCall(){
   const live=useRef(false), muted=useRef(false), silent=useRef(false), busy=useRef(false);
   const turn=useRef(0);
   const submitting=useRef(false);
-  const prefetchTimer=useRef<number>();
+  const prefetchTimer=useRef<number|undefined>(undefined);
   const lastPrefetch=useRef('');
   const [waiting,setWaiting]=useState(false);
   const ctx=useRef<AudioContext|null>(null);
