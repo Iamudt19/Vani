@@ -1,7 +1,6 @@
 import Architecture from './Architecture';
 import Dashboard from './Dashboard';
 import {VaniLogo} from './components/VaniLogo';
-import WhatsAppContact from './components/WhatsAppContact';
 import AppointmentReminders from './components/AppointmentReminders';
 import PhoneCallMonitor from './components/PhoneCallMonitor';
 import {Intro,Payment} from './Workspace';
@@ -236,7 +235,6 @@ export function App() {
           </div>
 
 
-          <WhatsAppContact />
           <div className="voice-bar">
             <label className="voice-field">Voice
              <select aria-label="Voice" value={lang==="en"?voice:voice==="am_michael"?voice:"af_heart"} onChange={e=>setVoice(e.target.value)}>
