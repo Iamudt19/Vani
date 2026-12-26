@@ -401,15 +401,17 @@ export function useVoiceCall(){
         }finally{if(pendingAsk.current===controller)pendingAsk.current=null}
         if(id!==turn.current)return;
         submitting.current=false;setWaiting(false);
-        if(result.smsEnabled || requestSms){setSmsEnabled(true);setSms([])}
-        setMobileSuffix(result.mobileSuffix??'');
+        const smsActive=typeof result.smsEnabled==='boolean'?result.smsEnabled:smsEnabled;
+        if(typeof result.smsEnabled==='boolean')setSmsEnabled(result.smsEnabled);
+        if(result.step==='otp'&&smsActive)setSms([]);
+        setMobileSuffix(current=>result.step==='otp'?result.mobileSuffix??current:'');
         setService(result.service??'Bed');
         if((!step || service!==(result.service??'Bed')) && result.step){verify('');setSms([])}
         setEmailPreview(result.emailPreview??'');
         setStep(result.step??'');setHold(result.holdUntil??0);
         if(result.step==='type'||result.step==='arrival'){verify('');setSms([])}
-        if(result.otp)setSms([{id:'demo',sender:'CarePlus · Demo',message:'Mock verification code '+result.otp,ts:Date.now()}]);
-        if(result.verified){verify(smsEnabled?'SMS verified':'Demo caller');otpError('');setSms([])}
+        if(!smsActive&&/^\d{6}$/.test(String(result.otp??'')))setSms([{id:'demo',sender:'CarePlus · Demo',message:'Mock verification code '+result.otp,ts:Date.now()}]);
+        if(result.verified){verify(smsActive?'SMS verified':'Demo caller');otpError('');setSms([])}
         if(result.booking)setSms([{id:result.booking,sender:'CarePlus · Booking',message:result.booking+' · '+result.state,ts:Date.now()}]);
         if(result.step!=='otp' && step==='otp' && !result.booking)setSms([]);
         topic.current=result.topic;text=result.reply;
@@ -424,7 +426,12 @@ export function useVoiceCall(){
         }
         if(result.link && !result.booking){
           setPaymentNote('');
-          setDeposit(current=>current?{...current,link:result.link}:result.linkReference?{reference:result.linkReference,amount:result.amount,razorpay:true,link:result.link}:null);
+          setDeposit(current=>{
+            const reference=result.linkReference??result.reference??current?.reference;
+            if(!reference)return null;
+            if(current && current.reference===reference)return {...current,amount:result.amount??current.amount,link:result.link};
+            return {reference,amount:result.amount,razorpay:true,link:result.link};
+          });
         }
         if(result.booking){
           setPaymentNote('');
@@ -608,6 +615,9 @@ export function useVoiceCall(){
       setStatus('active');
       const greeting=typeof openingData?.reply==='string'?openingData.reply:text;
       lastReply.current=greeting;message('assistant',greeting);
+      if(openingData.bookingEnabled===false){
+        message('system','Booking is currently unavailable in this chat. I can help with hospital information. Please contact reception to reserve a service.');
+      }
       selectedTts.current=openingData?.tts==='browser'&&openingData?.browserSpeechAllowed===true?'browser':openingData?.tts==='text'?'text':'server';
       if(selectedTts.current==='text')setTtsLabel('Text');
       void sendTextTurn(greeting,undefined,true);

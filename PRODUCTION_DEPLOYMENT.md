@@ -8,6 +8,31 @@ still need the staging checks below. No deployment settings, live data or
 provider accounts have been changed as part of the repair. Publishing these
 commits may trigger the repository's existing automatic deployment pipeline.
 
+## Enable the bed, OTP, email and payment flow
+
+If the live API responds `Bookings and payments are disabled in directory mode`,
+the server is still configured for information only. A frontend redeploy cannot
+enable reservations. In the existing Render service:
+
+1. Preserve the Atlas connection and database name. Run the explicit additive
+   `python scripts/upgrade_runtime.py` once against the existing database, using
+   the backup/staging procedure below. Do not seed or reimport patient data.
+2. Set `VANI_PUBLIC_WORKFLOW=booking`, a random `VANI_SESSION_SECRET` of at least
+   32 characters, and `VANI_DEMO_MODE=false`. Configure `TWILIO_ACCOUNT_SID`,
+   `TWILIO_AUTH_TOKEN` and either `TWILIO_VERIFY_SERVICE_SID` or
+   `TWILIO_PHONE_NUMBER`. Configure `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`, matching
+   Razorpay test keys and the webhook secret. Keep all values server-side.
+3. Run `python scripts/check_deployment_config.py --feature booking --feature
+   payments --feature email` in that environment. Redeploy and run the separate
+   durable-job worker. `/ready` now reports `workflow`, `bookingEnabled`,
+   `smsConfigured`, `emailConfigured` and `paymentsConfigured` without secrets.
+
+Validate in staging: book a General bed, give the date and time (together or
+separately), stay length, patient name, age and mobile number. Enter the actual
+SMS OTP, confirm, choose email, provide and confirm the address, then open the
+payment link. The booking remains unpaid until capture is verified. A link on
+screen does not mean an email was delivered; the response reports that state.
+
 ## Runtime and diagnosis
 
 The old Render start command was:

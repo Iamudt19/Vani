@@ -164,6 +164,8 @@ def end(sid):
 
 def prompt(d):
     step=d['step']
+    if step=='arrival' and d.get('arrival_date'):
+        return f"What time will you arrive on {d['arrival_date']}? For example, 10 AM."
     if step=='confirm':
         return (f"{d['name']}, age {d['age']}. {d['kind']} bed {d['bed']}, {display(d['arrival'])}, "
                 f"for {d['days']} days. Estimated bed charges {d['total']} rupees. "
@@ -179,14 +181,27 @@ def prompt(d):
       'otp':'Please enter the six-digit code shown in the caller panel.'
     }[step]
 
-def parse_arrival(q):
-    now=care.now()
-    if q in ('now','right now','immediately','today now','as soon as possible'): return stamp()
+def arrival_date(q):
     date=care.date_for(q)
+    if 'day after tomorrow' in q:
+        date=care.now().date()+dt.timedelta(days=2)
     match=re.search(r'\d{4}-\d\d-\d\d',q)
     if match:
-        try: date=dt.date.fromisoformat(match[0])
-        except ValueError: return None
+        try:return dt.date.fromisoformat(match[0])
+        except ValueError:return None
+    return date
+
+
+def parse_arrival(q,default_date=None):
+    now=care.now()
+    if re.search(r'\byesterday\b',q):return None
+    if q in ('now','right now','immediately','today now','as soon as possible'): return stamp()
+    date=arrival_date(q)
+    if re.search(r'\d{4}-\d\d-\d\d',q) and date is None:
+        return None
+    if date is None and default_date:
+        try:date=dt.date.fromisoformat(default_date)
+        except (TypeError,ValueError):return None
     if not date: return None
     h=care.hour(q)
     if h is None:
@@ -199,6 +214,19 @@ def parse_arrival(q):
     arrival=dt.datetime.combine(date,dt.time(),now.tzinfo)+dt.timedelta(minutes=round(h*60))
     return int(arrival.timestamp()) if arrival>now else None
 
+
+def quantity(q,field):
+    import language
+    q=re.sub(r'\s+please$','',q.strip())
+    if field=='age':
+        q=q.replace('years-old','years old').replace('year-old','year old')
+        q=re.sub(r"^(?:(?:i am|i'm|im|he is|she is|the patient is|patient is)|(?:my |his |her |the patient's |patient's )?age(?: is)?)\s+",'',q)
+        q=re.sub(r'(?:\s+|-)(?:years?|yrs?)(?: old)?$','',q)
+    else:
+        q=re.sub(r'^(?:(?:i|we) (?:(?:will|would like to) )?(?:need|want|stay)(?: (?:it|a bed|the bed))?(?: for)?|(?:a |my )?stay(?: is)?(?: for| of)?|for)\s+','',q)
+        q=re.sub(r'\s+(?:days?|nights?)$','',q)
+    return language.number(q)
+
 def turn(sid,question,previous,lang='en',*,readonly=False,public=False):
     import language
     with care.connect(readonly=True) as c:
@@ -206,7 +234,8 @@ def turn(sid,question,previous,lang='en',*,readonly=False,public=False):
     state=json.loads(row[0]) if row else {}
     step=state.get('step','')
     normalized=language.normalize(question,'') if lang!='en' else question
-    clean=' '.join(normalized.lower().translate(str.maketrans('','','.,!?')).split())
+    clean=' '.join(normalized.lower().translate(str.maketrans('','',',!?')).split())
+    clean=re.sub(r'(?<!\d)\.|\.(?!\d)','',clean)
     clean=re.sub(r'^(?:okay |ok |wait |please |forget that |forget it |and |actually (?=forget |book |i want|can i))+(?=.+)','',clean)
     if not step and clean in ('hello','hi','hey','namaste'):
         return language.translate(care.answer('hello',readonly=True,public=readonly or public),lang)
@@ -242,7 +271,8 @@ def turn(sid,question,previous,lang='en',*,readonly=False,public=False):
     return language.translate(r,lang)
 
 def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,public=False):
-    q=' '.join(question.lower().translate(str.maketrans('','','.,!?')).split()).replace('i c u','icu')
+    q=' '.join(question.lower().translate(str.maketrans('','',',!?')).split()).replace('i c u','icu')
+    q=re.sub(r'(?<!\d)\.|\.(?!\d)','',q)
     words='zero one two three four five six seven eight nine ten eleven twelve'.split()
     q=re.sub(r'\b('+'|'.join(words)+r')\b',lambda m:str(words.index(m[0])),q)
     try:approved=delivery.approval(sid,q)
@@ -309,13 +339,19 @@ def advance(c,sid,d,q,approved=None):
         availability=f'{available} available now. I’ll check your full stay once I have the dates.' if available else f'All {kind} beds are full right now. You can check a future date.'
         return ask(f'{kind} costs {rate} rupees per day. {availability} ')
     if step=='arrival':
-        start=parse_arrival(q)
-        if start is None:return ask('Please give a valid future time in India. ')
+        start=parse_arrival(q,d.get('arrival_date'))
+        if start is None:
+            day=arrival_date(q)
+            if day and day>=care.now().date():
+                d['arrival_date']=str(day)
+                return ask()
+            return ask('Please give a valid future time in India. ')
+        d.pop('arrival_date',None)
         d.update(arrival=start,step='days')
     elif step=='days':
-        m=re.fullmatch(r'(?:for )?(\d{1,2})(?: days?| nights?)?',q)
-        if not m or not 1<=int(m[1])<=30:return ask()
-        d['days']=int(m[1])
+        n=quantity(q,'days')
+        if n is None or not 1<=n<=30:return ask()
+        d['days']=n
         if not allocate(c,sid,d):
             d['step']='type'
             reason='The beds free now have overlapping reservations or holds.' if any(r[4]=='Vacant' for r in beds(c,d['kind'])) else 'No bed is free for the entire stay.'
@@ -327,9 +363,9 @@ def advance(c,sid,d,q,approved=None):
         if not re.fullmatch(r"[a-zऀ-ॿಅ-ೣ][a-zऀ-ॿಅ-ೣ '-]{1,59}",name) or name in ('yes','confirm','okay'):return ask()
         d.update(name=name.title(),step='age')
     elif step=='age':
-        m=re.fullmatch(r'(?:i am |age )?(\d{1,3})(?: years? old)?',q)
-        if not m or int(m[1])>120:return ask('Please provide an age from zero to 120. ')
-        d.update(age=int(m[1]),step='mobile')
+        n=quantity(q,'age')
+        if n is None or not 0<=n<=120:return ask('Please provide an age from zero to 120. ')
+        d.update(age=n,step='mobile')
     elif step=='mobile':
         mobile=re.sub(r'\D','',q)
         if not re.fullmatch(r'(?:91)?[6-9]\d{9}',mobile):return ask('Invalid number. ')

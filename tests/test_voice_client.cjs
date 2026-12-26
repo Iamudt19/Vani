@@ -14,14 +14,17 @@ const compiled = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKi
 const json = (data, status=200) => new Response(JSON.stringify(data), {status,headers:{'Content-Type':'application/json'}});
 
 function harness(options={}) {
-  const states=[], requests=[], timers=new Map(), spoken=[];
-  let timerId=0, confirmations=0, cancelled=0;
+  const states=[], refs=[], requests=[], timers=new Map(), spoken=[];
+  let timerId=0, confirmations=0, cancelled=0,stateCursor=0,refCursor=0;
   const react={
     useState(initial){
-      const state={value:typeof initial==='function'?initial():initial};states.push(state);
+      const index=stateCursor++;
+      if(!states[index])states[index]={value:typeof initial==='function'?initial():initial};
+      const state=states[index];
       return [state.value,value=>{state.value=typeof value==='function'?value(state.value):value}];
     },
-    useRef: value=>({current:value}),useCallback:fn=>fn,useEffect(){},
+    useRef(value){const index=refCursor++;return refs[index]??(refs[index]={current:value})},
+    useCallback:fn=>fn,useEffect(){},
   };
   const speech={
     getVoices:()=>[],
@@ -59,7 +62,9 @@ function harness(options={}) {
     },
   };
   vm.runInNewContext(compiled,context,{filename:'useVoiceCall.js'});
-  return {call:module.exports.useVoiceCall(),states,requests,timers,spoken,
+  const render=()=>{stateCursor=0;refCursor=0;return module.exports.useVoiceCall()};
+  let call=render();
+  return {get call(){return call},rerender(){call=render()},states,requests,timers,spoken,
     get confirmations(){return confirmations},get cancelled(){return cancelled},
     transcripts:()=>states.flatMap(s=>Array.isArray(s.value)?s.value:[]).filter(item=>item?.role),
     errors:()=>states.map(s=>s.value).filter(value=>typeof value==='string'),
@@ -259,4 +264,91 @@ test('enabling browser voice preserves an in-flight booking request', async()=>{
   assert.equal(h.spoken.length,1);
   assert.equal(h.requests.filter(r=>r.route==='/api/ask').length,1);
   h.call.endCall();
+});
+
+test('demo resend honors backend SMSfalse and shows its mock code without claimingSMSdelivery', async()=>{
+  const h=harness({tts:'text',fetch(route){
+    if(route==='/api/ask')return json({reply:'Enter the demo code.',topic:'beds',source:'booking',step:'otp',smsEnabled:false,demo:true,otp:'123456',mobileSuffix:'4321'});
+  }});
+  await h.call.startCall();
+  await h.call.requestSmsCode();
+  h.rerender();
+  assert.equal(h.call.smsEnabled,false);
+  assert.equal(h.call.step,'otp');
+  assert.equal(h.call.mobileSuffix,'4321');
+  assert.ok(h.call.smsList[0].message.includes('123456'));
+  h.call.endCall();
+});
+
+test('OTP response preserves mobile suffix and verified identity uses the response SMSmode', async()=>{
+  const replies=[
+    {reply:'Enter SMS code.',step:'otp',smsEnabled:true,mobileSuffix:'4321'},
+    {reply:'Incorrect code.',step:'otp',smsEnabled:true},
+    {reply:'Please confirm.',step:'confirm',verified:true,smsEnabled:false,demo:true},
+  ];
+  const h=harness({tts:'text',fetch(route){
+    if(route==='/api/ask')return json({topic:'beds',source:'booking',...replies.shift()});
+  }});
+  await h.call.startCall();
+  await h.call.sendTextTurn('9876543210');h.rerender();
+  await h.call.sendTextTurn('000000');h.rerender();
+  assert.equal(h.call.mobileSuffix,'4321');
+  await h.call.sendTextTurn('123456');h.rerender();
+  assert.equal(h.call.smsEnabled,false);
+  assert.equal(h.call.verifiedName,'Demo caller');
+  h.call.endCall();
+});
+
+test('real SMS replies never expose a returned internal challenge as a demo code', async()=>{
+  const h=harness({tts:'text',fetch(route){
+    if(route==='/api/ask')return json({reply:'Check your SMS.',topic:'beds',source:'booking',step:'otp',smsEnabled:true,otp:'123456'});
+  }});
+  await h.call.startCall();
+  await h.call.sendTextTurn('9876543210');h.rerender();
+  assert.equal(h.call.smsList.length,0);
+  h.call.endCall();
+});
+
+test('booking receipt survives a later hospital information reply', async()=>{
+  let count=0;
+  const h=harness({tts:'text',fetch(route){
+    if(route==='/api/ask')return json(count++===0
+      ? {reply:'Booking A100 saved.',booking:'A100',state:'Reserved',deposit:500,razorpay:true,smsEnabled:true}
+      : {reply:'The pharmacy is downstairs.',smsEnabled:true});
+  }});
+  await h.call.startCall();
+  await h.call.sendTextTurn('Confirm');h.rerender();
+  await h.call.sendTextTurn('Where is the pharmacy?');h.rerender();
+  assert.equal(h.call.smsList[0].id,'A100');
+  assert.equal(h.call.deposit.reference,'A100');
+  h.call.endCall();
+});
+
+test('payment link switches to its own booking reference and amount', async()=>{
+  let count=0;
+  const h=harness({tts:'text',fetch(route){
+    if(route==='/api/ask')return json(count++===0
+      ? {reply:'Booking A100 saved.',booking:'A100',state:'Reserved',deposit:500,razorpay:true}
+      : {reply:'Link for B200.',link:'https://rzp.io/i/fictional',linkReference:'B200',amount:300});
+  }});
+  await h.call.startCall();
+  await h.call.sendTextTurn('Confirm');h.rerender();
+  await h.call.sendTextTurn('Send payment link');h.rerender();
+  assert.equal(h.call.deposit.reference,'B200');
+  assert.equal(h.call.deposit.amount,300);
+  assert.equal(h.call.deposit.link,'https://rzp.io/i/fictional');
+  h.call.endCall();
+});
+
+test('reminder capability repairs malformed or nonUUID4 browser storage before sessioncreation',()=>{
+  const mailboxSource=fs.readFileSync(path.join(__dirname,'../web/call/src/hooks/reminderMailbox.ts'),'utf8');
+  const mailboxCompiled=ts.transpileModule(mailboxSource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+  for(const saved of ['------------------------------------','00000000-0000-0000-0000-000000000000','00000000-0000-4000-0000-000000000000']){
+    let stored;
+    const module={exports:{}};
+    const repaired='66b1bba7-ce55-4244-aa37-6646c995e102';
+    vm.runInNewContext(mailboxCompiled,{exports:module.exports,module,crypto:{randomUUID:()=>repaired},localStorage:{getItem:()=>saved,setItem:(_key,value)=>{stored=value}}});
+    assert.equal(module.exports.reminderMailbox(),repaired);
+    assert.equal(stored,repaired);
+  }
 });

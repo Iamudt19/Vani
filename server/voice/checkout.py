@@ -363,9 +363,11 @@ def deliver_link(owner, ref, deliver, sid=None, *, contact=None):
         identity = care.transact(queue, guards=[])
         # Callback preserves existing caller wording; worker uses durable payload after failure.
         if deliver and (contact or not sid):
-            durable_jobs.run_specific(identity, lambda job: deliver(link['amount'], link['link']))
+            sent = durable_jobs.run_specific(identity, lambda job: deliver(link['amount'], link['link']))
         else:
-            durable_jobs.run_specific(identity)
+            sent = durable_jobs.run_specific(identity)
+        return dict(deliveryState='sent' if sent else 'queued', job=identity,
+                    link=link['link'], amount=link['amount'])
 
 
 def link_sms(owner, sid, ref):

@@ -70,8 +70,50 @@ for nums in ('शून्य एक दो तीन चार पांच छ
     for i,word in enumerate(nums.split()):
         if word!='do':WORDS[word]=str(i)
 
+# Common spoken ages and stay lengths. Keep numeric parsing bounded and exact;
+# unrelated words must not be silently discarded from patient details.
+for value,aliases in {
+    5:'पाँच', 6:'छः छे', 13:'तेरह', 14:'चौदह', 15:'पंद्रह पन्द्रह',
+    16:'सोलह', 17:'सत्रह', 18:'अठारह', 19:'उन्नीस', 20:'बीस',
+    21:'इक्कीस', 22:'बाईस', 23:'तेईस', 24:'चौबीस', 25:'पच्चीस',
+    26:'छब्बीस', 27:'सत्ताईस', 28:'अट्ठाईस अट्ठाइस', 29:'उनतीस',
+    30:'तीस', 32:'बत्तीस', 35:'पैंतीस पेंतीस पैंतिस paintis',
+    40:'चालीस', 45:'पैंतालीस', 50:'पचास', 60:'साठ', 65:'पैंसठ',
+    70:'सत्तर', 75:'पचहत्तर', 80:'अस्सी', 90:'नब्बे', 100:'सौ',
+}.items():
+    WORDS.update(dict.fromkeys(aliases.split(),str(value)))
+
+
+def number(text):
+    """Parse one whole spoken number; callers enforce age/stay limits."""
+    text=' '.join(text.lower().split())
+    text=re.sub(r'(?<=[a-z])-(?=[a-z])',' ',text)
+    if re.fullmatch(r'\d{1,3}',text):
+        return int(text)
+    small=dict(zip('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(),range(20)))
+    tens=dict(zip('twenty thirty forty fifty sixty seventy eighty ninety'.split(),range(20,100,10)))
+    words=text.split()
+    def under_hundred(parts):
+        if len(parts)==1:
+            return small.get(parts[0],tens.get(parts[0]))
+        if len(parts)==2 and parts[0] in tens:
+            unit=int(parts[1]) if re.fullmatch(r'[1-9]',parts[1]) else small.get(parts[1])
+            if unit is not None and 1<=unit<=9:
+                return tens[parts[0]]+unit
+        return None
+    if words[:2] in (['one','hundred'],['1','hundred']):
+        rest=words[2:]
+        if rest[:1]==['and']:
+            rest=rest[1:]
+        if not rest:
+            return 100
+        tail=under_hundred(rest)
+        return 100+tail if tail is not None else None
+    return under_hundred(words)
+
 def normalize(text,step):
-    q=' '.join(text.lower().translate(str.maketrans('०१२३४५६७८९','0123456789','.,!?।')).split())
+    q=' '.join(text.lower().translate(str.maketrans('०१२३४५६७८९','0123456789',',!?।')).split())
+    q=re.sub(r'(?<!\d)\.|\.(?!\d)','',q)
     if re.search(r'(?:^| )(?:नहीं|नही|nahi|nahin|मत|mat)(?: |$)',q) and step not in ('name','pickup','destination'):
         return 'no' if step else 'do not'
     if step in ('name','pickup','destination') and q not in ('cancel','रद्द','stop','रुको'):
@@ -85,6 +127,8 @@ def normalize(text,step):
     q=' '.join(w for w in q.split() if w not in 'मुझे है हैं की का के लिए को बजे साल उम्र जी करें mujhe hai hain ki ka ke liye ko baje saal ji'.split())
     if step in ('otp','mobile','age'):
         q=re.sub(r'^(?:मेरा नंबर|मेरा मोबाइल नंबर|ओटीपी|otp|मेरी उम्र) ','',q)
+        if step=='age':
+            q=re.sub(r'^मेरी\s+','',q)
     return q or text
 
 PROMPTS={

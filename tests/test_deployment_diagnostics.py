@@ -67,6 +67,23 @@ class ConfigCheckTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(warnings, [])
 
+    def test_booking_diagnostics_identify_disabled_workflow_and_missing_otp(self):
+        errors,_ = config_check.check_config({
+            'VANI_STORAGE':'mongodb','MONGODB_URI':'mongodb+srv://example.invalid/',
+            'MONGODB_DATABASE':'vani','VANI_PUBLIC_WORKFLOW':'directory',
+            'VANI_SESSION_SECRET':'short','TWILIO_ACCOUNT_SID':'fixture','TWILIO_AUTH_TOKEN':'fixture'},['booking'])
+        self.assertTrue(any('VANI_PUBLIC_WORKFLOW' in item for item in errors))
+        self.assertTrue(any('VANI_SESSION_SECRET' in item for item in errors))
+        self.assertTrue(any('OTP delivery' in item for item in errors))
+
+    def test_booking_accepts_verify_without_a_plain_sms_sender(self):
+        errors,_ = config_check.check_config({
+            'VANI_STORAGE':'mongodb','MONGODB_URI':'mongodb+srv://example.invalid/',
+            'MONGODB_DATABASE':'vani','VANI_PUBLIC_WORKFLOW':'booking',
+            'VANI_SESSION_SECRET':'a' * 32,'TWILIO_ACCOUNT_SID':'fixture',
+            'TWILIO_AUTH_TOKEN':'fixture','TWILIO_VERIFY_SERVICE_SID':'fixture'},['booking'])
+        self.assertEqual(errors,[])
+
 
 @unittest.skipUnless(importlib.util.find_spec('pymongo'), 'Install pymongo to check guard enforcement')
 class MongoGuardTests(unittest.TestCase):

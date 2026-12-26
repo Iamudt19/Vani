@@ -181,3 +181,38 @@ establish real Atlas, provider or deployed browser readiness.
 * Final whitespace/conflict checks passed. A value-only comparison against
   local environment secrets found **zero matches** in tracked files; secret
   values were neither printed nor copied into reports.
+
+## Follow-up: bed booking and caller UI
+
+Live Render and Vercel health/readiness checks returned 200, but an empty,
+non-mutating payment-status request returned 403 from both URLs with
+`Bookings and payments are disabled in directory mode`. The service is
+reachable; its deployed workflow configuration still disables reservations.
+Render is not connected to this session, so its secrets, schema upgrade and
+workflow setting have not been changed. See the activation steps at the top
+of PRODUCTION_DEPLOYMENT.md. The example environment now explicitly selects
+booking mode; examples do not change an existing Render environment.
+
+The public booking path now offers the existing email/payment choice after
+persisting the reservation. Payment/email answers take priority over generic
+information questions, and OTP responses include the mobile suffix needed by
+the keypad/resend UI. Stay length and age accept ordinary spoken phrases;
+arrival date can be supplied before the time. Numeric limits and future-date
+validation remain enforced. An emailed payment link still requires explicit
+address confirmation; queued/failed delivery is not reported as sent.
+
+The caller UI trusts actual SMS mode, preserves booking receipts, associates
+links with the correct reservation, repairs invalid reminder capabilities,
+and reuses reminder sessions instead of consuming the call-start quota.
+The requested WhatsApp setup card was removed from the call page; the flex
+layout closes its space automatically. The separate WhatsApp bot is retained.
+
+Validation: full Python discovery at this follow-up ran 211 tests: 179 passed,
+30 skipped and the same two known Windows-only cases failed. After the final
+parser/config diagnostics edits, the focused public-booking suite passed
+9 tests and deployment diagnostics passed 7. Payment/job regressions passed
+29; Node checks passed 40; TypeScript and the Vite production build passed
+(43 modules). The full conversational test uses isolated SQLite and mocked
+SMS/SMTP/Razorpay, exercises every spoken step through delivery, and confirms
+that a sent link does not mark the reservation paid. Actual provider delivery
+and live booking activation remain unverified until Render access is supplied.

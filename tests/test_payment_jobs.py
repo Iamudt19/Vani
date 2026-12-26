@@ -21,6 +21,7 @@ import checkout
 import desk
 import durable_jobs
 import notifications
+import payment_email
 
 
 class PaymentJobsTests(unittest.TestCase):
@@ -37,6 +38,7 @@ class PaymentJobsTests(unittest.TestCase):
         booking.setup()
         desk.setup()
         self.owner = desk.token('fictional-session')
+        payment_email.clear(self.owner)
         self.reference = 'A900'
         tomorrow = care.now().date()+dt.timedelta(days=1)
         with care.connect() as c:
@@ -48,6 +50,7 @@ class PaymentJobsTests(unittest.TestCase):
                              checkout.services.existing(c, self.reference), {})
 
     def tearDown(self):
+        payment_email.clear(self.owner)
         care.db = self.previous_db
         self.env.stop()
         self.tmp.cleanup()
@@ -138,6 +141,95 @@ class PaymentJobsTests(unittest.TestCase):
         self.assertEqual(result['booking_state'], 'pay_at_counter')
         self.assertEqual(self.payment()['state'], 'Pending')
         self.assertIsNone(self.payment()['payment_id'])
+
+    def test_counter_language_records_unpaid_choice(self):
+        payment_email.offer(self.owner, self.reference, 500, 'en')
+        result = payment_email.route(self.owner, "I'll pay at the counter", 'en')
+        self.assertEqual(result['receptionReference'], self.reference)
+        self.assertEqual(self.payment()['preference'], 'Reception')
+        self.assertFalse(checkout.status(self.payment())['paid'])
+
+    def test_cancelled_booking_does_not_claim_counter_confirmation(self):
+        payment_email.offer(self.owner, self.reference, 500, 'en')
+        care.transact(lambda c: c.update('appointments', {'status': 'Cancelled'}, {'id': self.reference}))
+        result = payment_email.route(self.owner, 'pay at counter', 'en')
+        self.assertNotIn('receptionReference', result)
+        self.assertIn('no longer active', result['reply'])
+        self.assertIsNone(self.payment()['preference'])
+
+    def test_email_choice_and_confirmation_recover_after_cache_loss(self):
+        with patch.object(checkout, 'client') as api, patch.object(payment_email, 'transmit') as smtp:
+            # No process-local offer survived; recover only this owner's active booking.
+            self.assertEqual(payment_email.route(self.owner, 'email', 'en')['step'], 'email')
+            preview = payment_email.route(self.owner, 'my email is fictional@example.org', 'en')
+            self.assertEqual(preview['emailPreview'], 'fictional@example.org')
+            self.assertEqual(preview['step'], 'email-confirm')
+            payment_email.clear(self.owner)
+            self.assertEqual(payment_email.route(self.owner, 'yes', 'en')['step'], 'email')
+            smtp.assert_not_called()
+            api.assert_not_called()
+            self.assertIsNone(self.payment()['notify_email'])
+            payment_email.route(self.owner, 'fictional@example.org', 'en')
+            api.return_value.payment_link.create.return_value = {'id': 'plink_fixture', 'short_url': 'https://rzp.io/example'}
+            sent = payment_email.route(self.owner, 'yes', 'en')
+            self.assertEqual(sent['deliveryState'], 'sent')
+            self.assertEqual(sent['link'], 'https://rzp.io/example')
+            self.assertEqual(smtp.call_count, 1)
+            # A later bare yes is not new consent to send another message.
+            self.assertIsNone(payment_email.route(self.owner, 'yes', 'en'))
+        self.assertEqual(self.payment()['state'], 'Pending')
+
+    def test_email_unavailable_still_returns_unsent_hosted_link(self):
+        with patch.dict(os.environ, GMAIL_ADDRESS='', GMAIL_APP_PASSWORD=''), \
+                patch.object(checkout, 'client') as api, patch.object(payment_email, 'transmit') as smtp:
+            api.return_value.payment_link.create.return_value = {'id': 'plink_fixture', 'short_url': 'https://rzp.io/example'}
+            prompt = payment_email.offer(self.owner, self.reference, 500, 'en')
+            self.assertIn('Email delivery is currently unavailable', prompt['reply'])
+            result = payment_email.route(self.owner, 'send it to my email', 'en')
+            self.assertEqual(result['link'], 'https://rzp.io/example')
+            self.assertEqual(result['deliveryState'], 'unavailable')
+            self.assertIn('no email was sent', result['reply'])
+            smtp.assert_not_called()
+        self.assertIsNone(self.payment()['notify_email'])
+
+    def test_email_claimed_by_worker_reports_queued_without_false_sent_claim(self):
+        payment_email.offer(self.owner, self.reference, 500, 'en')
+        payment_email.route(self.owner, 'email', 'en')
+        payment_email.route(self.owner, 'fictional@example.org', 'en')
+        with patch.object(checkout, 'client') as api, patch.object(payment_email, 'transmit') as smtp, \
+                patch.object(durable_jobs, 'run_specific', return_value=False):
+            api.return_value.payment_link.create.return_value = {'id': 'plink_fixture', 'short_url': 'https://rzp.io/example'}
+            result = payment_email.route(self.owner, 'yes', 'en')
+            self.assertEqual(result['deliveryState'], 'queued')
+            self.assertIn('Delivery has not been confirmed', result['reply'])
+            self.assertNotIn('I’ve sent', result['reply'])
+            smtp.assert_not_called()
+
+    def test_conversation_smtp_failure_preserves_link_and_retry_job(self):
+        payment_email.route(self.owner, 'email', 'en')
+        payment_email.route(self.owner, 'fictional@example.org', 'en')
+        with patch.object(checkout, 'client') as api, patch.object(payment_email, 'transmit', side_effect=TimeoutError):
+            api.return_value.payment_link.create.return_value = {'id': 'plink_fixture', 'short_url': 'https://rzp.io/example'}
+            result = payment_email.route(self.owner, 'yes', 'en')
+        self.assertEqual(result['link'], 'https://rzp.io/example')
+        self.assertEqual(result['deliveryState'], 'retry')
+        self.assertIn('could not confirm email delivery', result['reply'])
+        with care.connect(readonly=True) as c:
+            self.assertEqual(c.select('durable_jobs', ['state'], {'kind': 'notification'}).fetchone()[0], 'retry')
+        self.assertFalse(checkout.status(self.payment())['paid'])
+
+    def test_email_recovery_cannot_use_another_owners_booking(self):
+        with patch.object(checkout, 'client') as api, patch.object(payment_email, 'transmit') as smtp:
+            result = payment_email.route(desk.token('other-session'), 'email', 'en')
+            self.assertIn('no pending link', result['reply'])
+            api.assert_not_called()
+            smtp.assert_not_called()
+
+    def test_email_address_parser_accepts_speech_prefix_without_header_injection(self):
+        self.assertEqual(payment_email.address('My email is fictional@example.org'), 'fictional@example.org')
+        self.assertEqual(payment_email.address('my email is fictional at example dot org'), 'fictional@example.org')
+        self.assertIsNone(payment_email.address('fictional@example.org\nBcc: hidden@example.org'))
+        self.assertIsNone(payment_email.address(123))
 
     def test_counter_confirmation_uses_saved_contact_once_and_remains_unpaid(self):
         self.set_payment(preference='Reception', notify_email='fictional@example.org')

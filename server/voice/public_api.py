@@ -17,6 +17,7 @@ import desk
 import language
 import services
 import checkout
+import payment_email
 
 _ephemeral_secret = secrets.token_bytes(32)
 _limits = OrderedDict()
@@ -25,6 +26,17 @@ _lock = threading.Lock()
 
 def workflow():
     return os.getenv('VANI_PUBLIC_WORKFLOW', 'directory')
+
+
+def sms_configured():
+    return (all(os.getenv('TWILIO_' + key) for key in ('ACCOUNT_SID', 'AUTH_TOKEN')) and
+            bool(os.getenv('TWILIO_VERIFY_SERVICE_SID') or os.getenv('TWILIO_PHONE_NUMBER')))
+
+
+def capabilities():
+    return dict(workflow=workflow(), bookingEnabled=workflow() == 'booking',
+                smsConfigured=bool(sms_configured()), emailConfigured=payment_email.configured(),
+                paymentsConfigured=checkout.enabled())
 
 
 def validate_config():
@@ -132,6 +144,17 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
                            for kind in booking.KINDS if kind in rates)
         step = json.loads(draft[0]).get('step','') if draft else ''
         return language.translate(booking.result(f'Daily bed rates in rupees are {values}. Which type would you like?',step=step),lang)
+    # A confirmed reservation has no booking draft. Continue its payment/email
+    # conversation before the general-information and SMS-availability gates.
+    # For example, "What email should I use?" must not leave the email step.
+    if not draft:
+        payment = (payment_email.route(desk.token(sid), question, lang, sid) or
+                   desk.payment_question(sid, question, lang))
+        if payment:
+            payment['demo'] = os.getenv('VANI_DEMO_MODE') == 'true'
+            with care.connect(readonly=True) as c:
+                payment['smsEnabled'] = delivery.real(c, sid)
+            return payment
     if not draft and clean in ('hello', 'hi', 'hey', 'namaste', 'नमस्ते'):
         return language.translate(care.answer('hello', readonly=True,public=True), lang)
     if not draft and re.match(r'^(how many|how much|what|which|when|where|is there|is a|are there|do you have)\b',clean):
@@ -139,8 +162,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
     if not draft and re.search(r'\b(fever|cough|cold|diagnos|prescrib|medicine should)\b',clean):
         return booking.result('I cannot diagnose symptoms or recommend treatment. Reception can help arrange a general physician visit. Would you like to book a doctor?')
     demo = os.getenv('VANI_DEMO_MODE') == 'true'
-    sms_ready = (all(os.getenv('TWILIO_' + key) for key in ('ACCOUNT_SID', 'AUTH_TOKEN')) and
-                 bool(os.getenv('TWILIO_VERIFY_SERVICE_SID') or os.getenv('TWILIO_PHONE_NUMBER')))
+    sms_ready = sms_configured()
     if not demo and not sms_ready:
         # Availability and directory questions remain usable; never silently use
         # mock verification against public patient data.
@@ -162,15 +184,29 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
     # trigger optional email/SMS automatically from desk.record here.
     if ref:
         # subscribe owns its transaction; avoid nesting it in this one.
-        with care.connect() as c:
+        def prepare_payment(c):
             active = services.existing(c, ref)
             checkout.prepare(c, desk.token(sid), ref, active, result)
+            return active
+        active = care.transact(prepare_payment)
         if active and mailbox:
             import reminders
             reminders.subscribe(mailbox, ref)
         if active:
             result['state'] = active.get('status', 'Confirmed')
-            result['reply'] += ' Payment is unpaid; you may pay at reception or request a test payment link.'
+            result['reply'] += (' Payment is unpaid.' if lang == 'en' else ' भुगतान अभी बाकी है।')
+            if result.get('deposit') and result.get('razorpay'):
+                offered = payment_email.offer(desk.token(sid), ref, result['deposit'], lang)
+                result.update(step=offered['step'], service='Payment',
+                              reply=result['reply'] + ' ' + offered['reply'])
+            else:
+                result['reply'] += (' You can pay at reception; online payment is unavailable.'
+                                    if lang == 'en' else ' आप रिसेप्शन पर भुगतान कर सकते हैं; ऑनलाइन भुगतान उपलब्ध नहीं है।')
+    if result.get('step') == 'otp':
+        with care.connect(readonly=True) as c:
+            current = c.select('booking_calls', ['state'], {'session': sid}).fetchone()
+        if current:
+            result['mobileSuffix'] = json.loads(current[0]).get('mobile', '')[-4:]
     result['smsEnabled'] = not demo
     result['demo'] = demo
     return result

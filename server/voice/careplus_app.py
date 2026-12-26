@@ -30,7 +30,7 @@ def ready():
         with care.connect(readonly=True) as c:
             c.select('hospital', ['detail'], limit=1).fetchone()
         return {'ready':True,'database':'available','tts':runtime.mode,
-                'voiceConfigured':runtime.diagnostics()['configured']}
+                'voiceConfigured':runtime.diagnostics()['configured'], **public_api.capabilities()}
     except Exception:
         return {'ready':False,'database':'unavailable','tts':runtime.mode}
 
@@ -182,7 +182,9 @@ class Handler(BaseHTTPRequestHandler):
                     if production:
                         booking.end(sid)
                         desk.call(sid,'end')
-                return self.payload(dict(session=desk.token(sid)[:8],tts=runtime.mode,browserSpeechAllowed=runtime.browser_speech_allowed))
+                return self.payload(dict(session=desk.token(sid)[:8],tts=runtime.mode,
+                                         browserSpeechAllowed=runtime.browser_speech_allowed,
+                                         **public_api.capabilities()))
             if self.path=='/api/notify':
                 import notifications,payment_email
                 ref,channel=data.get('reference'),data.get('channel')
@@ -229,7 +231,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.payload(dict(error='Payment provider unavailable.'),401 if auth else 500)
             if self.path=='/api/call' and not opening:
                 desk.call(sid,'start')
-                return self.payload(dict(session=desk.token(sid)[:8]))
+                return self.payload(dict(session=desk.token(sid)[:8],bookingEnabled=True))
             if self.path=='/api/transfer':
                 desk.transfer_outcome(sid,data['reference'],data['outcome'])
                 return self.payload({})

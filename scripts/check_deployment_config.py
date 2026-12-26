@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 FEATURE_KEYS = {
     "payments": ("RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET"),
     "email": ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD"),
-    "sms": ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_PHONE_NUMBER"),
+    "sms": ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"),
+    "booking": ("VANI_PUBLIC_WORKFLOW", "VANI_SESSION_SECRET", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"),
     "whatsapp": (
         "WHATSAPP_ACCESS_TOKEN", "WHATSAPP_PHONE_NUMBER_ID",
         "WHATSAPP_PAYMENT_TEMPLATE", "WHATSAPP_GRAPH_VERSION",
@@ -32,6 +33,15 @@ def check_config(values, features):
     for key in dict.fromkeys(required):
         if not str(values.get(key) or "").strip():
             errors.append(f"{key} is missing")
+
+    if "booking" in features:
+        if values.get("VANI_PUBLIC_WORKFLOW") != "booking":
+            errors.append("VANI_PUBLIC_WORKFLOW must be booking to allow reservations")
+        if values.get("VANI_SESSION_SECRET") and len(values["VANI_SESSION_SECRET"]) < 32:
+            errors.append("VANI_SESSION_SECRET must contain at least 32 characters")
+    if set(features) & {"sms", "booking"} and not any(
+            str(values.get(key) or "").strip() for key in ("TWILIO_VERIFY_SERVICE_SID", "TWILIO_PHONE_NUMBER")):
+        errors.append("TWILIO_VERIFY_SERVICE_SID or TWILIO_PHONE_NUMBER is required for OTP delivery")
 
     storage = str(values.get("VANI_STORAGE") or "").strip().lower()
     if storage and storage != "mongodb":

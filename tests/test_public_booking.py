@@ -20,6 +20,7 @@ import durable_jobs
 import notifications
 import public_api
 import public_booking
+import language
 
 
 class PublicBookingTest(unittest.TestCase):
@@ -155,6 +156,57 @@ class PublicBookingTest(unittest.TestCase):
                 self.assertEqual(payment['state'], 'Pending')
                 self.assertEqual(payment['booking_state'], 'awaiting_payment')
                 self.assertFalse(checkout.status(payment)['paid'])
+
+    def test_complete_spoken_bed_otp_email_and_payment_link_conversation(self):
+        with patch.object(delivery, 'send', return_value='SMfixture') as sms, \
+                patch.object(checkout, 'client') as api, patch('payment_email.transmit') as smtp:
+            api.return_value.payment_link.create.return_value = {
+                'id':'plink_spoken', 'short_url':'https://rzp.io/spoken-fixture'}
+            for question,step in [('book a general bed','arrival'),('tomorrow','arrival'),
+                                  ('10 am','days'),('I will need it for two days','name'),
+                                  ('Example Patient','age'),('my age is thirty five','mobile')]:
+                with self.subTest(question=question):
+                    self.assertEqual(self.ask(question)['step'],step)
+            challenge = self.ask('my number is +91 98765 43210')
+            self.assertEqual(challenge['step'],'otp')
+            self.assertEqual(challenge['mobileSuffix'],'3210')
+            self.assertNotIn('otp',challenge)
+            code = re.search(r'code: (\d{6})',sms.call_args.args[1])[1]
+            self.assertTrue(self.ask(code)['verified'])
+            confirmed = self.ask('yes confirm it')
+            self.assertEqual(confirmed['step'],'payment-choice')
+            self.assertIn('unpaid',confirmed['reply'])
+            smtp.assert_not_called()
+            api.return_value.payment_link.create.assert_not_called()
+            self.assertEqual(self.ask('Can you send it by email?')['step'],'email')
+            address = self.ask('my email is fictional@example.org')
+            self.assertEqual(address['step'],'email-confirm')
+            self.assertEqual(address['emailPreview'],'fictional@example.org')
+            smtp.assert_not_called()
+            sent = self.ask('yes')
+            self.assertEqual(sent['link'],'https://rzp.io/spoken-fixture')
+            self.assertEqual(sent['linkReference'],confirmed['booking'])
+            self.assertEqual(sent['deliveryState'],'sent')
+            self.assertEqual(smtp.call_count,1)
+            self.assertEqual(smtp.call_args.args[0]['To'],'fictional@example.org')
+            self.assertEqual(sms.call_count,1)
+            with care.connect(readonly=True) as connection:
+                saved = checkout.get(connection,confirmed['booking'],desk.token(self.session))
+                self.assertEqual(saved['state'],'Pending')
+                self.assertFalse(checkout.status(saved)['paid'])
+
+    def test_spoken_quantities_preserve_limits_and_reject_decimal_coercion(self):
+        self.assertEqual(language.number(language.normalize('मेरी उम्र पैंतीस है','age')),35)
+        self.assertIsNone(booking.parse_arrival('yesterday at 10 am','2099-01-01'))
+        for value,expected in [('my age is thirty five',35),('I am 35 years',35),
+                               ('age is one hundred and twenty',120),('35.5',None),
+                               ('twenty cats',None),('-5',None)]:
+            with self.subTest(age=value):
+                self.assertEqual(booking.quantity(value.lower(),'age'),expected)
+        for value,expected in [('I will need it for two days',2),('for twenty one nights',21),
+                               ('two and three days',None),('2.5 days',None)]:
+            with self.subTest(days=value):
+                self.assertEqual(booking.quantity(value.lower(),'days'),expected)
 
 
 if __name__ == '__main__':

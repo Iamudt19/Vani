@@ -10,22 +10,55 @@ const format = new Intl.DateTimeFormat('en-IN', {
   hour:'numeric', minute:'2-digit',
 });
 
-async function request(route:string, body:object, signal?:AbortSignal) {
-  let session='';
-  if(!import.meta.env.DEV){
-    const result=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({mailbox:reminderMailbox()}),signal});
-    const payload=await result.json();
-    if(!result.ok)throw Error(payload.error||'Could not open the reminder inbox.');
-    session=payload.session;
+let cachedSession:{session:string;expires:number;mailbox:string}|undefined;
+let sessionRequest:Promise<string>|undefined;
+
+async function postJson(route:string,body:object,signal?:AbortSignal){
+  const controller=new AbortController();
+  const cancel=()=>controller.abort();
+  signal?.addEventListener('abort',cancel,{once:true});
+  if(signal?.aborted)controller.abort();
+  const timeout=window.setTimeout(cancel,25000);
+  try{
+    const response=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(body),signal:controller.signal});
+    const data=await response.json();
+    if(!response.ok){
+      if(response.status===401)cachedSession=undefined;
+      throw Error(data.error||'Reminders are unavailable. Please retry.');
+    }
+    return data;
+  }catch(error){
+    if(controller.signal.aborted&&route.endsWith('/respond')){
+      throw Error('Could not confirm the change. Refresh the appointment status before trying again.');
+    }
+    throw error;
+  }finally{
+    window.clearTimeout(timeout);signal?.removeEventListener('abort',cancel);
   }
-  const response = await fetch('/api/reminders'+route, {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({...body, session, mailbox:reminderMailbox()}), signal,
-  });
-  const data = await response.json();
-  if (!response.ok) throw Error(data.error || 'Reminders are unavailable. Please retry.');
-  return data;
+}
+
+async function reminderSession(mailbox:string){
+  if(import.meta.env.DEV)return '';
+  if(cachedSession?.mailbox===mailbox&&cachedSession.expires>Date.now()/1000+60)return cachedSession.session;
+  if(!sessionRequest){
+    // Transcript updates can request another refresh while a prior render is
+    // being cancelled. Share renewal without consuming one session per turn.
+    sessionRequest=(async()=>{
+      const data=await postJson('/api/session',{mailbox});
+      if(typeof data.session!=='string'||!data.session||typeof data.expires!=='number')throw Error('Could not open the reminder inbox.');
+      cachedSession={session:data.session,expires:data.expires,mailbox};
+      return data.session;
+    })().finally(()=>{sessionRequest=undefined});
+  }
+  return sessionRequest;
+}
+
+async function request(route:string, body:object, signal?:AbortSignal) {
+  const mailbox=reminderMailbox();
+  const session=await reminderSession(mailbox);
+  if(signal?.aborted)throw new DOMException('Request cancelled','AbortError');
+  return postJson('/api/reminders'+route,{...body,session,mailbox},signal);
 }
 
 export default function AppointmentReminders({revision, onChange}:{revision:number; onChange:()=>void}) {
