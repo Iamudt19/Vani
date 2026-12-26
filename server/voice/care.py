@@ -150,6 +150,8 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
     owner = nullcontext(connection) if connection is not None else connect(readonly=readonly or not writing)
     with owner as c:
         if readonly and writing:
+            if re.match(r'^(book|reserve)\b',q):
+                return say('Did you want to book a bed, doctor appointment, lab test, or ambulance?')
             return say('Please ask a hospital information question.')
         def identity():
             info=dict(_cached_rows(c,'hospital',60))

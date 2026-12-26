@@ -375,8 +375,8 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                 'expires': now_m + _VOICE_TTL,
             }
         return booking.result(
-            'Would you like to tell me the details on this call, or should I email you a quick booking form link so you can fill it and pay online?'
-            if en else 'क्या आप विवरण इसी कॉल पर बताएँगे, या मैं ईमेल पर एक बुकिंग फॉर्म लिंक भेजूँ?',
+            'Would you like to finish on this call, or should I email you a booking form?'
+            if en else 'क्या आप विवरण इसी कॉल पर बताएँगे, या मैं ईमेल पर फॉर्म भेजूँ?',
             step='choose-mode', service=service,
         )
 

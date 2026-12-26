@@ -476,7 +476,7 @@ class Handler(BaseHTTPRequestHandler):
                         except Exception:
                             pass
                     threading.Thread(target=_start_twilio,daemon=True).start()
-                    reply='Hello, this is CarePlus Hospital in Patna. How can I help you today? You can ask about doctors, beds, lab tests, or say book a bed.'
+                    reply='Hello, CarePlus Hospital Patna. How can I help you today?'
                 else:
                     t0=time.monotonic()
                     result=public_api.answer(sid,user_text,'','en')
@@ -488,13 +488,9 @@ class Handler(BaseHTTPRequestHandler):
                     if result.get('handoff'):
                         reply+=' Our team has received your call summary.'
                 safe_reply=escape(reply)
-                # Keep en-IN without legacy speechModel/enhanced flags so Twilio
-                # picks its best multi-provider en-IN STT automatically.
-                # bargeIn="false" prevents Vani's own audio from echoing/clipping,
-                # hints boost domain words, and rate="106%" keeps 8 kHz PSTN crisp.
-                # Give digit/email steps a 2s pause window so input never cuts off.
-                step_now=(result or {}).get('step') if user_text else ''
-                sp_timeout='2' if step_now in ('mobile','otp','email') else '1'
+                # Keep plain en-IN + adaptive speechTimeout="auto" + bargeIn="true"
+                # so callers aren't cut off mid-phrase or locked out during playback.
+                # Plain Polly.Aditi without <prosody> avoids 8 kHz PSTN distortion.
                 hints=('book a bed, general, private, ICU, emergency, doctor, Sharma, Singh, Verma, '
                        'Gupta, Kumar, blood test, CBC, MRI, X-ray, ECG, ultrasound, yes, confirm, '
                        'cancel, resend code, email form, on call, email, payment link, reception, REQ, VAN')
@@ -502,14 +498,14 @@ class Handler(BaseHTTPRequestHandler):
                     '<?xml version="1.0" encoding="UTF-8"?>'
                     '<Response>'
                     f'<Gather input="speech dtmf" action="{hook_url}" method="POST" '
-                    f'bargeIn="false" speechTimeout="{sp_timeout}" language="en-IN" timeout="20" hints="{hints}">'
-                    f'<Say voice="Polly.Aditi" language="en-IN"><prosody rate="106%">{safe_reply}</prosody></Say>'
+                    f'bargeIn="true" speechTimeout="auto" language="en-IN" timeout="20" hints="{hints}">'
+                    f'<Say voice="Polly.Aditi" language="en-IN">{safe_reply}</Say>'
                     '</Gather>'
                     f'<Gather input="speech dtmf" action="{hook_url}" method="POST" '
-                    f'bargeIn="false" speechTimeout="{sp_timeout}" language="en-IN" timeout="20" hints="{hints}">'
-                    '<Say voice="Polly.Aditi" language="en-IN"><prosody rate="106%">Still here. Please tell me how I can help, or say goodbye.</prosody></Say>'
+                    f'bargeIn="true" speechTimeout="auto" language="en-IN" timeout="20" hints="{hints}">'
+                    '<Say voice="Polly.Aditi" language="en-IN">Still here. How can I help?</Say>'
                     '</Gather>'
-                    '<Say voice="Polly.Aditi" language="en-IN"><prosody rate="106%">No response received. Thank you for calling CarePlus Hospital. Goodbye.</prosody></Say>'
+                    '<Say voice="Polly.Aditi" language="en-IN">Goodbye from CarePlus Hospital.</Say>'
                     '<Hangup/>'
                     '</Response>'
                 ).encode('utf-8')
