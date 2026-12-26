@@ -289,13 +289,13 @@ export function useVoiceCall(){
     if(browserUtterance.current){
       browserUtterance.current.onend=browserUtterance.current.onerror=null;
       window.speechSynthesis?.cancel();browserUtterance.current=null;
-      echoUntil.current=performance.now()+450;
+      echoUntil.current=performance.now()+300;
     }
     window.clearTimeout(browserStartTimer.current);browserStartTimer.current=undefined;
     browserSpeechReject.current?.(new DOMException('Voice cancelled','AbortError'));browserSpeechReject.current=null;
     if(source.current){
       source.current.onended=null;source.current.stop();source.current.disconnect();
-      source.current=null;echoUntil.current=performance.now()+450;
+      source.current=null;echoUntil.current=performance.now()+300;
     }
     output.current?.disconnect();output.current=null;setPlaying(false);
   }
@@ -366,7 +366,7 @@ export function useVoiceCall(){
     };
     r.onend=()=>{
       if(mic.current!==r)return;
-      volume(1);mic.current=null;setActive(false);setSpeaking(false);setTimeout(listen,250);
+      volume(1);mic.current=null;setActive(false);setSpeaking(false);setTimeout(listen,100);
     };
     try{r.start();setActive(true)}catch{pause();error('Use text or retry the microphone.')}
   }
@@ -616,6 +616,9 @@ export function useVoiceCall(){
     void ctx.current?.close();ctx.current=null;setStatus('ended');
   }
   useEffect(()=>{
+    if(typeof window!=='undefined'&&'speechSynthesis' in window){
+      window.speechSynthesis.getVoices();
+    }
     const leave=()=>{if(live.current || opening.current)endCall()};
     window.addEventListener("pagehide",leave);
     const timer=import.meta.env.DEV ? setInterval(refreshJudgeProof,5000) : undefined;

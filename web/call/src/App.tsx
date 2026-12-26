@@ -101,8 +101,7 @@ export function App() {
   React.useEffect(()=>{
     const change=()=>setTab(route());window.addEventListener('popstate',change);
     const count=async()=>{try{const r=await fetch('/api/queue-count');if(r.ok)setPending((await r.json()).count)}catch{}};
-    if(!import.meta.env.DEV)return ()=>window.removeEventListener('popstate',change);
-    void count();const id=setInterval(count,5000);
+    void count();const id=setInterval(count,import.meta.env.DEV?5000:15000);
     return ()=>{clearInterval(id);window.removeEventListener('popstate',change)};
   },[]);
   function navigate(next:string){
@@ -257,9 +256,10 @@ export function App() {
           </details>
           {step==="checkout" && <div className="email-review" role="status"><strong>Choose payment</strong><button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("pay online")}>Email payment link</button><button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("pay at reception")}>Pay at reception</button></div>}
           {step==="payment-choice" && <div className="email-review" role="status">
-            <strong>Booking confirmed. How would you like to pay?</strong>
-            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("WhatsApp")}>WhatsApp link to verified mobile</button>
-            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Email me the link")}>Email payment link</button>
+            <strong>Booking confirmed. How would you like to receive the payment link?</strong>
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Email me the link")}>Email link (Gmail)</button>
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("SMS link")}>SMS link (Twilio)</button>
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Send by both email and SMS")}>Both (Email + SMS)</button>
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Pay at reception")}>Pay at reception</button>
           </div>}
           {step.startsWith("email") && <div className="email-review" role="status">

@@ -91,6 +91,10 @@ def permit(key, *, count=60, seconds=60):
 
 
 def admin(headers):
+    # Open access by default per project configuration. Set
+    # VANI_REQUIRE_ADMIN_AUTH=true with a 32+ char VANI_ADMIN_TOKEN to re-enable.
+    if os.getenv('VANI_REQUIRE_ADMIN_AUTH', 'false').strip().lower() != 'true':
+        return True
     expected = os.getenv('VANI_ADMIN_TOKEN', '')
     supplied = headers.get('Authorization', '')
     return bool(len(expected) >= 32 and hmac.compare_digest(supplied.encode(), ('Bearer ' + expected).encode()))

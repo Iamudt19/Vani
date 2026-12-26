@@ -40,13 +40,34 @@ def whatsapp(number, amount, url):
 
 
 def queue_link(c, reference, owner, channel, destination=None, *, key=None):
-    """Caller establishes explicit consent; phone channels use booking mobile."""
+    """Caller establishes explicit consent; phone channels use booking mobile.
+    Supports 'Email', 'SMS', 'WhatsApp', and 'Both' (Email + SMS as separate jobs).
+    """
     import checkout
     import payment_email
     p = checkout.get(c, reference, owner)
     active = services.existing(c, reference, include_holds=True)
     if not active or not p['link_url'] or p['state'] != 'Pending':
         raise ValueError('No active payment link')
+    if channel == 'Both':
+        email_dest = payment_email.address(destination or p.get('notify_email') or '')
+        mobile_dest = active['mobile']
+        if not email_dest:
+            raise ValueError('Invalid email')
+        if not re.fullmatch(r'[6-9][0-9]{9}', mobile_dest or ''):
+            raise ValueError('Destination differs from verified booking')
+        c.update('desk_payments', {'notify_email': email_dest, 'preference': 'Email+SMS'},
+                 {'reference': reference, 'token': owner})
+        email_key = f'{key}:email' if key else f'{reference}:{p["link_id"]}:Email:{email_dest}'
+        sms_key = f'{key}:sms' if key else f'{reference}:{p["link_id"]}:SMS:{mobile_dest}'
+        return [
+            durable_jobs.enqueue(c, 'notification', email_key,
+                dict(reference=reference, owner=owner, event='payment_link', channel='Email',
+                     destination=email_dest, link_id=p['link_id'])),
+            durable_jobs.enqueue(c, 'notification', sms_key,
+                dict(reference=reference, owner=owner, event='payment_link', channel='SMS',
+                     destination=mobile_dest, link_id=p['link_id'])),
+        ]
     if channel == 'Email':
         destination = payment_email.address(destination or p.get('notify_email') or '')
         if not destination:

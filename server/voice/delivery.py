@@ -127,6 +127,21 @@ def send(number,body):
     return msg.sid
 
 
+def _release_rate_limit(mobile):
+    """Remove the most recent rate-limit entry when provider delivery fails."""
+    if not mobile:
+        return
+    try:
+        target=digest('rate',mobile)
+        def undo(c):
+            row=c.select('sms_limits',['at'],{'recipient':target},order=[('at',-1)],limit=1).fetchone()
+            if row:
+                c.delete('sms_limits',{'recipient':target,'at':row[0]})
+        care.transact(undo,guards=[])
+    except Exception:
+        pass
+
+
 def notify(sid,r,lang):
     """Run only after the booking transaction commits. Never return a real OTP."""
     code=r.pop('otp',None)
@@ -136,10 +151,11 @@ def notify(sid,r,lang):
             r['reply']='Enter the code sent by SMS.' if en else 'एसएमएस का कोड डालें।'
         return
     if r.get('step')=='mobile':
-        r['reply']=('What’s your 10-digit mobile number? I’ll text you a verification code.' if en else
-                    'एसएमएस के लिए अपना दस अंकों का मोबाइल नंबर बताएं।')
         if r.pop('limited',False):
             r['reply']=('SMS limit reached. Wait at least a minute before retrying.' if en else 'एसएमएस सीमा पूरी हुई। कुछ देर बाद कोशिश करें।')
+        elif (r.get('reply') or '').strip() in ('What’s your 10-digit mobile number?','What\'s your 10-digit mobile number?','Please provide the mobile number used for the booking.'):
+            r['reply']=('What’s your 10-digit mobile number? I’ll text you a verification code.' if en else
+                        'एसएमएस के लिए अपना दस अंकों का मोबाइल नंबर बताएं।')
     if r.get('step')!='otp':
         return
     if r.get('limited'):
@@ -166,6 +182,7 @@ def notify(sid,r,lang):
             else:
                 send(state['mobile'],f'Vani verification code: {code}. Expires in 5 minutes. Enter only in Vani. Do not share.')
         except Exception as exc:
+            _release_rate_limit(state.get('mobile'))
             with care.connect() as c:
                 state.update(step='mobile',prompt='Repeat the mobile number.')
                 state.pop('code',None)

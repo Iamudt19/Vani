@@ -195,21 +195,29 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/notify':
                 import notifications,payment_email
                 ref,channel=data.get('reference'),data.get('channel')
-                if data.get('consent') is not True or channel not in ('email','sms','whatsapp'):
+                if data.get('consent') is not True or channel not in ('email','sms','whatsapp','both'):
                     return self.payload({'error':'Choose a channel and explicitly allow delivery.'},400)
                 destination=data.get('destination')
-                if channel=='email' and not payment_email.address(destination or ''):
+                if channel in ('email','both') and not payment_email.address(destination or ''):
                     return self.payload({'error':'Enter a valid email address.'},400)
                 if channel!='email':
-                    with care.connect(readonly=True) as c:
-                        checkout.get(c,ref,desk.token(sid))
-                        active=services.existing(c,ref)
-                        if not active or not delivery.verified(c,sid,active['mobile']):
-                            return self.payload({'error':'Verify the booking mobile before requesting delivery.'},403)
-                        destination=active['mobile']
-                channel_name={'email':'Email','sms':'SMS','whatsapp':'WhatsApp'}[channel]
-                job=care.transact(lambda c: notifications.queue_link(c,ref,desk.token(sid),channel_name,destination),guards=[])
-                return self.payload({'queued':True,'job':job,'message':'Delivery queued; not yet sent.'},202)
+                    try:
+                        with care.connect(readonly=True) as c:
+                            checkout.get(c,ref,desk.token(sid))
+                            active=services.existing(c,ref,include_holds=True)
+                            if not active or not delivery.verified(c,sid,active['mobile']):
+                                return self.payload({'error':'Verify the booking mobile before requesting delivery.'},403)
+                            if channel!='both':
+                                destination=active['mobile']
+                    except ValueError:
+                        return self.payload({'error':'Payment not found for this booking.'},404)
+                channel_name={'email':'Email','sms':'SMS','whatsapp':'WhatsApp','both':'Both'}[channel]
+                try:
+                    job=care.transact(lambda c: notifications.queue_link(c,ref,desk.token(sid),channel_name,destination),guards=[])
+                except ValueError as exc:
+                    return self.payload({'error':str(exc)},400)
+                return self.payload({'queued':True,'job':job,'channels':['email','sms'] if channel=='both' else [channel],
+                                     'message':'Delivery queued; not yet sent.'},202)
             if self.path in ('/api/reminders','/api/reminders/respond'):
                 try:
                     if self.path=='/api/reminders':
@@ -283,7 +291,7 @@ class Handler(BaseHTTPRequestHandler):
                 sms=delivery.bind(sid,False if telephone else upgrade or data.get('sms') is True)
                 if telephone and sms:
                     return self.payload(booking.result('Start a new telephone demo call. SMS is disabled for this channel.'))
-                if sms and not all(os.getenv('TWILIO_'+key) for key in ('ACCOUNT_SID','AUTH_TOKEN','PHONE_NUMBER')):
+                if sms and not public_api.sms_configured():
                     return self.payload(booking.result('SMS is unavailable. Start a new demo call.'))
                 r=desk.route(sid,q,lang,payments=not telephone,
                              live_transfer=telephone and data.get('transfer') is True)

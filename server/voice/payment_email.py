@@ -34,18 +34,25 @@ def address(text):
         if '.@' not in text:return text
 
 
+def _setting(name):
+    values=dotenv_values(Path(__file__).resolve().parents[2]/'.env')
+    return (os.environ[name] if name in os.environ else values.get(name) or '').strip()
+
+
 def settings():
     # Read local changes at booking time so initial setup doesn't interrupt a call.
-    values=dotenv_values(Path(__file__).resolve().parents[2]/'.env')
-    def setting(name):
-        return (os.environ[name] if name in os.environ else values.get(name) or '').strip()
-    return setting('GMAIL_ADDRESS'),setting('GMAIL_APP_PASSWORD').replace(' ','')
+    return _setting('GMAIL_ADDRESS'),_setting('GMAIL_APP_PASSWORD').replace(' ','')
+
+
+def oauth_settings():
+    return (_setting('GMAIL_CLIENT_ID'),_setting('GMAIL_CLIENT_SECRET'),_setting('GMAIL_REFRESH_TOKEN'))
 
 
 def configured():
     sender,password=settings()
-    if os.getenv('RENDER') or os.getenv('GMAIL_REFRESH_TOKEN'):
-        return bool(address(sender) and all(os.getenv('GMAIL_'+k) for k in ('CLIENT_ID','CLIENT_SECRET','REFRESH_TOKEN')))
+    cid,csecret,rtoken=oauth_settings()
+    if os.getenv('RENDER') or rtoken:
+        return bool(address(sender) and cid and csecret and rtoken)
     return bool(address(sender) and password)
 
 
@@ -64,15 +71,16 @@ def send(to,ref,amount,url):
 
 def transmit(msg):
     sender,password=settings()
+    cid,csecret,rtoken=oauth_settings()
     msg['From']=sender
-    if os.getenv('RENDER') or os.getenv('GMAIL_REFRESH_TOKEN'):
+    if os.getenv('RENDER') or rtoken:
         import base64
         import requests
         if not configured():
             raise RuntimeError('Gmail API unavailable')
         auth=requests.post('https://oauth2.googleapis.com/token',data={
-            'client_id':os.environ['GMAIL_CLIENT_ID'],'client_secret':os.environ['GMAIL_CLIENT_SECRET'],
-            'refresh_token':os.environ['GMAIL_REFRESH_TOKEN'],'grant_type':'refresh_token'},timeout=8)
+            'client_id':cid,'client_secret':csecret,
+            'refresh_token':rtoken,'grant_type':'refresh_token'},timeout=8)
         auth.raise_for_status()
         response=requests.post('https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
             headers={'Authorization':'Bearer '+auth.json()['access_token']},
@@ -184,10 +192,35 @@ def route(owner,q,lang,sid=None):
         current=(payment['reference'],None,time.monotonic()+600)
         with lock:pending[owner]=current
     ref,to,expiry=current
-    if value in ('whatsapp','whats app','send on whatsapp','whatsapp link','email','email link'):
-        if value.startswith('email'):
+    if value in ('whatsapp','whats app','send on whatsapp','whatsapp link','email','email link','sms','sms link','send by sms','both','email and sms','send by both email and sms'):
+        if value in ('email','email link'):
             if not configured():return unavailable_link(owner,ref,lang)
             return start(owner,ref,lang)
+        if value in ('sms','sms link','send by sms'):
+            if not sid:
+                return booking.result('SMS needs a verified mobile session. Choose email link or pay at reception.')
+            with care.connect() as c:
+                active=checkout.services.existing(c,ref,include_holds=True)
+                if not active or not checkout.delivery.verified(c,sid,active['mobile']):
+                    return booking.result('SMS needs a verified mobile. Choose email link or pay at reception.')
+            try:
+                checkout.link_sms(owner,sid,ref)
+                with care.connect() as c:
+                    link=c.select('desk_payments',['link_url','amount'],where={'reference':ref,'token':owner}).fetchone()
+                return booking.result('I’ve submitted the payment link by SMS. When you’re ready, ask me to check payment status.' if en else 'पेमेंट लिंक एसएमएस से भेज दिया है।',
+                                      link=link[0] if link else None,linkReference=ref,amount=link[1] if link else None,deliveryState='queued')
+            except Exception:
+                return booking.result('SMS delivery could not be confirmed. Choose email link or pay at reception.')
+        if value in ('both','email and sms','send by both email and sms'):
+            if not configured():return unavailable_link(owner,ref,lang)
+            if not sid:
+                return booking.result('SMS needs a verified mobile. Choose email link or pay at reception.')
+            with care.connect() as c:
+                active=checkout.services.existing(c,ref,include_holds=True)
+                if not active or not checkout.delivery.verified(c,sid,active['mobile']):
+                    return booking.result('SMS needs a verified mobile. Choose email link or pay at reception.')
+            with lock:pending[owner]=(ref,('both',active['mobile'],None),expiry)
+            return booking.result('What email address should receive the payment link along with SMS?' if en else 'एसएमएस के साथ पेमेंट लिंक किस ईमेल पर भेजूँ?',step='email',service='Payment')
         if not sid or not notifications.whatsapp_ready():
             return booking.result('WhatsApp is unavailable. Say email link or pay at reception.')
         with care.connect() as c:
@@ -196,9 +229,12 @@ def route(owner,q,lang,sid=None):
                 return booking.result('WhatsApp needs a verified mobile. Say email link or pay at reception.')
         with lock:pending[owner]=(ref,('whatsapp',active['mobile'],None),expiry)
         return booking.result('What email should receive the confirmation after payment?',step='email',service='Payment')
-    via_wa=isinstance(to,tuple)
-    if via_wa:
-        _,number,to=to
+    via_mode=to[0] if isinstance(to,tuple) else 'email'
+    via_wa=via_mode=='whatsapp'
+    via_both=via_mode=='both'
+    number=to[1] if isinstance(to,tuple) else None
+    if isinstance(to,tuple):
+        to=to[2]
     if '@' not in value and re.search(r'payment status|paid|received.*payment|check.*payment|not.*payment|done.*payment|payment.*done|how much|भुगतान हुआ|पेमेंट स्टेटस',value):
         clear(owner)
         return
@@ -225,6 +261,12 @@ def route(owner,q,lang,sid=None):
         if not configured():return unavailable_link(owner,ref,lang)
         delivery_state='failed'
         try:
+            if via_both:
+                link_res=checkout.request(owner,dict(action='link',reference=ref))
+                jobs=care.transact(lambda c: notifications.queue_link(c,ref,owner,'Both',to),guards=[])
+                delivery_state='queued'
+                reply='I’ve queued the payment link to both your email and SMS. When you’re ready, ask me to check the payment status.' if en else 'पेमेंट लिंक ईमेल और एसएमएस दोनों पर कतार में लगा दिया है।'
+                return booking.result(reply,link=link_res['link'],linkReference=ref,amount=link_res['amount'],deliveryState=delivery_state,jobs=jobs)
             channel='WhatsApp' if via_wa else 'Email'
             def deliver(amount,url):
                 if via_wa:
@@ -243,11 +285,14 @@ def route(owner,q,lang,sid=None):
         except smtplib.SMTPAuthenticationError:
             delivery_state='retry'
             reply='Gmail sign-in failed. Check the sender address and app password.' if en else 'जीमेल लॉगिन असफल रहा।'
-        except Exception:
+        except Exception as exc:
             delivery_state='retry'
             if via_wa:
                 return booking.result('WhatsApp delivery could not be confirmed. Request an email link or pay at reception.')
-            reply='I could not confirm email delivery. Use the caller panel or ask to email the link again in a minute.' if en else 'ईमेल की पुष्टि नहीं हुई। फोन पैनल देखें या एक मिनट बाद कोशिश करें।'
+            if 'oauth2.googleapis.com' in str(exc) or 'gmail.googleapis.com' in str(exc) or type(exc).__name__=='HTTPError':
+                reply='Gmail API rejected the request. Re-authorize GMAIL_REFRESH_TOKEN and verify GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET.' if en else 'जीमेल एपीआई प्रमाणीकरण असफल रहा।'
+            else:
+                reply='I could not confirm email delivery. Use the caller panel or ask to email the link again in a minute.' if en else 'ईमेल की पुष्टि नहीं हुई। फोन पैनल देखें या एक मिनट बाद कोशिश करें।'
         with care.connect() as c:
             link=c.select('desk_payments', ['link_url', 'amount'], where={'$and': [{'reference': {'$eq': ref}}, {'token': {'$eq': owner}}]}).fetchone()
         return booking.result(reply,link=link[0] if link else None,linkReference=ref,amount=link[1] if link else None,
@@ -258,9 +303,9 @@ def route(owner,q,lang,sid=None):
     if to=='' and not address(q):
         return booking.result('Please say email link or pay at reception.' if en else 'ईमेल लिंक या रिसेप्शन कहें।',step='payment-choice',service='Payment')
     candidate=address(q)
-    with lock:pending[owner]=(ref,('whatsapp',number,candidate) if via_wa else candidate,expiry)
+    with lock:pending[owner]=(ref,(via_mode,number,candidate) if via_mode in ('whatsapp','both') else candidate,expiry)
     if candidate and en:
-        destination='WhatsApp ending in '+number[-4:] if via_wa else 'email'
+        destination='WhatsApp ending in '+number[-4:] if via_wa else ('email and SMS ending in '+number[-4:] if via_both else 'email')
         return booking.result(f'Check the email on screen for your confirmation. Say yes to send the test link by {destination}, or yes with feedback to also receive a feedback email after this call.',step='email-confirm',service='Payment',emailPreview=candidate)
     if not candidate:
         return booking.result('Please type the full email address or say skip.' if en else 'पूरा ईमेल टाइप करें या स्किप कहें।',step='email',service='Payment')
