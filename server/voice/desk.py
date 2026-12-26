@@ -288,7 +288,8 @@ def manual(d):
     op=d['action']
     with care.connect() as c:
         c.execute('BEGIN IMMEDIATE')
-        booking.expire(c)
+        if op in ('appointment','maintenance'):
+            booking.expire(c)
         if op=='queue':
             if d['status'] not in states or d['department'] not in queues:raise ValueError
             if not c.update('desk_handoffs', {'status': d['status'], 'owner': d['owner'].strip()[:40] or 'Unassigned', 'department': d['department']}, {'id': {'$eq': d['id']}}).rowcount:raise ValueError

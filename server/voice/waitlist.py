@@ -107,9 +107,10 @@ def sweep(c):
             break
 
 
-def snapshot(c):
+def snapshot(c, *, do_sweep=True):
     import services
-    sweep(c)
+    if do_sweep and not getattr(c, 'readonly', False):
+        sweep(c)
     slots = {s['id']: s for s in rows(c, 'waitlist_slots')}
     doctors = dict(c.select('doctors', ['id', 'name']))
     resources = [dict(service='Doctor', id=key, label='Dr '+name) for key, name in doctors.items()]

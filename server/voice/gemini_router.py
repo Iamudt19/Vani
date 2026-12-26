@@ -13,8 +13,10 @@ import os
 import re
 import requests
 
-DEFAULT_MODEL = 'gemini-2.5-flash'
+DEFAULT_MODEL = 'gemini-flash-latest'
+FALLBACK_MODELS = ('gemini-flash-latest', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash')
 _SENSITIVE_RE = re.compile(r'\b\d{6}\b|\b\d{10}\b')
+_resolved_model = None
 
 _SYSTEM_PROMPT = (
     'You are the natural-language understanding layer for CarePlus Hospital (Patna, India) AI frontdesk. '
@@ -67,28 +69,43 @@ def route_intent(
         return None
     if step in ('mobile', 'otp', 'lookup-otp', 'email', 'lookup-email'):
         return None
+    global _last_status, _resolved_model
     key = os.environ['GEMINI_API_KEY'].strip()
-    model = os.getenv('GEMINI_MODEL', DEFAULT_MODEL).strip() or DEFAULT_MODEL
-    url = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
+    env_model = os.getenv('GEMINI_MODEL', '').strip()
+    candidates = [env_model] if env_model else ([_resolved_model] if _resolved_model else []) + [
+        m for m in FALLBACK_MODELS if m != _resolved_model
+    ]
     context = f'Current step: {step or "idle"}\nCurrent service: {service or "none"}\nLast question asked: {(prompt or "")[:180]}\nCaller said: {clean}'
-    body = {
-        'system_instruction': {'parts': [{'text': _SYSTEM_PROMPT}]},
-        'contents': [{'role': 'user', 'parts': [{'text': context}]}],
-        'generationConfig': {
-            'temperature': 0.0,
-            'maxOutputTokens': 256,
-            'responseMimeType': 'application/json',
-            'thinkingConfig': {'thinkingBudget': 0},
-        },
+    base_gen = {
+        'temperature': 0.0,
+        'maxOutputTokens': 256,
+        'responseMimeType': 'application/json',
     }
-    global _last_status
+    resp = None
+    used_model = candidates[0]
     try:
-        resp = requests.post(url, params={'key': key}, json=body, timeout=timeout)
-        if resp.status_code != 200:
-            _last_status = f'http_{resp.status_code}'
+        for model in candidates:
+            used_model = model
+            url = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
+            body = {
+                'system_instruction': {'parts': [{'text': _SYSTEM_PROMPT}]},
+                'contents': [{'role': 'user', 'parts': [{'text': context}]}],
+                'generationConfig': {**base_gen, 'thinkingConfig': {'thinkingBudget': 0}},
+            }
+            resp = requests.post(url, params={'key': key}, json=body, timeout=timeout)
+            if resp.status_code == 400:
+                body['generationConfig'] = base_gen
+                resp = requests.post(url, params={'key': key}, json=body, timeout=timeout)
+            if resp.status_code == 404:
+                continue
+            break
+        if resp is None or resp.status_code != 200:
+            code = resp.status_code if resp is not None else 'none'
+            _last_status = f'http_{code}:{used_model}'
             import logging
-            logging.warning('Gemini NLU HTTP %s', resp.status_code)
+            logging.warning('Gemini NLU HTTP %s (%s)', code, used_model)
             return None
+        _resolved_model = used_model
         raw = resp.json()['candidates'][0]['content']['parts'][0]['text']
         data = json.loads(raw)
         if not isinstance(data, dict):
@@ -98,7 +115,7 @@ def route_intent(
         if not nq or len(nq) > 200:
             _last_status = 'empty_query'
             return None
-        _last_status = 'ok'
+        _last_status = f'ok:{used_model}'
         return {
             'action': str(data.get('action') or 'new_intent'),
             'intent': str(data.get('intent') or 'unknown'),

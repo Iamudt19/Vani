@@ -105,7 +105,8 @@ def allocate(c,sid,d):
 def staff(action,key,time=None):
     with care.connect() as c:
         c.execute('BEGIN IMMEDIATE')
-        expire(c)
+        if action in ('Reschedule','Cancel','Admit'):
+            expire(c)
         if action=='Reschedule':
             old=services.existing(c,key)
             if not old or old['original']<=stamp():return 'Only future bookings can be moved here.'

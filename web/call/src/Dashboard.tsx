@@ -27,7 +27,8 @@ export default function Dashboard({view}:{view:string}){
     let timer:number;
     async function load(){
       try{
-        const res=await staffFetch("/api/desk",{signal:controller.signal,cache:"no-store"});
+        const qs=revision>0?"?fresh=1":"";
+        const res=await staffFetch("/api/desk"+qs,{signal:controller.signal,cache:"no-store"});
         if(!res.ok)throw Error();
         const data=await res.json();
         if(!data.tables?.beds)throw Error();
@@ -56,9 +57,27 @@ export default function Dashboard({view}:{view:string}){
   async function act(action:string,id:string,when?:string){
     if(action==='Reschedule'&&!when){move(id);setTime('');notify('');return;}
     if(!window.confirm(action+' · '+id+(when?' to '+when+' IST':'')+'?'))return;
+    const optimistic:Record<string,string>={Approve:'Reserved',Admit:'Admitted',Cancel:'Cancelled',Discharge:'Cleaning',Cleaned:'Vacant'};
+    const nextState=optimistic[action];
     try{
       const response=await staffFetch('/api/staff',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,id,time:when})});
-      notify((await response.json()).message);move('');
+      const body=await response.json();
+      notify(body.message);move('');
+      if(response.ok&&nextState){
+        setTables(prev=>{
+          const next={...prev};
+          if(current==='bookings'&&prev.bookings){
+            next.bookings=prev.bookings.map((r,i)=>i>0&&String(r[0])===id?r.map((v,ci)=>ci===2?nextState:v):r);
+          }else if(current==='beds'&&prev.beds){
+            next.beds=prev.beds.map((r,i)=>i>0&&String(r[0])===id?r.map((v,ci)=>ci===5?nextState:v):r);
+          }else if(serviceTable&&prev[current]){
+            const sIdx=prev[current][0].indexOf('status');
+            if(sIdx>=0)next[current]=prev[current].map((r,i)=>i>0&&String(r[0])===id?r.map((v,ci)=>ci===sIdx?nextState:v):r);
+          }
+          return next;
+        });
+        setSchedule(prev=>action==='Cancel'?prev.filter(s=>s.id!==id):prev.map(s=>s.id===id?{...s,status:nextState}:s));
+      }
     }catch{notify('Could not verify the change. Refresh before retrying.')}
     refresh(n=>n+1);
   }
@@ -74,7 +93,7 @@ export default function Dashboard({view}:{view:string}){
   if(view==="review"||view==="console"||view==="live")return summary?<>{offline&&<p role="alert">Offline · showing last update</p>}<Console data={summary} tables={tables} review={view==="review"} liveOnly={view==="live"} refresh={()=>refresh(n=>n+1)}/></>:<p>{offline?"Connection unavailable":"Loading front desk…"}</p>;
   return <main className="db">
     <div className="db-title"><div><h1>{reception?"Unified reception":"CarePlus database"}</h1>
-      <small role="status">{storage&&storage+' · '}{offline?"Disconnected · Updates paused":updated?"Updated "+updated+" · Refreshes every 5 seconds":"Connecting…"}</small></div>
+      <small role="status">{storage&&storage+' · '}{offline?"Disconnected · Updates paused":updated?"Updated "+updated+" · Refreshes every "+(view==="live"?"5":"15")+" seconds":"Connecting…"}</small></div>
       <button onClick={()=>refresh(n=>n+1)}>↻ Refresh</button></div>
     {updated && <>
       <section>{Object.entries(metrics).map(([label,n])=><div key={label}>{label}<strong>{n}</strong></div>)}</section>

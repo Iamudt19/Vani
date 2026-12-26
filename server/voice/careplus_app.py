@@ -1,4 +1,5 @@
 import threading, json, os, mimetypes, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import care, booking, services, desk, checkout, delivery
@@ -28,28 +29,143 @@ _cache_lock = threading.Lock()
 
 
 _swr_refreshing = set()
+_DESK_TABLES = (
+    'hospital', 'doctors', 'nurses', 'beds', 'patients', 'departments', 'services', 'appointments',
+    'labs', 'ambulances', 'trips', 'bookings', 'desk_payments', 'desk_calls', 'desk_events',
+    'desk_handoffs', 'reminder_inboxes', 'appointment_reminders', 'waitlist', 'waitlist_slots',
+    'waitlist_alerts',
+)
+_RECORD_TABLES = _DESK_TABLES[:13]
 
 
-def cached_json(key, ttl, builder):
+def _match_doc(doc, where):
+    if not where:
+        return True
+    for key, cond in where.items():
+        if key == '$and':
+            if not all(_match_doc(doc, sub) for sub in cond):
+                return False
+            continue
+        if key == '$or':
+            if not any(_match_doc(doc, sub) for sub in cond):
+                return False
+            continue
+        val = doc.get(key)
+        if not isinstance(cond, dict):
+            if val != cond:
+                return False
+            continue
+        for op, operand in cond.items():
+            if op == '$eq':
+                if val != operand:
+                    return False
+            elif op == '$ne':
+                if val == operand:
+                    return False
+            elif op == '$in':
+                if val not in operand:
+                    return False
+            elif op == '$nin':
+                if val in operand:
+                    return False
+            elif op == '$lt':
+                if val is None or operand is None or not (val < operand):
+                    return False
+            elif op == '$lte':
+                if val is None or operand is None or not (val <= operand):
+                    return False
+            elif op == '$gt':
+                if val is None or operand is None or not (val > operand):
+                    return False
+            elif op == '$gte':
+                if val is None or operand is None or not (val >= operand):
+                    return False
+    return True
+
+
+class _SnapshotStore:
+    """In-memory read-only view populated via parallel MongoDB reads (1 pass)."""
+    is_mongo = True
+    readonly = True
+
+    def __init__(self, tables):
+        self._tables = tables
+
+    def has_table(self, table):
+        return table in self._tables
+
+    def select(self, table, columns=None, where=None, order=(), limit=None):
+        fields = storage.SCHEMA[table] if columns is None else columns
+        docs = [d for d in self._tables.get(table, ()) if _match_doc(d, where)]
+        if fields == ['count(*)']:
+            return storage.Result([(len(docs),)], fields)
+        if order:
+            for col, direction in reversed(list(order)):
+                rev = direction < 0
+                non_null = [d for d in docs if d.get(col) is not None]
+                nulls = [d for d in docs if d.get(col) is None]
+                non_null.sort(key=lambda d, k=col: d[k], reverse=rev)
+                docs = (non_null + nulls) if rev else (nulls + non_null)
+        if limit is not None:
+            docs = docs[:limit]
+        return storage.Result([tuple(1 if f == '1' else d.get(f) for f in fields) for d in docs], fields)
+
+
+def _fetch_snapshot(tables):
+    db = storage.database()
+    def fetch(name):
+        docs = list(db[name].find({}, {'_id': 0}))
+        docs.sort(key=lambda d: d.get('_order', 0))
+        return name, docs
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return _SnapshotStore(dict(pool.map(fetch, tables)))
+
+
+def _build_desk_payload(include_console=True):
+    if storage.backend() == 'mongodb':
+        snap = _fetch_snapshot(_DESK_TABLES if include_console else _RECORD_TABLES)
+        data = booking.records(snap)
+        if include_console:
+            now = booking.stamp()
+            timeline = booking.schedule(snap) + list(services.events(snap, now))
+            reminders.reception(snap, timeline)
+            data = dict(console=desk.console(snap), tables=data,
+                        schedule=sorted(timeline, key=lambda r: r['arrival']),
+                        now=now, waitlist=waitlist.snapshot(snap, do_sweep=False))
+        return data
+    with care.connect(readonly=True) as c:
+        data = booking.records(c)
+        if include_console:
+            now = booking.stamp()
+            timeline = booking.schedule(c) + list(services.events(c, now))
+            reminders.reception(c, timeline)
+            data = dict(console=desk.console(c), tables=data,
+                        schedule=sorted(timeline, key=lambda r: r['arrival']),
+                        now=now, waitlist=waitlist.snapshot(c, do_sweep=False))
+        return data
+
+
+def cached_json(key, ttl, builder, *, force=False):
     now = time.monotonic()
-    with _cache_lock:
-        entry = _response_cache.get(key)
-        if entry:
-            expires, value = entry
-            if expires <= now and key not in _swr_refreshing:
-                _swr_refreshing.add(key)
-                def _refresh():
-                    try:
-                        fresh = builder()
-                        with _cache_lock:
-                            _response_cache[key] = (time.monotonic() + ttl, fresh)
-                    except Exception:
-                        pass
-                    finally:
-                        with _cache_lock:
-                            _swr_refreshing.discard(key)
-                threading.Thread(target=_refresh, daemon=True).start()
-            return value
+    if not force:
+        with _cache_lock:
+            entry = _response_cache.get(key)
+            if entry:
+                expires, value = entry
+                if expires <= now and key not in _swr_refreshing:
+                    _swr_refreshing.add(key)
+                    def _refresh():
+                        try:
+                            fresh = builder()
+                            with _cache_lock:
+                                _response_cache[key] = (time.monotonic() + ttl, fresh)
+                        except Exception:
+                            pass
+                        finally:
+                            with _cache_lock:
+                                _swr_refreshing.discard(key)
+                    threading.Thread(target=_refresh, daemon=True).start()
+                return value
     value = builder()
     with _cache_lock:
         _response_cache[key] = (time.monotonic() + ttl, value)
@@ -200,9 +316,14 @@ class Handler(BaseHTTPRequestHandler):
                                      transfer='staff-summary-v1',receptionExtension='6002'))
         if path=='/api/storage':
             def load_storage():
-                with care.connect(readonly=True) as c:
-                    collections=[dict(name=name,count=c.select(name,['count(*)']).fetchone()[0])
-                                 for name in storage.SCHEMA if c.has_table(name)]
+                if storage.backend()=='mongodb':
+                    db=storage.database()
+                    with ThreadPoolExecutor(max_workers=8) as pool:
+                        collections=list(pool.map(lambda n:dict(name=n,count=db[n].estimated_document_count()),storage.SCHEMA))
+                else:
+                    with care.connect(readonly=True) as c:
+                        collections=[dict(name=name,count=c.select(name,['count(*)']).fetchone()[0])
+                                     for name in storage.SCHEMA if c.has_table(name)]
                 return dict(database=os.getenv('MONGODB_DATABASE','vani') if storage.backend()=='mongodb' else care.db.name,
                             collections=collections)
             return self.payload(cached_json('storage',15,load_storage))
@@ -276,18 +397,8 @@ class Handler(BaseHTTPRequestHandler):
                     return dict(count=c.select('desk_handoffs', ['count(*)'], where={'status': {'$ne': 'Resolved'}}).fetchone()[0])
             return self.payload(cached_json('queue_count',10,load_count))
         if path in ('/api/records','/api/desk'):
-            def load_desk():
-                with care.connect(readonly=True) as c:
-                    data=booking.records(c)
-                    if path=='/api/desk':
-                        now=booking.stamp()
-                        timeline=booking.schedule(c)+list(services.events(c,now))
-                        reminders.reception(c,timeline)
-                        data=dict(console=desk.console(c),tables=data,
-                                  schedule=sorted(timeline,key=lambda r:r['arrival']),
-                                  now=now,waitlist=waitlist.snapshot(c))
-                    return data
-            return self.payload(cached_json(path,15,load_desk))
+            fresh='fresh=1' in (self.path.split('?',1)[1] if '?' in self.path else '')
+            return self.payload(cached_json(path,15,lambda:_build_desk_payload(include_console=(path=='/api/desk')),force=fresh))
         file=(web/('index.html' if path=='/' else path.lstrip('/'))).resolve()
         if not file.is_relative_to(web) or not file.is_file():
             return self.send_error(404)
@@ -523,11 +634,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.payload(dict(error=str(exc)),400)
             if self.path=='/api/manual':
                 result_msg=desk.manual(data)
+                care._STATIC_CACHE.pop('doctors',None)
                 clear_cache('/api/desk','/api/records','queue_count')
                 return self.payload(dict(message=result_msg))
             if self.path=='/api/waitlist':
                 try:
-                    return self.payload(waitlist.action(data))
+                    w_res=waitlist.action(data)
+                    clear_cache('/api/desk','/api/records','queue_count')
+                    return self.payload(w_res)
                 except ValueError as exc:
                     return self.payload(dict(ok=False,message=str(exc)),400)
             actions={'/api/create-order':'order','/api/verify-payment':'verify','/api/payment-status':'status'}
@@ -655,17 +769,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def _warm_desk_cache():
     try:
-        with care.connect(readonly=True) as c:
-            data=booking.records(c)
-            now=booking.stamp()
-            timeline=booking.schedule(c)+list(services.events(c,now))
-            reminders.reception(c,timeline)
-            snap=dict(console=desk.console(c),tables=data,
-                      schedule=sorted(timeline,key=lambda r:r['arrival']),
-                      now=now,waitlist=waitlist.snapshot(c))
+        snap=_build_desk_payload(include_console=True)
         with _cache_lock:
             _response_cache['/api/desk']=(time.monotonic()+15,snap)
-            _response_cache['/api/records']=(time.monotonic()+15,data)
+            _response_cache['/api/records']=(time.monotonic()+15,snap['tables'])
     except Exception:
         pass
 
