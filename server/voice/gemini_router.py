@@ -14,9 +14,10 @@ import re
 import requests
 
 DEFAULT_MODEL = 'gemini-flash-latest'
-FALLBACK_MODELS = ('gemini-flash-latest', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash')
+FALLBACK_MODELS = ('gemini-flash-latest', 'gemini-3.5-flash-lite', 'gemini-3.8-flash')
 _SENSITIVE_RE = re.compile(r'\b\d{6}\b|\b\d{10}\b')
 _resolved_model = None
+_http = requests.Session()
 
 _SYSTEM_PROMPT = (
     'You are the natural-language understanding layer for CarePlus Hospital (Patna, India) AI frontdesk. '
@@ -59,7 +60,7 @@ def route_intent(
     step: str = '',
     service: str = '',
     prompt: str = '',
-    timeout: float = 2.5,
+    timeout: float = 4.5,
 ) -> dict | None:
     """Return context-aware intent JSON or None if unconfigured/unavailable/sensitive."""
     if not configured() or not isinstance(text, str):
@@ -92,10 +93,10 @@ def route_intent(
                 'contents': [{'role': 'user', 'parts': [{'text': context}]}],
                 'generationConfig': {**base_gen, 'thinkingConfig': {'thinkingBudget': 0}},
             }
-            resp = requests.post(url, params={'key': key}, json=body, timeout=timeout)
+            resp = _http.post(url, params={'key': key}, json=body, timeout=timeout)
             if resp.status_code == 400:
                 body['generationConfig'] = base_gen
-                resp = requests.post(url, params={'key': key}, json=body, timeout=timeout)
+                resp = _http.post(url, params={'key': key}, json=body, timeout=timeout)
             if resp.status_code == 404:
                 continue
             break
@@ -124,5 +125,5 @@ def route_intent(
             'lang': data.get('lang') if data.get('lang') in ('en', 'hi', 'hinglish') else 'en',
         }
     except Exception as exc:
-        _last_status = type(exc).__name__
+        _last_status = f'{type(exc).__name__}:{used_model}'
         return None
