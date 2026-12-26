@@ -9,7 +9,7 @@ import reminders
 TTL = 600
 KINDS = ('General','Private','ICU','Emergency')
 ACTIVE = "('On Hold','Reserved','Pending approval','Admitted')"
-ACTIVE_STATES = ['On Hold','Reserved','Pending approval','Admitted']
+ACTIVE_STATES = ['Awaiting payment','On Hold','Reserved','Pending approval','Admitted']
 
 def setup():
     with care.connect() as c:
@@ -52,7 +52,7 @@ def overview(c,kind=None):
     """Show the first active or upcoming commitment separately from physical use."""
     t=stamp()
     upcoming={}
-    for bed,status,start,end in c.select('bookings', ['bed', 'status', 'arrival', 'departure'], where={'$and': [{'$and': [{'status': {"$in": ['Reserved', 'Pending approval', 'On Hold']}}, {'departure': {'$gt': t}}]}, {'$or': [{'status': {'$ne': 'On Hold'}}, {'expires': {'$gt': t}}]}]}, order=[('arrival', 1), ('id', 1)]):
+    for bed,status,start,end in c.select('bookings', ['bed', 'status', 'arrival', 'departure'], where={'$and': [{'$and': [{'status': {"$in": ['Reserved', 'Pending approval', 'On Hold','Awaiting payment']}}, {'departure': {'$gt': t}}]}, {'$or': [{'status': {'$ne': 'On Hold'}}, {'expires': {'$gt': t}}]}]}, order=[('arrival', 1), ('id', 1)]):
         upcoming.setdefault(bed,(status,display(start),display(end)))
     for key,typ,room,rate,physical in c.select('beds',where={'type':kind} if kind else {},order=[('id',1)]):
         state,start,end=upcoming.get(key,(physical,'—','—'))
@@ -158,9 +158,7 @@ def cancel(c,sid):
     c.delete('booking_calls', {'session': {'$eq': sid}})
 
 def end(sid):
-    with care.connect() as c:
-        c.execute('BEGIN IMMEDIATE')
-        cancel(c,sid)
+    care.transact(lambda c: cancel(c,sid))
 
 def prompt(d):
     step=d['step']
@@ -282,8 +280,12 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
     def mutate(c):
         q=normalized
         row=c.select('booking_calls', ['state', 'expires'], where={'session': {'$eq': sid}}).fetchone()
-        expire(c)
-        if row and row[1]<=stamp(): return result('Your session expired. Please start a new booking.')
+        if row and row[1]<=stamp():
+            expire(c)
+            return result('Your session expired. Please start a new booking.')
+        # Name, phone and OTP input do not need a hospital-wide waitlist sweep.
+        if not c.is_mongo or not row or json.loads(row[0]).get('step') not in ('name','age','mobile','otp'):
+            expire(c)
         d=json.loads(row[0]) if row else None
         if d and d['step']=='otp' and q in ('resend','resend otp','resend code','फिर से भेजें'):
             code=delivery.issue(c,sid,d)

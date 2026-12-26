@@ -51,6 +51,26 @@
     {
       "source": "/api/notify",
       "destination": "https://vani-rfih.onrender.com/api/notify"
+    },
+    {
+      "source": "/api/desk",
+      "destination": "https://vani-rfih.onrender.com/api/desk"
+    },
+    {
+      "source": "/api/manual",
+      "destination": "https://vani-rfih.onrender.com/api/manual"
+    },
+    {
+      "source": "/api/staff",
+      "destination": "https://vani-rfih.onrender.com/api/staff"
+    },
+    {
+      "source": "/api/waitlist",
+      "destination": "https://vani-rfih.onrender.com/api/waitlist"
+    },
+    {
+      "source": "/api/directory",
+      "destination": "https://vani-rfih.onrender.com/api/directory"
     }
   ]
 }

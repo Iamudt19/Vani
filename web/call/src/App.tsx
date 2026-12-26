@@ -44,7 +44,7 @@ export function App() {
     toggleMode,
     sendTextTurn,
     submitKeypadOtp,
-    browserVoice,browserVoiceSupported,toggleBrowserVoice,
+    browserVoice,browserVoiceSupported,toggleBrowserVoice,micWaveform,micWaveformReady,
   } = useVoiceCall();
 
   const [draft, setDraft] = useState("");
@@ -228,9 +228,10 @@ export function App() {
                       ? "Listening"
                       : "Mic idle"}
               </span>
-              <div className="level-bar">
-                <div className="level-fill" style={{ width: `${Math.round(audioLevel * 100)}%` }} />
-              </div>
+              <svg className="mic-waveform" viewBox="0 0 96 28" role="img" aria-label={micMuted ? "Microphone muted" : micWaveformReady ? "Live microphone waveform" : "Microphone level unavailable. Check browser microphone permission."}>
+                <title>{micMuted ? "Microphone muted" : micWaveformReady ? "Live microphone waveform" : "Microphone level unavailable. Check browser microphone permission."}</title>
+                <path d={`M0 14 ${micWaveform.map((sample,index)=>`L ${index*2} ${14-sample*12}`).join(" ")}`} />
+              </svg>
             </div>
           </div>
 
@@ -254,6 +255,7 @@ export function App() {
             <summary>Hospital context · Live records</summary>
             {records.hospital?.slice(1).map(([k,v])=><div className="rule-row" key={String(k)}><span className="rule-label">{k}</span><span className="rule-detail">{v}</span></div>)}
           </details>
+          {step==="checkout" && <div className="email-review" role="status"><strong>Choose payment</strong><button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("pay online")}>Email payment link</button><button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("pay at reception")}>Pay at reception</button></div>}
           {step==="payment-choice" && <div className="email-review" role="status">
             <strong>Booking confirmed. How would you like to pay?</strong>
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("WhatsApp")}>WhatsApp link to verified mobile</button>
@@ -261,14 +263,14 @@ export function App() {
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Pay at reception")}>Pay at reception</button>
           </div>}
           {step.startsWith("email") && <div className="email-review" role="status">
-            <strong>{emailPreview?"Confirm the address for your booking email after test payment":"Which email should receive your booking confirmation?"}</strong>
+            <strong>{emailPreview?"Confirm your email address":"Which email should receive your booking messages?"}</strong>
             {emailPreview && <><div>{emailPreview}</div>
-              <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("yes")}>Send payment link</button>
-              <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("yes with feedback")}>Send link and email a feedback request after the call</button>
+              <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("yes")}>Confirm email</button>
+              <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("yes with feedback")}>Confirm and request feedback after the call</button>
               <button className="btn-chip" disabled={waiting} onClick={()=>{setDraft(emailPreview);void sendTextTurn("change email")}}>Edit address</button></>}
-            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("skip")}>Skip email</button>
+            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("cancel")}>Cancel request</button>
           </div>}
-          {step && step!=="payment-choice" && !step.startsWith("email") && <div role="status" style={{background:"#e6f6f3",padding:12,borderRadius:10}}>
+          {step && step!=="checkout" && step!=="payment-choice" && !step.startsWith("email") && <div role="status" style={{background:"#e6f6f3",padding:12,borderRadius:10}}>
             <strong>{service} booking · {step==="otp"?"Verify mobile":step}</strong>
             {holdUntil>0 && <> · Hold ends at {new Date(holdUntil*1000).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"})} IST</>}
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Cancel")}>Stop this request</button>
@@ -338,7 +340,7 @@ export function App() {
             <summary style={{cursor:"pointer"}}>CarePlus records &amp; voice settings</summary>
             <p>Demo hospital · Pay by link or at reception · Chrome may process microphone audio online.</p>
             <p>Try “repeat that”, “speak slower”, “wait” or “end call”. Use headphones if your microphone picks up replies.</p>
-            <p>{records.beds?.filter(row=>row[5]==="Vacant").length} physically vacant · {records.beds?.filter(row=>row[4]==="Reserved").length} reserved · {records.beds?.filter(row=>row[4]==="Occupied").length} occupied · Times in India · Prices in rupees</p>
+            <p>Times in India | Prices in rupees</p>
             {Object.entries(records).map(([key,rows])=> <details key={key}>
               <summary style={{cursor:"pointer",textTransform:"capitalize"}}>{key} · {rows.length-1}</summary>
               <div style={{overflowX:"auto"}}><table style={{textAlign:"left",width:"100%",fontSize:"0.85rem"}}>

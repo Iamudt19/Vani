@@ -20,7 +20,8 @@ enable reservations. In the existing Render service:
 2. Set `VANI_PUBLIC_WORKFLOW=booking`, a random `VANI_SESSION_SECRET` of at least
    32 characters, and `VANI_DEMO_MODE=false`. Configure `TWILIO_ACCOUNT_SID`,
    `TWILIO_AUTH_TOKEN` and either `TWILIO_VERIFY_SERVICE_SID` or
-   `TWILIO_PHONE_NUMBER`. Configure `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`, matching
+   `TWILIO_PHONE_NUMBER`. Configure `GMAIL_ADDRESS`, `GMAIL_CLIENT_ID`,
+   `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN` for Render's Gmail API transport, matching
    Razorpay test keys and the webhook secret. Keep all values server-side.
 3. Run `python scripts/check_deployment_config.py --feature booking --feature
    payments --feature email` in that environment. Redeploy and run the separate
@@ -72,8 +73,9 @@ the deployment/directory (`c0d0ade`, `63a7802`), natural-call (`792c98a`) and
 notification (`d441bd5`) changes. The history includes a deployment PR revert;
 the actual checked-out CarePlus entry point is authoritative. Existing local
 WhatsApp changes were preserved. The integration targets `origin/main`. The
-older `scripts/run_production.py` command delegates to `scripts/serve.py`, so
-both launchers use the same configuration validation and startup policy.
+`scripts/run_production.py` applies the additive runtime schema upgrade before
+delegating to `scripts/serve.py`. Direct `serve.py` startup only validates and
+reads existing schema metadata; neither launcher seeds or imports patient data.
 
 ## Render web service
 
@@ -113,6 +115,10 @@ release and verify its trusted published digest before use. This change has
 not downloaded or measured those assets. Browser/text mode needs neither.
 
 ## Durable worker
+
+Booking mode starts a leased worker inside the web process by default while
+that process is awake (`VANI_INLINE_WORKER=true`). The leases coordinate it
+with a separate worker. Sleeping web instances cannot process queued jobs.
 
 Run a separate worker with the same private database/payment/channel settings:
 
@@ -187,7 +193,8 @@ developer's `.env`. There are no backend secrets to configure on Vercel.
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | Required only for online payments | Server-owned prices; missing returns unavailable, never a fabricated link/payment. Public checkout returns public key only. |
 | `RAZORPAY_WEBHOOK_SECRET` | Separate server-only signing secret | Missing webhook returns 503; invalid raw-body signature returns 401. |
 | `PAYMENT_HOLD_SECONDS` | Optional 960–3600; default 1800 | Online hold expiry, allowing a buffer beyond Razorpay's 15-minute link minimum; counter payment remains unpaid. |
-| `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` | Optional sender address / Google App Password | SMTP TLS with timeout; missing email channel unavailable; failed jobs retry. |
+| `GMAIL_ADDRESS`, `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN` | Sender and Gmail send-only OAuth credentials on Render | Gmail API over HTTPS; missing email channel unavailable; failed jobs retry. |
+| `GMAIL_APP_PASSWORD` | Local SMTP app password | Used locally when Gmail API mode is not selected. |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` | SID/token required for public non-demo OTP; E.164 sender required for Messaging | Verify service can issue OTP without a Messaging sender; otherwise missing sender fails booking closed. Indian +91 validation and trial recipient rules still apply. |
 | `TWILIO_VERIFY_SERVICE_SID` | Optional `VA...` service SID | Uses Verify when configured; otherwise configured Messaging sends Vani's server-side challenge. |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` | Optional private token / numeric Meta ID | Needed for WhatsApp notification channel, not an ordinary SMS sender. |
@@ -209,11 +216,11 @@ records are never sent through `VITE_*` or `NEXT_PUBLIC_*`.
    deployment's approved outbound addresses. Do not use a production URI in
    tests. The application requires a replica set/Atlas transactions.
 2. For an existing initialized CarePlus database, **do not import again**.
-   Stop/drain writes during the additive upgrade, set the existing private
-   variables, then run `python scripts/upgrade_runtime.py` once. It adds needed
-   collections/indexes/fields without deleting or replacing documents. A failed
+   The Render production launcher runs `python scripts/upgrade_runtime.py`
+   before serving. It adds needed collections/indexes/fields without deleting
+   or replacing documents, so Render Shell is not required. A failed
    unique-index build needs operator investigation; do not delete conflicting
-   records automatically.
+   records automatically. The worker launcher applies the same additive upgrade.
 3. For a genuinely new empty database, run
    `python scripts/migrate_mongodb.py --source /path/to/approved-source.sqlite`.
    It copies a consistent snapshot, records an import marker and refuses a

@@ -44,6 +44,8 @@ def settings():
 
 def configured():
     sender,password=settings()
+    if os.getenv('RENDER') or os.getenv('GMAIL_REFRESH_TOKEN'):
+        return bool(address(sender) and all(os.getenv('GMAIL_'+k) for k in ('CLIENT_ID','CLIENT_SECRET','REFRESH_TOKEN')))
     return bool(address(sender) and password)
 
 
@@ -63,6 +65,21 @@ def send(to,ref,amount,url):
 def transmit(msg):
     sender,password=settings()
     msg['From']=sender
+    if os.getenv('RENDER') or os.getenv('GMAIL_REFRESH_TOKEN'):
+        import base64
+        import requests
+        if not configured():
+            raise RuntimeError('Gmail API unavailable')
+        auth=requests.post('https://oauth2.googleapis.com/token',data={
+            'client_id':os.environ['GMAIL_CLIENT_ID'],'client_secret':os.environ['GMAIL_CLIENT_SECRET'],
+            'refresh_token':os.environ['GMAIL_REFRESH_TOKEN'],'grant_type':'refresh_token'},timeout=8)
+        auth.raise_for_status()
+        response=requests.post('https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+            headers={'Authorization':'Bearer '+auth.json()['access_token']},
+            json={'raw':base64.urlsafe_b64encode(msg.as_bytes()).decode('ascii')},timeout=10)
+        response.raise_for_status()
+        if not response.json().get('id'):raise RuntimeError('Unverified Gmail submission')
+        return
     with smtplib.SMTP_SSL('smtp.gmail.com',465,context=ssl.create_default_context(),timeout=10) as smtp:
         smtp.login(sender,password)
         if smtp.send_message(msg):raise smtplib.SMTPException('Recipient refused')
@@ -82,14 +99,17 @@ def offer(owner,ref,amount,lang):
               if lang=='en' else f'स्क्रीन पर {amount} रुपये का भुगतान लिंक खोल सकते हैं या रिसेप्शन पर भुगतान कर सकते हैं। ऑनलाइन लिंक या रिसेप्शन कहें। ईमेल अभी उपलब्ध नहीं है।')
     if notifications.whatsapp_ready() and configured() and lang=='en':
         text=f'For the {amount} rupee test deposit, say WhatsApp, email, or pay at reception. After verification we will email your booking details.'
-    return booking.result(text,step='payment-choice',service='Payment')
+    if configured():
+        text=(f'What email address should receive the {amount} rupee payment link? You can say it or type it, or choose pay at reception.'
+              if lang=='en' else f'{amount} रुपये के भुगतान लिंक के लिए ईमेल बताएं या रिसेप्शन पर भुगतान चुनें।')
+    return booking.result(text,step='email' if configured() else 'payment-choice',service='Payment')
 
 
 def start(owner,ref,lang):
     with lock:
         pending[owner]=(ref,None,time.monotonic()+600)
-    return booking.result('What email address should I send the payment link to? You can say it or type it.'
-                          if lang=='en' else 'टेस्ट पेमेंट लिंक किस ईमेल पर भेजूँ? ईमेल बोलें, टाइप करें या स्किप कहें।',
+    return booking.result('What email address should I send the test payment link to? You can say it or type it. Say pay at reception if you prefer.'
+                          if lang=='en' else 'टेस्ट पेमेंट लिंक किस ईमेल पर भेजूँ? ईमेल बोलें या टाइप करें। रिसेप्शन पर भुगतान करना हो तो रिसेप्शन कहें।',
                           step='email',service='Payment')
 
 
@@ -98,7 +118,7 @@ def latest(owner):
     with care.connect(readonly=True) as c:
         for (ref,) in c.select('desk_payments',['reference'],
                 {'token':owner,'state':'Pending','order_id':None},order=[('_order',-1)],limit=20):
-            if checkout.services.existing(c,ref):
+            if checkout.services.existing(c,ref,include_holds=True):
                 return checkout.get(c,ref,owner)
 
 
@@ -137,6 +157,8 @@ def route(owner,q,lang,sid=None):
             if row:
                 ref=current[0] if current else row[0]
                 if not checkout.services.existing(c,ref):
+                    if checkout.services.existing(c,ref,include_holds=True):
+                        return booking.result('Check the online payment status before changing payment method.')
                     clear(owner)
                     return booking.result('That reservation is no longer active. Please choose a new available slot or contact reception.'
                         if en else 'यह बुकिंग सक्रिय नहीं है। नया उपलब्ध समय चुनें या रिसेप्शन से संपर्क करें।',

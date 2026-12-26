@@ -84,6 +84,15 @@ class ConfigCheckTests(unittest.TestCase):
             'TWILIO_AUTH_TOKEN':'fixture','TWILIO_VERIFY_SERVICE_SID':'fixture'},['booking'])
         self.assertEqual(errors,[])
 
+    def test_render_email_requires_oauth_instead_of_smtp_password(self):
+        values={'VANI_STORAGE':'mongodb','MONGODB_URI':'mongodb+srv://example.invalid/',
+                'MONGODB_DATABASE':'vani','RENDER':'true','GMAIL_ADDRESS':'sender@example.org',
+                'GMAIL_APP_PASSWORD':'fixture'}
+        errors,_=config_check.check_config(values,['email'])
+        self.assertTrue(any('GMAIL_REFRESH_TOKEN' in item for item in errors))
+        values.update(GMAIL_CLIENT_ID='fixture',GMAIL_CLIENT_SECRET='fixture',GMAIL_REFRESH_TOKEN='fixture')
+        self.assertEqual(config_check.check_config(values,['email'])[0],[])
+
 
 @unittest.skipUnless(importlib.util.find_spec('pymongo'), 'Install pymongo to check guard enforcement')
 class MongoGuardTests(unittest.TestCase):

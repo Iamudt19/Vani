@@ -490,18 +490,28 @@ button:disabled {
   box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.25);
 }
 
-.level-bar {
-  width: 64px;
-  height: 8px;
-  background: rgba(9, 9, 11, 0.10);
-  border-radius: 999px;
-  overflow: hidden;
+.mic-waveform {
+  width: 84px;
+  height: 28px;
+  overflow: visible;
+  flex: 0 0 auto;
+  color: #a1a1aa;
 }
 
-.level-fill {
-  height: 100%;
-  background: #09090b;
-  transition: width 60ms linear;
+.mic-waveform path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.vad-meter:has(.vad-dot.ready) .mic-waveform {
+  color: #10b981;
+}
+
+.vad-meter:has(.vad-dot.speaking) .mic-waveform {
+  color: #ef4444;
 }
 
 .alert {

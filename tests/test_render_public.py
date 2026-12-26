@@ -56,13 +56,15 @@ http.server.ThreadingHTTPServer.server_activate = activate
                     self.assertEqual(address, "0.0.0.0")
                     def check(method, path, expected, data=None):
                         with closing(http.client.HTTPConnection("127.0.0.1", int(port), timeout=5)) as client:
-                            client.request(method, path, json.dumps(data), {"Content-Type":"application/json"})
+                            client.request(method, path, None if data is None else json.dumps(data), {"Content-Type":"application/json"})
                             response = client.getresponse()
                             self.assertEqual(response.status, expected)
                             return response.read()
                     check("HEAD", "/", 200)
                     check("GET", "/health", 200)
                     check("GET", "/api/queue-count", 200)
+                    directory=json.loads(check("GET","/api/directory",200))["directory"]
+                    self.assertEqual(list(directory),["hospital"])
                     opening = {"session":"test","greeting":True,"text":"Hello","voice":"af_heart","speed":0.9}
                     self.assertEqual(json.loads(check("POST","/api/call",200,opening))['tts'],'browser')
                     self.assertEqual(json.loads(check("POST","/api/voice",409,opening))['code'],'browser_tts')

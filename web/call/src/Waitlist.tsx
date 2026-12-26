@@ -1,4 +1,5 @@
 import {useState} from 'react';
+import {staffFetch} from './staffAuth';
 
 type Entry = {
   id:string;service:string;resource:string;label:string;patient:string;mobileSuffix:string;
@@ -32,7 +33,7 @@ export default function Waitlist({data,now,offline,refresh}:{data:WaitlistData;n
     if(action==='Withdraw'&&!window.confirm('Remove this patient from the waitlist?'))return;
     setBusy(true);setNotice('');
     try{
-      const response=await fetch('/api/waitlist',{
+      const response=await staffFetch('/api/waitlist',{
         method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({action,id,service,resource,patient,mobile,earliest,latest,consent})
       });

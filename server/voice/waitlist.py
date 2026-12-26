@@ -72,6 +72,8 @@ def sweep(c):
     """Expire stale offers and offer free slots to eligible patients in FIFO order."""
     import services
     now = int(care.now().timestamp())
+    if c.is_mongo and not c.select('waitlist',['1'],{'status':{'$in':['Waiting','Offered']}},limit=1).fetchone():
+        return
     slots = {s['id']: s for s in rows(c, 'waitlist_slots')}
     entries = {e['id']: e for e in rows(c, 'waitlist')}
     for alert in rows(c, 'waitlist_alerts', {'status': 'Offered'}):

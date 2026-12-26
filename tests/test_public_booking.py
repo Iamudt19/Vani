@@ -105,9 +105,55 @@ class PublicBookingTest(unittest.TestCase):
         with care.connect(readonly=True) as connection:
             self.assertEqual(connection.select('booking_calls',['count(*)']).fetchone()[0],0)
 
+    def test_online_bed_hold_survives_end_and_expires(self):
+        with patch.object(delivery,'send') as sms, patch.object(checkout,'client') as api:
+            for q in ['book a general bed','tomorrow at 10 am','two days','Test Patient','35','9876543210']:
+                self.ask(q)
+            code=re.search(r'code: (\d{6})',sms.call_args.args[1])[1]
+            for q in [code,'confirm','test@example.org','yes']:
+                self.ask(q)
+            api.return_value.payment_link.create.return_value={'id':'plink_test','short_url':'https://rzp.io/example'}
+            ref=self.ask('pay online')['linkReference']
+            booking.end(self.session)
+            with care.connect() as c:
+                self.assertEqual(c.select('bookings',['status'],{'id':ref}).fetchone()[0],'Awaiting payment')
+                c.update('desk_payments',{'hold_until':1},{'reference':ref})
+            self.assertTrue(checkout.expire_hold(ref))
+            with care.connect(readonly=True) as c:
+                self.assertEqual(c.select('bookings',['status'],{'id':ref}).fetchone()[0],'Expired')
+
+    def test_online_appointment_requires_capture(self):
+        with patch.object(delivery,'send',return_value='SMfixture') as sms, patch.object(checkout,'client') as api, patch('payment_email.configured',return_value=True), patch('payment_email.transmit') as mail:
+            for text,step in [('Book appointment with Sharma','time'),('yes','name'),('Test Patient','mobile'),('9876543210','otp')]:
+                self.assertEqual(self.ask(text)['step'],step)
+            code=re.search(r'code: (\d{6})',sms.call_args.args[1])[1]
+            for text,step in [(code,'confirm'),('confirm','email'),('test at example dot org','email-confirm'),('yes','checkout')]:
+                self.assertEqual(self.ask(text)['step'],step)
+            links=api.return_value.payment_link
+            links.create.return_value={'id':'plink_test','short_url':'https://rzp.io/example'}
+            result=self.ask('pay online')
+            ref=result['linkReference']
+            self.assertNotIn('booking',result)
+            self.assertEqual(result['link'],'https://rzp.io/example')
+            links.fetch.return_value=dict(links.create.call_args.args[0],id='plink_test',status='created')
+            durable_jobs.run_once()
+            self.assertEqual(mail.call_count,1)
+            self.assertIn(result['link'],mail.call_args.args[0].get_content())
+            with care.connect(readonly=True) as c:
+                self.assertEqual(c.select('appointments',['status'],{'id':ref}).fetchone()[0],'Awaiting payment')
+            links.fetch.return_value.update(status='paid',amount_paid=50000,payments=[{'payment_id':'pay_test'}])
+            api.return_value.payment.fetch.return_value=dict(id='pay_test',amount=50000,currency='INR',status='captured',captured=True)
+            for _ in range(2):
+                self.assertEqual(self.ask('check payment status')['paidReference'],ref)
+                durable_jobs.run_once()
+            self.assertEqual(mail.call_count,2)
+            self.assertIn('Status: confirmed',mail.call_args.args[0].get_content())
+            with care.connect(readonly=True) as c:
+                self.assertEqual(c.select('appointments',['status'],{'id':ref}).fetchone()[0],'Confirmed')
+
     def test_public_bed_to_verified_payment_link(self):
         with patch.object(delivery, 'send', return_value='SMfixture') as sms, \
-                patch.object(checkout, 'client') as api, patch('payment_email.transmit') as smtp:
+                patch.object(checkout, 'client') as api, patch('payment_email.configured',return_value=True), patch('payment_email.transmit') as smtp:
             self.assertEqual(self.ask('Book one bit for me')['step'], 'type')
             self.assertIn('rupees', self.ask('General')['reply'])
             for question, step in [('tomorrow at 10 am', 'days'), ('two days', 'name'),
@@ -119,10 +165,14 @@ class PublicBookingTest(unittest.TestCase):
             code = re.search(r'code: (\d{6})', sms.call_args.args[1])[1]
             self.assertEqual(self.ask('000000')['step'], 'otp')
             self.assertEqual(self.ask(code)['step'], 'confirm')
-            confirmed = self.ask('confirm')
+            self.assertEqual(self.ask('confirm')['step'],'email')
+            self.assertEqual(self.ask('invalid')['step'],'email')
+            self.assertEqual(self.ask('test@example.org')['step'],'email-confirm')
+            self.assertEqual(self.ask('yes')['step'],'checkout')
+            confirmed = self.ask('pay at reception')
             reference = confirmed['booking']
             owner = desk.token(public_booking.owner(self.session))
-            self.assertIn('unpaid', confirmed['reply'].lower())
+            self.assertIn('due at reception', confirmed['reply'].lower())
             api.return_value.payment_link.create.assert_not_called()
             smtp.assert_not_called()
 
@@ -159,7 +209,8 @@ class PublicBookingTest(unittest.TestCase):
 
     def test_complete_spoken_bed_otp_email_and_payment_link_conversation(self):
         with patch.object(delivery, 'send', return_value='SMfixture') as sms, \
-                patch.object(checkout, 'client') as api, patch('payment_email.transmit') as smtp:
+                patch.object(checkout, 'client') as api, patch('payment_email.configured',return_value=True), \
+                patch('payment_email.transmit') as smtp:
             api.return_value.payment_link.create.return_value = {
                 'id':'plink_spoken', 'short_url':'https://rzp.io/spoken-fixture'}
             for question,step in [('book a general bed','arrival'),('tomorrow','arrival'),
@@ -174,8 +225,7 @@ class PublicBookingTest(unittest.TestCase):
             code = re.search(r'code: (\d{6})',sms.call_args.args[1])[1]
             self.assertTrue(self.ask(code)['verified'])
             confirmed = self.ask('yes confirm it')
-            self.assertEqual(confirmed['step'],'payment-choice')
-            self.assertIn('unpaid',confirmed['reply'])
+            self.assertEqual(confirmed['step'],'email')
             smtp.assert_not_called()
             api.return_value.payment_link.create.assert_not_called()
             self.assertEqual(self.ask('Can you send it by email?')['step'],'email')
@@ -184,14 +234,16 @@ class PublicBookingTest(unittest.TestCase):
             self.assertEqual(address['emailPreview'],'fictional@example.org')
             smtp.assert_not_called()
             sent = self.ask('yes')
+            self.assertEqual(sent['step'],'checkout')
+            sent = self.ask('pay online')
+            durable_jobs.run_once()
             self.assertEqual(sent['link'],'https://rzp.io/spoken-fixture')
-            self.assertEqual(sent['linkReference'],confirmed['booking'])
-            self.assertEqual(sent['deliveryState'],'sent')
+            self.assertEqual(sent['deliveryState'],'queued')
             self.assertEqual(smtp.call_count,1)
             self.assertEqual(smtp.call_args.args[0]['To'],'fictional@example.org')
             self.assertEqual(sms.call_count,1)
             with care.connect(readonly=True) as connection:
-                saved = checkout.get(connection,confirmed['booking'],desk.token(self.session))
+                saved = checkout.get(connection,sent['linkReference'],desk.token(self.session))
                 self.assertEqual(saved['state'],'Pending')
                 self.assertFalse(checkout.status(saved)['paid'])
 

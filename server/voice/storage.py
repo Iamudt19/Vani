@@ -388,6 +388,12 @@ class MongoStore:
         if existing and not replace:
             raise ValueError(f'Duplicate {table} record')
         self.validate(table, values)
+        if existing and replace and table=='booking_calls':
+            # Keep the original sequence when updating a draft.
+            doc={key:values.get(key) for key in SCHEMA[table]}
+            doc['_order']=existing['_order']
+            self.db[table].replace_one({'_id':existing['_id']},doc,session=self.session)
+            return Result(rowcount=1,lastrowid=existing['_order'])
         counter = self.db['_vani_meta'].find_one_and_update({'_id': 'sequence:' + table}, {'$inc': {'value': 1}},
                     upsert=True, return_document=ReturnDocument.AFTER, session=self.session)['value']
         if table in ('desk_events', 'desk_handoffs') and values.get('id') is None:

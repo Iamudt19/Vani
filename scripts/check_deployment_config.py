@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 FEATURE_KEYS = {
     "payments": ("RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET"),
-    "email": ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD"),
+    "email": ("GMAIL_ADDRESS",),
     "sms": ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"),
     "booking": ("VANI_PUBLIC_WORKFLOW", "VANI_SESSION_SECRET", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"),
     "whatsapp": (
@@ -29,6 +29,10 @@ def check_config(values, features):
     required = ["VANI_STORAGE", "MONGODB_URI", "MONGODB_DATABASE"]
     for feature in features:
         required.extend(FEATURE_KEYS[feature])
+    if "email" in features:
+        required.extend(("GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN")
+                        if values.get('RENDER') or values.get('GMAIL_REFRESH_TOKEN')
+                        else ("GMAIL_APP_PASSWORD",))
 
     for key in dict.fromkeys(required):
         if not str(values.get(key) or "").strip():

@@ -44,7 +44,7 @@ def queue_link(c, reference, owner, channel, destination=None, *, key=None):
     import checkout
     import payment_email
     p = checkout.get(c, reference, owner)
-    active = services.existing(c, reference)
+    active = services.existing(c, reference, include_holds=True)
     if not active or not p['link_url'] or p['state'] != 'Pending':
         raise ValueError('No active payment link')
     if channel == 'Email':
@@ -101,10 +101,12 @@ def send_job(job):
     ref, owner, event = (data[k] for k in ('reference', 'owner', 'event'))
     with care.connect(readonly=True) as c:
         p = checkout.get(c, ref, owner)
-        active = services.existing(c, ref)
+        active = services.existing(c, ref, include_holds=event=='payment_link')
         if event in ('receipt', 'feedback') and p.get(event) == 'sent':
             return
         if event == 'payment_link':
+            if data['channel']=='Email' and data['destination']!=p.get('notify_email'):
+                return
             if (not active or p['state'] != 'Pending' or p['link_id'] != data['link_id']
                     or (p.get('hold_until') and int(p['hold_until']) <= int(time.time()))):
                 return

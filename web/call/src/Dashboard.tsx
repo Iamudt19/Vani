@@ -1,13 +1,18 @@
-import {useEffect, useState} from "react";
+import {useEffect, useState, type FormEvent} from "react";
 import "./dashboard.css";
 import {Console,type Summary} from "./Console";
 import Reception, {type Stay} from "./Reception";
 import Waitlist, {type WaitlistData} from "./Waitlist";
+import {getStaffToken,setStaffToken,staffFetch} from "./staffAuth";
 
 type Tables = Record<string, (string | number | null)[][]>;
 const labels: Record<string,string> = {daily:"Daily rate (₹)",fee:"Fee (₹)",rupees:"Price (₹)",id:"ID"};
 
 export default function Dashboard({view}:{view:string}){
+  const [authorized,setAuthorized]=useState(()=>Boolean(getStaffToken()));
+  const [tokenInput,setTokenInput]=useState("");
+  const [authError,setAuthError]=useState("");
+  const [authBusy,setAuthBusy]=useState(false);
   const [tables,setTables]=useState<Tables>({});
   const [summary,setSummary]=useState<Summary>();
   const reception=view==="reception";
@@ -22,11 +27,12 @@ export default function Dashboard({view}:{view:string}){
   const [revision,refresh]=useState(0);
 
   useEffect(()=>{
+    if(!authorized)return;
     const controller=new AbortController();
     let timer:number;
     async function load(){
       try{
-        const res=await fetch("/api/desk",{signal:controller.signal,cache:"no-store"});
+        const res=await staffFetch("/api/desk",{signal:controller.signal,cache:"no-store"});
         if(!res.ok)throw Error();
         const data=await res.json();
         if(!data.tables?.beds)throw Error();
@@ -43,7 +49,7 @@ export default function Dashboard({view}:{view:string}){
     }
     void load();
     return ()=>{controller.abort();clearTimeout(timer)};
-  },[revision]);
+  },[revision,authorized]);
 
   const [columns=[],...rows]=tables[current]??[];
   const results=rows.filter(row=>row.map(v=>v??"Unassigned").join(" ").toLowerCase().includes(query.trim().toLowerCase()));
@@ -56,7 +62,7 @@ export default function Dashboard({view}:{view:string}){
     if(action==='Reschedule'&&!when){move(id);setTime('');notify('');return;}
     if(!window.confirm(action+' · '+id+(when?' to '+when+' IST':'')+'?'))return;
     try{
-      const response=await fetch('/api/staff',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,id,time:when})});
+      const response=await staffFetch('/api/staff',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,id,time:when})});
       notify((await response.json()).message);move('');
     }catch{notify('Could not verify the change. Refresh before retrying.')}
     refresh(n=>n+1);
@@ -70,6 +76,29 @@ export default function Dashboard({view}:{view:string}){
   const metrics={"Physically vacant":vacant,"Occupied now":count("Occupied"),
     "Upcoming bookings":reserved.filter(s=>s.arrival>now).length,
     "Due now":reserved.filter(s=>s.arrival<=now).length};
+  async function unlock(e:FormEvent){
+    e.preventDefault();
+    const candidate=tokenInput.trim();
+    if(!candidate||authBusy)return;
+    setAuthBusy(true);setAuthError("");
+    try{
+      const response=await fetch("/api/desk",{cache:"no-store",headers:{Authorization:`Bearer ${candidate}`}});
+      if(!response.ok)throw new Error();
+      setStaffToken(candidate);setTokenInput("");setAuthorized(true);
+    }catch{
+      setAuthError("Staff access was rejected. Check that VANI_ADMIN_TOKEN is set in Render and matches this token.");
+    }finally{setAuthBusy(false)}
+  }
+  if(!authorized)return <main className="db" style={{maxWidth:720,margin:"36px auto"}}>
+    <h1>Staff access</h1>
+    <p>Enter the Render staff token to open reception, database, and review tools. It stays in memory in this tab.</p>
+    <form onSubmit={unlock} style={{display:"grid",gap:12,maxWidth:480}}>
+      <label>Staff access token<input type="password" autoComplete="current-password" value={tokenInput} onChange={e=>setTokenInput(e.target.value)} required/></label>
+      <button type="submit" disabled={authBusy}>{authBusy?"Checking…":"Unlock staff view"}</button>
+    </form>
+    {authError&&<p role="alert">{authError}</p>}
+    <small>Render must have VANI_ADMIN_TOKEN configured with a random value of at least 32 characters.</small>
+  </main>;
   if(view==="review"||view==="console")return summary?<>{offline&&<p role="alert">Offline · showing last update</p>}<Console data={summary} tables={tables} review={view==="review"} refresh={()=>refresh(n=>n+1)}/></>:<p>{offline?"Connection unavailable":"Loading front desk…"}</p>;
   return <main className="db">
     <div className="db-title"><div><h1>{reception?"Unified reception":"CarePlus database"}</h1>

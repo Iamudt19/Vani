@@ -6,9 +6,10 @@ The local/LAN stack remains documented in [DEPLOYMENT.md](DEPLOYMENT.md).
 
 The public entry point is `python scripts/serve.py`; `scripts/run_production.py`
 is retained as a compatibility launcher and delegates to the same validated
-entry point. Neither launcher seeds or migrates the production MongoDB database.
-Normal startup checks existing metadata; schema upgrades are a separate operator
-command against a backed-up, compatible database.
+entry point. Neither launcher seeds or imports patient data. The production
+launcher applies the additive runtime schema upgrade before serving; direct
+`serve.py` checks existing metadata only. Review upgrades against a backed-up,
+compatible database as described in the production guide.
 
 Browser speech or text is the default public voice mode. Kokoro and hosted speech
 are explicit optional modes described in the production guide. Provider keys alone

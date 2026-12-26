@@ -216,3 +216,26 @@ parser/config diagnostics edits, the focused public-booking suite passed
 SMS/SMTP/Razorpay, exercises every spoken step through delivery, and confirms
 that a sent link does not mark the reservation paid. Actual provider delivery
 and live booking activation remain unverified until Render access is supplied.
+
+### Final follow-up integration
+
+Upstream main advanced to `33c29ad` during this repair. Its payment-before-
+confirmation workflow, Awaiting payment availability rules, Gmail API transport
+on Render, additive production-launcher upgrade, leased inline worker, staff
+API routes and microphone waveform were preserved in the merge. The WhatsApp
+setup card stays removed. Email diagnostics and environment examples now
+include the Gmail send-only OAuth settings required by that Render transport.
+
+The conversational regression now exercises separate date/time input, spoken
+age/stay length, actual OTP challenge logic with mocked delivery, email address
+confirmation, explicit online-payment choice, a persisted Awaiting payment
+bed hold, queued email processing and an unpaid payment record. The upstream
+capture and expiry tests also pass. Production acceptance remains distinct
+from verified provider capture.
+
+Final merged discovery: **216 Python tests: 184 passed, 30 skipped, one failure
+and one error** in 35.669 seconds. Only the documented Windows permission and
+Proactor cases fail. All **40 Node tests pass**; TypeScript and Vite build pass
+with **44 modules**. No live OTP, email or payment was sent during these tests.
+Live Render configuration still requires separate confirmation/access; a Git
+push alone is not evidence that booking mode or provider credentials changed.
