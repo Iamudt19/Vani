@@ -40,9 +40,11 @@ def is_after_hours():
 
 
 def capabilities():
+    import livekit_token
     return dict(workflow=workflow(), bookingEnabled=workflow() == 'booking',
                 smsConfigured=bool(sms_configured()), emailConfigured=payment_email.configured(),
-                paymentsConfigured=checkout.enabled(), afterHours=is_after_hours())
+                paymentsConfigured=checkout.enabled(), afterHours=is_after_hours(),
+                livekitConfigured=livekit_token.configured())
 
 
 def validate_config():

@@ -32,6 +32,7 @@ type ReadyHealth={
   smsConfigured?:boolean;
   emailConfigured?:boolean;
   paymentsConfigured?:boolean;
+  livekitConfigured?:boolean;
   afterHours?:boolean;
 };
 type ActiveCall={session:string;started:number;seen:number;duration_s:number;turns:number;service:string;stage:string;language:string;reference:string};
@@ -153,6 +154,7 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
      {name:'Razorpay',ok:Boolean(health?.paymentsConfigured),label:health?.paymentsConfigured?'Connected (test)':'Not configured'},
      {name:'Gmail API',ok:Boolean(health?.emailConfigured),label:health?.emailConfigured?'Connected':'Not configured'},
      {name:'Twilio SMS',ok:Boolean(health?.smsConfigured),label:health?.smsConfigured?'Connected':'Not configured'},
+     {name:'LiveKit Cloud',ok:Boolean(health?.livekitConfigured),label:health?.livekitConfigured?'Connected':'Not configured'},
      {name:'Voice / TTS',ok:Boolean(health?.voiceConfigured||health?.tts==='browser'),label:health?`${health.tts??'browser'} mode`:'Checking…'},
      {name:'OPD Hours',ok:!health?.afterHours,label:health?(health.afterHours?'After-hours mode':'Open (IST)'):'Checking…'},
    ];

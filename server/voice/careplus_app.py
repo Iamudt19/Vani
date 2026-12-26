@@ -231,7 +231,7 @@ class Handler(BaseHTTPRequestHandler):
         webhook=self.path=='/api/razorpay/webhook'
         patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/voice',
                         '/api/create-order','/api/verify-payment','/api/payment-status','/api/payment',
-                        '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me')
+                        '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token')
         staff=public_api.admin(self.headers) if public else True
         if public and not webhook and self.path not in patient_routes and not staff:
             return self.payload({'error':'Staff authorization required.'},403)
@@ -287,6 +287,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload(dict(session=desk.token(sid)[:8],tts=runtime.mode,
                                          browserSpeechAllowed=runtime.browser_speech_allowed,
                                          **public_api.capabilities()))
+            if self.path=='/api/livekit/token':
+                import livekit_token, uuid as _uuid
+                if not livekit_token.configured():
+                    return self.payload({'error':'LiveKit Cloud is not configured on Render.'},503)
+                room=str(data.get('room') or ('vani-'+_uuid.uuid4().hex[:8]))
+                identity=str(data.get('identity') or ('caller-'+_uuid.uuid4().hex[:6]))
+                try:
+                    issued=livekit_token.create_token(identity,room)
+                    desk.call('lk-'+issued['room'],'start')
+                    clear_cache('/api/desk')
+                    return self.payload(issued)
+                except Exception as exc:
+                    return self.payload({'error':f'LiveKit token failed ({type(exc).__name__}).'},500)
             if self.path=='/api/twilio/call-me':
                 import re as _re
                 number=_re.sub(r'\D','',str(data.get('mobile') or ''))
