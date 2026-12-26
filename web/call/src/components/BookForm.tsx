@@ -8,7 +8,7 @@ type FormDataResp = {
   id?: string;
   service?: "Bed" | "Doctor" | "Lab" | "Ambulance";
   emailMasked?: string;
-  prefill?: { kind?: string; arrival?: string; days?: number; test?: string; doctor?: string };
+  prefill?: { name?: string; age?: number; mobile?: string; kind?: string; arrival?: string; days?: number; test?: string; doctor?: string };
   reference?: string | null;
   state?: string;
   availableBedTypes?: string[];
@@ -59,6 +59,9 @@ export function BookForm() {
         const j: FormDataResp = await r.json();
         setInfo(j);
         if (j.ok) {
+          if (j.prefill?.name) setName(j.prefill.name);
+          if (j.prefill?.age !== undefined) setAge(String(j.prefill.age));
+          if (j.prefill?.mobile) setMobile(j.prefill.mobile);
           if (j.prefill?.kind) setKind(j.prefill.kind);
           else if (j.availableBedTypes?.length) setKind(j.availableBedTypes[0]);
           if (j.prefill?.days) setDays(String(j.prefill.days));

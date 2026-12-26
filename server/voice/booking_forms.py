@@ -137,9 +137,19 @@ def is_active(sid: str) -> bool:
         return sid in _VOICE_SESSIONS
 
 
+_LAST_REQ: dict[str, str] = {}
+
+
 def _detect_service_and_prefill(question: str) -> tuple[str, dict]:
     q = question.lower()
     prefill: dict = {}
+    slots = booking._extract_bed_slots(q)
+    if slots.get('name'):
+        prefill['name'] = slots['name']
+    if slots.get('age') is not None:
+        prefill['age'] = slots['age']
+    if slots.get('mobile'):
+        prefill['mobile'] = slots['mobile']
     if re.search(r'\b(ambulance|pickup|ride)\b', q):
         return 'Ambulance', prefill
     if re.search(r'\b(blood test|blood sugar|cbc|thyroid|mri|ct scan|x-?ray|ultrasound|ecg|lab)\b', q):
@@ -149,7 +159,6 @@ def _detect_service_and_prefill(question: str) -> tuple[str, dict]:
         return 'Lab', prefill
     if re.search(r'\b(doctor|appointment|opd|physician|cardiolog|neurolog|pediatric|ortho)\b', q):
         return 'Doctor', prefill
-    slots = booking._extract_bed_slots(q)
     if slots.get('kind'):
         prefill['kind'] = slots['kind']
     if slots.get('arrival'):
@@ -157,6 +166,27 @@ def _detect_service_and_prefill(question: str) -> tuple[str, dict]:
     if slots.get('days'):
         prefill['days'] = slots['days']
     return 'Bed', prefill
+
+
+def _prefill_summary(service: str, prefill: dict) -> str:
+    bits = []
+    if prefill.get('name'):
+        bits.append(prefill['name'])
+    if prefill.get('age') is not None:
+        bits.append(f"age {prefill['age']}")
+    if prefill.get('kind'):
+        bits.append(f"{prefill['kind']} bed")
+    elif prefill.get('test'):
+        bits.append(prefill['test'])
+    else:
+        bits.append(service)
+    if prefill.get('days'):
+        bits.append(f"{prefill['days']} day{'s' if prefill['days']!=1 else ''}")
+    if prefill.get('arrival'):
+        bits.append(prefill['arrival'].replace('T', ' '))
+    if prefill.get('mobile'):
+        bits.append(f"mobile ending {prefill['mobile'][-4:]}")
+    return ', '.join(bits)
 
 
 def _new_req_id(c) -> str:
@@ -186,6 +216,12 @@ def create_and_email(email: str, service: str, prefill: dict) -> dict:
     msg['To'] = email
     msg['Subject'] = f'CarePlus booking form | {req_id}'
     summary_bits = [f'Service: {service}']
+    if prefill.get('name'):
+        summary_bits.append(f"Patient: {prefill['name']}")
+    if prefill.get('age') is not None:
+        summary_bits.append(f"Age: {prefill['age']}")
+    if prefill.get('mobile'):
+        summary_bits.append(f"Mobile: ••••••{str(prefill['mobile'])[-4:]}")
     if prefill.get('kind'):
         summary_bits.append(f"Bed type: {prefill['kind']}")
     if prefill.get('test'):
@@ -331,11 +367,23 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             )
 
         if step == 'collect_email':
+            # Allow caller to add extra details alongside email or in between.
+            extra_slots = booking._extract_bed_slots(clean)
+            if extra_slots:
+                with _LOCK:
+                    pf = state.setdefault('prefill', {})
+                    for k, v in extra_slots.items():
+                        if k == 'arrival':
+                            pf['arrival'] = dt.datetime.fromtimestamp(v, care.now().tzinfo).strftime('%Y-%m-%dT%H:%M')
+                        else:
+                            pf.setdefault(k, v)
             addr = payment_email.address(clean)
             if not addr:
                 return booking.result(
-                    'Please say or type a complete email address like name@gmail.com, or say cancel.'
-                    if en else 'कृपया पूरा ईमेल पता बताएं या टाइप करें, या cancel कहें।',
+                    'Got it. What email address should I send the booking form and payment link to?'
+                    if (extra_slots and en) else
+                    ('Please say or type a complete email address like name@gmail.com, or say cancel.'
+                     if en else 'कृपया पूरा ईमेल पता बताएं या टाइप करें, या cancel कहें।'),
                     step='form-email', service=state['service'],
                 )
             try:
@@ -348,19 +396,25 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                 )
             clear(sid)
             rid = created['id']
+            with _LOCK:
+                _LAST_REQ[sid] = rid
             return booking.result(
-                f'Done! I emailed your booking form link to {mask_email(addr)}. '
+                f'Done! Sent your booking form link to {mask_email(addr)}. '
                 f'Your unique ID is {speak_id(rid)}. '
-                'Fill the form, pay using the link in your email, and call back anytime with that ID to confirm payment.'
+                'Open the email to finish details and pay online. Say check payment on this call once paid, or call back anytime with your ID.'
                 if en else f'हो गया! {mask_email(addr)} पर फॉर्म लिंक भेजा गया है। आपकी यूनिक आईडी {rid} है।',
                 step='', service=state['service'], formRequestId=rid, emailPreview=mask_email(addr),
             )
 
-    # Fresh Unique ID status check ("I already have a booking" / direct REQ-XXXX)
+    # Fresh Unique ID status check ("I already have a booking" / "I paid" / direct REQ-XXXX)
     direct_id = extract_id(clean)
     if direct_id and (direct_id.startswith('REQ-') or re.search(r'\b(paid|payment|status|confirmed|check|already|have)\b', low)):
         return lookup_status(direct_id, lang)
     if _ID_LOOKUP_TRIGGER.search(low):
+        with _LOCK:
+            recent_req = _LAST_REQ.get(sid)
+        if recent_req and re.search(r'\b(paid|payment|done|completed|check)\b', low):
+            return lookup_status(recent_req, lang)
         with _LOCK:
             _VOICE_SESSIONS[sid] = {'step': 'lookup_id', 'expires': now_m + _VOICE_TTL}
         return booking.result(
@@ -369,23 +423,37 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             step='lookup-id', service='Lookup',
         )
 
-    # Fresh booking request -> offer Voice vs Email Form choice,
-    # ONLY on bare requests ("book a bed"). If caller already gave ANY detail
-    # (name, age, bed type, date/time, days, or phone number), go straight to booking!
+    # Universal low-hop booking flow: capture EVERYTHING the caller already said,
+    # and immediately ask ONLY for email to send the pre-filled form + payment link!
     if _BOOK_TRIGGER.search(low) and payment_email.configured():
         service, prefill = _detect_service_and_prefill(clean)
-        if service == 'Bed' and (len(booking._extract_bed_slots(low)) >= 1 or _DETAIL_HINT_RE.search(low)):
-            return None
+        inline_email = payment_email.address(clean)
+        if inline_email:
+            try:
+                created = create_and_email(inline_email, service, prefill)
+                rid = created['id']
+                with _LOCK:
+                    _LAST_REQ[sid] = rid
+                return booking.result(
+                    f'Got it! Sent your booking form link to {mask_email(inline_email)}. '
+                    f'Your unique ID is {speak_id(rid)}. '
+                    'Open the email to finish details and pay online. Say check payment once paid on this call, or call back with your ID.'
+                    if en else f'हो गया! {mask_email(inline_email)} पर फॉर्म लिंक भेजा गया है। आईडी {rid} है।',
+                    step='', service=service, formRequestId=rid, emailPreview=mask_email(inline_email),
+                )
+            except Exception:
+                pass
         with _LOCK:
             _VOICE_SESSIONS[sid] = {
-                'step': 'choose_mode', 'service': service,
+                'step': 'collect_email', 'service': service,
                 'prefill': prefill, 'original_query': clean,
                 'expires': now_m + _VOICE_TTL,
             }
+        recap = _prefill_summary(service, prefill)
         return booking.result(
-            'Would you like to finish on this call, or should I email you a booking form?'
-            if en else 'क्या आप विवरण इसी कॉल पर बताएँगे, या मैं ईमेल पर फॉर्म भेजूँ?',
-            step='choose-mode', service=service,
+            f'Got it — {recap}. What email address should I send the form and payment link to for the remaining details?'
+            if en else f'नोट किया — {recap}। बाकी विवरण और पेमेंट लिंक के लिए आपका ईमेल पता क्या है?',
+            step='form-email', service=service,
         )
 
     return None

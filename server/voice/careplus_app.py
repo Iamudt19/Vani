@@ -487,7 +487,7 @@ class Handler(BaseHTTPRequestHandler):
                         except Exception:
                             pass
                     threading.Thread(target=_start_twilio,daemon=True).start()
-                    reply='Hello, CarePlus Hospital Patna. How can I help you today?'
+                    reply='Hello, CarePlus Hospital Patna. Tell me what you want to book and any details you have.'
                 else:
                     t0=time.monotonic()
                     result=public_api.answer(sid,user_text,'','en',async_otp=True)
