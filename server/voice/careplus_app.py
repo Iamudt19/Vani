@@ -170,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
                                   schedule=sorted(timeline,key=lambda r:r['arrival']),
                                   now=now,waitlist=waitlist.snapshot(c))
                     return data
-            return self.payload(cached_json(path,4,load_desk))
+            return self.payload(cached_json(path,15,load_desk))
         file=(web/('index.html' if path=='/' else path.lstrip('/'))).resolve()
         if not file.is_relative_to(web) or not file.is_file():
             return self.send_error(404)
@@ -278,7 +278,12 @@ class Handler(BaseHTTPRequestHandler):
             opening = public and self.path == '/api/call' and data.get('greeting') is True
             if public and not opening and self.path in ('/api/call','/api/end'):
                 if self.path=='/api/call' and production:
-                    desk.call(sid,'start')
+                    def _start_hb(s=sid):
+                        try:
+                            desk.call(s,'start')
+                        except Exception:
+                            pass
+                    threading.Thread(target=_start_hb,daemon=True).start()
                 if self.path=='/api/end':
                     front_call.end(sid)
                     if production:
@@ -423,10 +428,12 @@ class Handler(BaseHTTPRequestHandler):
                     answer=(public_api.answer(sid,q,topic,lang,data.get('reminderMailbox')) if production else
                             front_call.answer(sid,q) if lang=='en' else care.answer(q, readonly=True,public=True))
                     if production and sid:
-                        try:
-                            desk.call(sid,'turn')
-                        except Exception:
-                            pass
+                        def _heartbeat(s=sid):
+                            try:
+                                desk.call(s,'turn')
+                            except Exception:
+                                pass
+                        threading.Thread(target=_heartbeat,daemon=True).start()
                     answer['responseMs']=round((time.monotonic()-started)*1000,2)
                     return self.payload(answer)
                 inbox_id=data.get('reminderMailbox')

@@ -117,6 +117,20 @@ def match_doctor(docs,q):
     return doc
 
 
+_STATIC_CACHE = {}
+
+
+def _cached_rows(c, table, ttl=60):
+    import time
+    now = time.monotonic()
+    hit = _STATIC_CACHE.get(table)
+    if hit and hit[0] > now:
+        return hit[1]
+    rows = c.select(table, None).fetchall()
+    _STATIC_CACHE[table] = (now + ttl, rows)
+    return rows
+
+
 def answer(question,previous='',readonly=False,connection=None,public=False):
     q=re.sub(r'[.,!?₹]','',question.lower()).replace('i c u','icu').replace('x-ray','xray').replace('x ray','xray')
     q=re.sub(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b",lambda m:str('zero one two three four five six seven eight nine ten'.split().index(m[0])),q)
@@ -138,12 +152,12 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
         if readonly and writing:
             return say('Please ask a hospital information question.')
         def identity():
-            info=dict(c.select('hospital', None))
+            info=dict(_cached_rows(c,'hospital',60))
             return say(f"You're speaking with {info['Hospital']} in {info['Location']}. How can I help?",'hospital')
         if re.search(r'(?:what|which) hospital (?:is this|am i|are you|i am|have i)|^(?:hello )?(?:what|which) hospital$|hospital.{0,18}name|name of (?:this |the |your )?hospital|who am i (?:speaking|talking)|where have i called|who (?:did|have) i (?:just )?(?:call|called|reach|reached)|who is this|whom am i talking|hospital.*(?:naam|नाम)|(?:कौन|किस|kaun|kis|kon).*hospital',q) or q in ('hello','hi','hey','namaste','नमस्ते','who are you'):
             return identity()
         if writing: c.execute('BEGIN IMMEDIATE')
-        docs=c.select('doctors', None).fetchall()
+        docs=_cached_rows(c,'doctors',60) if not writing else c.select('doctors', None).fetchall()
         doc=match_doctor(docs,q) if not re.search('department|hours|open|close',q) else None
         kind=next((k for k in ('ICU','General','Private','Emergency') if k.lower() in q),None)
         if writing:

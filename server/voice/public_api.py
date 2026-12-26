@@ -22,6 +22,7 @@ import payment_email
 _ephemeral_secret = secrets.token_bytes(32)
 _limits = OrderedDict()
 _lock = threading.Lock()
+_bound_sessions = {}
 
 
 def workflow():
@@ -190,13 +191,43 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
     all_bed_rates = (re.search(r'\bbeds?\b',clean) and
                      re.search(r'\b(prices?|rates?|costs?|charges?)\b|how much',clean) and
                      not any(re.search(r'\b'+kind.lower()+r'\b',clean) for kind in booking.KINDS))
+    demo = os.getenv('VANI_DEMO_MODE') == 'true'
     rates = {}
+    bound = None
     with care.connect(readonly=True) as c:
         draft = c.select('booking_calls', ['state'], {'session': sid}).fetchone()
+        if not demo:
+            with _lock:
+                exp = _bound_sessions.get(sid, 0)
+            if exp > time.time():
+                bound = (1,)
+            else:
+                bound = c.select('sms_calls',['1'],{'session':sid,'enabled':1,
+                               'expires':{'$gt':int(time.time())+300}}).fetchone()
+                if bound:
+                    with _lock:
+                        _bound_sessions[sid] = time.time() + 3600
         if all_bed_rates:
             for kind,rate in c.select('beds',['type','daily']):
                 if kind in booking.KINDS and rate is not None:
                     rates.setdefault(kind,set()).add(rate)
+        if not draft and clean in ('hello', 'hi', 'hey', 'namaste', 'नमस्ते'):
+            res = language.translate(care.answer('hello', readonly=True, connection=c, public=True), lang)
+            if is_after_hours():
+                res['afterHours'] = True
+                res['reply'] += (' OPD is currently closed (Mon–Sat, 8 AM–8 PM IST). I can still book the next available slot or log a callback request for reception.'
+                                 if lang == 'en' else ' ओपीडी अभी बंद है। मैं अगला उपलब्ध स्लॉट बुक कर सकती हूँ या रिसेप्शन के लिए कॉलबैक दर्ज कर सकती हूँ।')
+            return res
+        _INFO_QUERY = re.match(r'^(how many|how much|what|which|when|where|is there|is a|are there|do you have|tell me|list|show|can you tell)\b', clean)
+        _HOSPITAL_TOPIC = re.search(
+            r'\b(blood test|cbc|thyroid|sugar|x-?ray|ecg|ultrasound|mri|ct scan|pathology|radiology|'
+            r'pharmacy|medicine|billing counter|opd|lunch|visitors?|registration|timings?|hours|'
+            r'doctors?|nurses?|beds?|departments?|services?|ambulance|prices?|rates?|fees?|charges?)\b',
+            clean,
+        )
+        _BOOKING_INTENT = re.search(r'\b(book|reserve|schedule|cancel|reschedule|need to see|want to see|want a|need a)\b', clean)
+        if not draft and (_INFO_QUERY or (_HOSPITAL_TOPIC and not _BOOKING_INTENT)):
+            return language.translate(care.answer(normalized, previous, readonly=True, connection=c, public=True), lang)
     if rates:
         values = ', '.join(f'{kind} {min(rates[kind])}' if len(rates[kind])==1 else
                            f'{kind} {min(rates[kind])} to {max(rates[kind])}'
@@ -207,34 +238,19 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
     # conversation before the general-information and SMS-availability gates.
     # For example, "What email should I use?" must not leave the email step.
     if not draft:
-        payment = (payment_email.route(desk.token(sid), question, lang, sid) or
+        import email_lookup
+        active_lookup = email_lookup.route(sid, question, lang) if email_lookup.is_active(sid) else None
+        payment = (active_lookup or
+                   payment_email.route(desk.token(sid), question, lang, sid) or
                    desk.payment_question(sid, question, lang) or
-                   caller_booking_answer(sid, clean, lang))
+                   caller_booking_answer(sid, clean, lang) or
+                   email_lookup.route(sid, question, lang))
         if payment:
-            payment['demo'] = os.getenv('VANI_DEMO_MODE') == 'true'
-            with care.connect(readonly=True) as c:
-                payment['smsEnabled'] = delivery.real(c, sid)
+            payment['demo'] = demo
+            payment['smsEnabled'] = bool(bound) if not demo else False
             return payment
-    if not draft and clean in ('hello', 'hi', 'hey', 'namaste', 'नमस्ते'):
-        res = language.translate(care.answer('hello', readonly=True,public=True), lang)
-        if is_after_hours():
-            res['afterHours'] = True
-            res['reply'] += (' OPD is currently closed (Mon–Sat, 8 AM–8 PM IST). I can still book the next available slot or log a callback request for reception.'
-                             if lang == 'en' else ' ओपीडी अभी बंद है। मैं अगला उपलब्ध स्लॉट बुक कर सकती हूँ या रिसेप्शन के लिए कॉलबैक दर्ज कर सकती हूँ।')
-        return res
-    _INFO_QUERY = re.match(r'^(how many|how much|what|which|when|where|is there|is a|are there|do you have|tell me|list|show|can you tell)\b', clean)
-    _HOSPITAL_TOPIC = re.search(
-        r'\b(blood test|cbc|thyroid|sugar|x-?ray|ecg|ultrasound|mri|ct scan|pathology|radiology|'
-        r'pharmacy|medicine|billing counter|opd|lunch|visitors?|registration|timings?|hours|'
-        r'doctors?|nurses?|beds?|departments?|services?|ambulance|prices?|rates?|fees?|charges?)\b',
-        clean,
-    )
-    _BOOKING_INTENT = re.search(r'\b(book|reserve|schedule|cancel|reschedule|need to see|want to see|want a|need a)\b', clean)
-    if not draft and (_INFO_QUERY or (_HOSPITAL_TOPIC and not _BOOKING_INTENT)):
-        return language.translate(care.answer(normalized, previous, readonly=True,public=True),lang)
     if not draft and re.search(r'\b(fever|cough|cold|diagnos|prescrib|medicine should)\b',clean):
         return booking.result('I cannot diagnose symptoms or recommend treatment. Reception can help arrange a general physician visit. Would you like to book a doctor?')
-    demo = os.getenv('VANI_DEMO_MODE') == 'true'
     sms_ready = sms_configured()
     if not demo and not sms_ready:
         # Availability and directory questions remain usable; never silently use
@@ -242,12 +258,11 @@ def answer(sid, question, previous='', lang='en', mailbox=None):
         if not draft and not re.search(r'\b(book|reserve|schedule|cancel|reschedule|want|need)\b', clean):
             return language.translate(care.answer(normalized, previous, readonly=True,public=True), lang)
         return booking.result('Booking verification is unavailable. Please contact reception; no booking was made.', unavailable=True)
-    if not demo:
-        with care.connect(readonly=True) as c:
-            bound=c.select('sms_calls',['1'],{'session':sid,'enabled':1,
-                           'expires':{'$gt':int(time.time())+300}}).fetchone()
     if demo or not bound:
         delivery.bind(sid, not demo)
+        if not demo:
+            with _lock:
+                _bound_sessions[sid] = time.time() + 3600
     if draft and not demo:
         state=json.loads(draft[0])
         if (state.get('step') in ('confirm','email','email-confirm','checkout')
