@@ -62,6 +62,39 @@ class GroundedConversationTests(unittest.TestCase):
         self.assertIn('arranging care', result['reply'])
         self.assertNotIn('payment', result['reply'])
 
+    def test_doctor_navigation_without_provider(self):
+        with patch('gemini_router.configured', return_value=False):
+            for question in ('Which doctor should I see for stomach pain?',
+                             'पेट दर्द के लिए कौन सा डॉक्टर है?',
+                             'pet dard ke liye kaunsa doctor hai?'):
+                result = public_api._answer('navigation', question)
+                self.assertEqual(result.get('topic'), 'doctors', question)
+                self.assertIn('Gastroenterology', result['reply'])
+                self.assertIn('Singh', result['reply'])
+                self.assertNotIn('symptom', result)
+
+    def test_specialty_comes_from_directory_not_doctor_id(self):
+        with care.connect() as c:
+            c.insert('doctors', dict(id='CUSTOM', name='Kapoor', specialty='Gastroenterologist',
+                                    weekdays='01234', start=9, end=14, fee=900))
+        result = public_api._answer('navigation', 'Which doctor handles stomach pain?')
+        self.assertIn('Kapoor', result['reply'])
+        self.assertNotIn('Singh', result['reply'])
+
+    def test_named_doctor_and_other_specialties(self):
+        for question, expected in (
+                ('What does doctor Sharma specialize in?', 'Cardiologist'),
+                ('डॉक्टर शर्मा किस चीज के लिए हैं?', 'Cardiologist'),
+                ('Which doctor handles bone pain?', 'Kumar'),
+                ('Which doctor sees children?', 'Gupta')):
+            self.assertIn(expected, public_api._answer('navigation', question)['reply'])
+
+    def test_navigation_does_not_replace_emergency_or_booking(self):
+        import doctor_navigation
+        self.assertIsNone(doctor_navigation.answer('Book a doctor for stomach pain'))
+        result = public_api._answer('navigation', 'Which doctor for chest pain and difficulty breathing?')
+        self.assertTrue(result.get('safety') or result.get('handoff'))
+
     def test_negated_symptoms_and_fee_questions_are_not_treated_as_symptom_reports(self):
         for text in ('मेरे पेट में दर्द नहीं है','I have no stomach pain','ನನಗೆ ಹೊಟ್ಟೆ ನೋವಿಲ್ಲ','What is the consultation fee for stomach pain?'):
             self.assertFalse(context.reports_symptom(text),text)

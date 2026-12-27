@@ -21,6 +21,7 @@ import payment_email
 import conversation_context
 import request_control
 import reply_policy
+import doctor_navigation
 
 _ephemeral_secret = secrets.token_bytes(32)
 _limits = OrderedDict()
@@ -45,6 +46,10 @@ def contextual_reply(sid, question, previous='', draft=None, connection=None):
     cancelled = request_control.cancel_request(sid, question)
     if cancelled:
         return cancelled
+    if not desk.checker.check_sync(question).matched:
+        navigation = doctor_navigation.answer(question, connection)
+        if navigation:
+            return navigation
     if (conversation_context.reports_symptom(question)
             and not desk.checker.check_sync(question).matched):
         return symptom_reply(draft)
@@ -68,8 +73,14 @@ def contextual_reply(sid, question, previous='', draft=None, connection=None):
                               'Do not wait for registration, an appointment or a callback. '
                               'I cannot diagnose, provide emergency treatment or dispatch help.', safety=True)
     if intent == 'symptom':
+        navigation = doctor_navigation.answer(understood['normalized_query'], connection)
+        if navigation:
+            return navigation
         return symptom_reply(draft)
     if intent == 'info':
+        navigation = doctor_navigation.answer(understood['normalized_query'], connection)
+        if navigation:
+            return navigation
         verified = care.answer(understood['normalized_query'], previous,
                                readonly=True, connection=connection, public=True)
         if str(verified.get('reply', '')).startswith('I could not find'):
