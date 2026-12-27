@@ -47,7 +47,7 @@ def contextual_reply(sid, question, previous='', draft=None, connection=None):
     if cancelled:
         return cancelled
     if not desk.checker.check_sync(question).matched:
-        navigation = doctor_navigation.answer(question, connection)
+        navigation = doctor_navigation.answer(question, connection, sid)
         if navigation:
             return navigation
     if (conversation_context.reports_symptom(question)
@@ -73,12 +73,12 @@ def contextual_reply(sid, question, previous='', draft=None, connection=None):
                               'Do not wait for registration, an appointment or a callback. '
                               'I cannot diagnose, provide emergency treatment or dispatch help.', safety=True)
     if intent == 'symptom':
-        navigation = doctor_navigation.answer(understood['normalized_query'], connection)
+        navigation = doctor_navigation.answer(understood['normalized_query'], connection, sid)
         if navigation:
             return navigation
         return symptom_reply(draft)
     if intent == 'info':
-        navigation = doctor_navigation.answer(understood['normalized_query'], connection)
+        navigation = doctor_navigation.answer(understood['normalized_query'], connection, sid)
         if navigation:
             return navigation
         verified = care.answer(understood['normalized_query'], previous,
@@ -374,7 +374,14 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
     bound = None
     with care.connect(readonly=True) as c:
         draft = c.select('booking_calls', ['state'], {'session': sid, 'expires': {'$gt': booking.stamp()}}).fetchone()
-        contextual = contextual_reply(sid, question, previous, draft, c)
+        doctor_booking = None
+        if not draft and not desk.checker.check_sync(question).matched:
+            doctor_booking = doctor_navigation.booking_query(sid, question, c)
+            if doctor_booking:
+                question = doctor_booking
+                normalized = doctor_booking
+                clean = doctor_booking.lower().strip(' .!?')
+        contextual = None if doctor_booking else contextual_reply(sid, question, previous, draft, c)
         if contextual:
             return contextual
         # Instant fast-path for friendly self-introductions (no DB writes / no Gemini).

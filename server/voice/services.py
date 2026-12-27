@@ -203,7 +203,7 @@ def route(c,sid,d,q,approved=None):
         change=re.search(r'\b(cancel|reschedule|move|postpone)\b',q)
         if change and (reference(q) or re.search('booking|reservation|appointment|ambulance|bed|ride|trip|lab|test',q)):
             d=dict(service='Manage',action='cancel' if change[1]=='cancel' else 'reschedule',step='reference')
-        elif (labs.identify(q) or 'lab' in q or 'test' in q) and re.search(r'\b(book|schedule|reserve|want|need|arrange)\b',q):
+        elif (labs.identify(q) or re.search(r'\b(lab|tests?)\b', q)) and re.search(r'\b(book|schedule|reserve|want|need|arrange)\b',q):
             d=dict(service='Lab',action='book',step='test')
         elif 'ambulance' in q and re.search('need|want|book|reserve|schedule|send|emergency|urgent|call|arrange',q):
             d=dict(service='Ambulance',action='book',step='purpose')

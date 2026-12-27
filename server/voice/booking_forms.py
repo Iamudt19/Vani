@@ -164,6 +164,10 @@ def _detect_service_and_prefill(question: str) -> tuple[str, dict]:
             prefill['test'] = test
         return 'Lab', prefill
     if re.search(r'\b(doctor|appointment|opd|physician|cardiolog|neurolog|pediatric|ortho)\b', q):
+        with care.connect(readonly=True) as c:
+            doctor = care.match_doctor(c.select('doctors', None).fetchall(), q)
+        if doctor:
+            prefill['doctor'] = doctor[0]
         return 'Doctor', prefill
     if slots.get('kind'):
         prefill['kind'] = slots['kind']

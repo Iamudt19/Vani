@@ -89,6 +89,80 @@ class GroundedConversationTests(unittest.TestCase):
                 ('Which doctor sees children?', 'Gupta')):
             self.assertIn(expected, public_api._answer('navigation', question)['reply'])
 
+    def test_general_doctor_help_gives_only_count_and_needs_question(self):
+        import doctor_navigation
+        self.assertIsNone(doctor_navigation.answer('कौन सा अस्पताल है'))
+        for question in ('Help me meet a doctor', 'डॉक्टर से मिलने में मदद करो',
+                         'doctor se milne mein madad karo', 'How many doctors are available?'):
+            reply = public_api._answer('count', question)['reply']
+            self.assertIn('5', reply)
+            for name in ('Sharma', 'Singh', 'Verma', 'Gupta', 'Kumar'):
+                self.assertNotIn(name, reply)
+            self.assertTrue(reply.endswith('?'))
+        with care.connect() as c:
+            c.update('doctors', {'weekdays': ''}, {})
+        reply = public_api._answer('count', 'Help me meet a doctor')['reply']
+        self.assertIn('0 doctors', reply)
+
+    def test_named_availability_then_book_it_starts_selected_appointment(self):
+        with patch('conversation_context.interpret', return_value=None):
+            reply = public_api._answer('selected', 'Is doctor Sharma available?')
+            self.assertIn('Sharma is available', reply['reply'])
+            result = public_api._answer('selected', 'Then book him')
+        self.assertEqual(result.get('service'), 'Doctor')
+        self.assertEqual(result.get('step'), 'time')
+        with care.connect() as c:
+            import json
+            state = json.loads(c.select('booking_calls', ['state'], {'session': 'selected'}).fetchone()[0])
+        self.assertEqual(state['resource'], 'D01')
+        self.assertNotIn('booking', result)
+
+    def test_conditional_named_booking_does_not_become_information_lookup(self):
+        with patch('conversation_context.interpret', return_value=None):
+            result = public_api._answer('conditional', 'If doctor Sharma is available, book him')
+        self.assertEqual(result.get('step'), 'time')
+        self.assertIn('Sharma', result['reply'])
+
+    def test_selected_doctor_is_isolated_between_sessions(self):
+        import doctor_navigation
+        public_api._answer('first', 'Is doctor Sharma available?')
+        with care.connect() as c:
+            self.assertIsNone(doctor_navigation.booking_query('other', 'Book him', c))
+            self.assertIsNone(doctor_navigation.booking_query('first', 'Do not book him', c))
+
+    def test_hindi_availability_then_booking(self):
+        with patch('conversation_context.interpret', return_value=None):
+            reply = public_api._answer('hindi-select', 'डॉक्टर शर्मा उपलब्ध हैं?', lang='hi')
+            self.assertIn('उपलब्ध हैं', reply['reply'])
+            result = public_api._answer('hindi-select', 'तो उनको बुक कर दो', lang='hi')
+        self.assertEqual(result.get('service'), 'Doctor')
+        self.assertEqual(result.get('step'), 'time')
+
+    def test_selected_doctor_is_preserved_in_email_form(self):
+        import booking_forms
+        with patch('conversation_context.interpret', return_value=None), \
+                patch('payment_email.configured', return_value=True):
+            public_api._answer('email-select', 'Is doctor Sharma available?')
+            result = public_api._answer('email-select', 'Book him')
+        self.assertEqual(result.get('step'), 'form-email')
+        self.assertEqual(result.get('service'), 'Doctor')
+        self.assertEqual(booking_forms._VOICE_SESSIONS['email-select']['prefill']['doctor'], 'D01')
+        booking_forms.clear('email-select')
+
+    def test_availability_count_respects_requested_time_and_booked_slots(self):
+        import datetime as dt
+        fixed = dt.datetime(2026, 12, 28, 7, tzinfo=care.now().tzinfo)
+        with patch('care.now', return_value=fixed):
+            result = public_api._answer('at-time', 'How many doctors are available today at 10 AM?')
+            self.assertIn('3 doctors', result['reply'])
+            with care.connect() as c:
+                c.insert('appointments', dict(id='BUSY', patient='Test', doctor='D01',
+                         date='2026-12-28', time='10:00', status='Confirmed'))
+            result = public_api._answer('at-time', 'How many doctors are available today at 10 AM?')
+            self.assertIn('2 doctors', result['reply'])
+            result = public_api._answer('at-time', 'Is doctor Sharma available today at 10 AM?')
+            self.assertIn('No appointment opening', result['reply'])
+
     def test_navigation_does_not_replace_emergency_or_booking(self):
         import doctor_navigation
         self.assertIsNone(doctor_navigation.answer('Book a doctor for stomach pain'))
