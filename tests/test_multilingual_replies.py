@@ -62,6 +62,16 @@ class MultilingualRepliesTest(unittest.TestCase):
         self.assertEqual(result['detectedLang'], 'en')
         self.assertIn('OPD', result['reply'])
 
+    def test_reply_metadata_overrides_defaults_without_losing_reply(self):
+        result=booking.result('नमस्ते',topic='hospital',source='CarePlus')
+        self.assertEqual(result['reply'],'नमस्ते')
+        self.assertEqual(result['topic'],'hospital')
+
+    def test_mixed_hindi_introduction_returns_a_reply(self):
+        result=self.ask('I am रवि','hi')
+        self.assertIn('रवि',result['reply'])
+        self.assertEqual(result['detectedLang'],'hi')
+
     def test_switch_does_not_change_booking_or_confirm_it(self):
         result = self.ask('book a doctor appointment')
         self.assertEqual(result['step'], 'doctor')

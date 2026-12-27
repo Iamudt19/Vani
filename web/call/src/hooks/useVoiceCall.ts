@@ -1,6 +1,7 @@
 import {command, resemblesPlayback} from "./conversation";
 import {reminderMailbox} from './reminderMailbox';
 import {MultilingualMicrophone} from './multilingualMicrophone';
+import {failedReplyMessage,requireAssistantReply} from './replyMessages';
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const speechLocale = (lang:string) => lang==='kn'?'kn-IN':lang==='en'?'en-IN':'hi-IN';
@@ -581,6 +582,7 @@ export function useVoiceCall(){
           if(pendingAsk.current===controller)pendingAsk.current=null;
         }
         if(id!==turn.current)return;
+        const reply=requireAssistantReply(result);
         submitting.current=false;setWaiting(false);
         const smsActive=typeof result.smsEnabled==='boolean'?result.smsEnabled:smsEnabled;
         if(typeof result.smsEnabled==='boolean')setSmsEnabled(result.smsEnabled);
@@ -602,7 +604,7 @@ export function useVoiceCall(){
         }
         if(result.booking)setSms([{id:result.booking,sender:'CarePlus · Booking',message:result.booking+' · '+result.state,ts:Date.now()}]);
         if(result.step!=='otp' && step==='otp' && !result.booking)setSms([]);
-        topic.current=result.topic;text=result.reply;
+        topic.current=result.topic;text=reply;
         event=result.event;setContext(result.context??[]);
         if(result.receptionReference){
           setDeposit(null);
@@ -690,6 +692,7 @@ export function useVoiceCall(){
       setHint('');
       const timedOut=exc instanceof DOMException&&exc.name==='AbortError';
       const unknownOutcome=exc instanceof ApiError&&exc.detail.outcomeUnknown===true;
+      if(failedAsk)message('assistant',failedReplyMessage(language.current,timedOut||unknownOutcome));
       const askError=timedOut||unknownOutcome
         ? 'The request could not be confirmed. Your last action may have completed; check booking or payment status before trying again.'
         : exc instanceof ApiError?exc.message:'Could not get a reply. Check your connection and try again.';

@@ -144,6 +144,18 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
             self.assertEqual(result['detectedLang'],lang,result)
             self.assertIn(word,result['reply'])
 
+    def test_hindi_and_kannada_transcript_texts_receive_replies(self):
+        sid=self.session()
+        for question,lang,word in (
+            ('I am रवि','hi','रवि'),
+            ('नमस्ते','hi','आप'),
+            ('ನಮಸ್ಕಾರ','kn','ನೀವು'),
+        ):
+            status,result=self.request('/api/ask',{'session':sid,'question':question,'lang':lang})
+            self.assertEqual(status,200,result)
+            self.assertEqual(result['detectedLang'],lang,result)
+            self.assertIn(word,result['reply'])
+
     def test_transcription_requires_a_signed_session(self):
         status,_=self.request('/api/transcribe',{'session':'invalid','audio':'YQ==','mime':'audio/webm'})
         self.assertEqual(status,401)

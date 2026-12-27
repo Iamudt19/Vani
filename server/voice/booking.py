@@ -154,7 +154,7 @@ def staff(action,key,time=None):
 
 def result(text,**extra):
     import reply_policy
-    return reply_policy.apply(dict(reply=text,topic='beds',source='CarePlus',**extra))
+    return reply_policy.apply({'reply':text,'topic':'beds','source':'CarePlus',**extra})
 
 def cancel(c,sid):
     c.update('bookings', {'status': 'Cancelled'}, {'$and': [{'session': {'$eq': sid}}, {'status': {'$eq': 'On Hold'}}]})
