@@ -561,7 +561,9 @@ export function useVoiceCall(){
         setService(result.service??'Bed');
         if((!step || service!==(result.service??'Bed')) && result.step){verify('');setSms([])}
         setEmailPreview(result.emailPreview??'');
-        setStep(result.step??'');setHold(result.holdUntil??0);
+        setStep(result.step??(result.cancellationFailed?step:''));
+        setHold(current=>result.holdUntil??(result.cancellationFailed?current:0));
+        if(result.cancelled){setSms([]);otpError('');setPaymentNote('');setContext([]);}
         if(result.step==='type'||result.step==='arrival'){verify('');setSms([])}
         if(!smsActive&&/^\d{6}$/.test(String(result.otp??'')))setSms([{id:'demo',sender:'CarePlus · Demo',message:'Mock verification code '+result.otp,ts:Date.now()}]);
         if(result.verified){verify(smsActive?'SMS verified':'Demo caller');otpError('');setSms([])}

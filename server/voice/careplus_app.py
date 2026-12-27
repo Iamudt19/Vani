@@ -282,6 +282,9 @@ class Handler(BaseHTTPRequestHandler):
             pass  # The client cancelled while synthesis was in progress.
 
     def payload(self,obj,status=200):
+        if self.path.split('?')[0]=='/api/ask':
+            import reply_policy
+            obj=reply_policy.apply(obj)
         # /api/records is a map of table names to row arrays; metadata belongs
         # on wrapped responses so existing call clients can iterate every table.
         if isinstance(obj,dict) and self.path.split('?')[0]!='/api/records':

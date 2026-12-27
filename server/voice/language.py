@@ -152,6 +152,14 @@ PROMPTS={
 }
 
 def translate(r,lang):
+    if r.get('cancelled') and lang in ('hi', 'hinglish', 'kn'):
+        email_only = r.get('cancellationScope') == 'email'
+        messages = {
+            'hi': 'ईमेल अनुरोध रद्द है; बुकिंग में बदलाव नहीं हुआ।' if email_only else 'आपका मौजूदा अनुरोध रद्द कर दिया गया है।',
+            'hinglish': 'Email request cancel hai; booking unchanged hai.' if email_only else 'Aapka current request cancel ho gaya hai.',
+            'kn': 'ಇಮೇಲ್ ವಿನಂತಿಯನ್ನು ನಿಲ್ಲಿಸಲಾಗಿದೆ; ಬುಕಿಂಗ್ ಬದಲಾಗಿಲ್ಲ.' if email_only else 'ಪ್ರಸ್ತುತ ವಿನಂತಿಯನ್ನು ನಿಲ್ಲಿಸಲಾಗಿದೆ.',
+        }
+        return dict(r, reply=messages[lang])
     if lang == 'kn':
         from server.telephony.dialogue import spoken_reply
         if r.get('step') == 'otp' and not r.get('safety'):

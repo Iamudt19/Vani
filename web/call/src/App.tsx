@@ -362,7 +362,7 @@ export function App() {
         </aside>
       </main>
       {tab==="call"&&<div aria-hidden="true" style={{display:"flex",justifyContent:"center",padding:"16px 0 8px"}}>
-        <span style={{width:6,height:6,borderRadius:"50%",background:"#22c55e",display:"block"}} />
+        <span style={{width:6,height:6,borderRadius:"50%",background:"#ef4444",display:"block"}} />
       </div>}
     </div>
     </>

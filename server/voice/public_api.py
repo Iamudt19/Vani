@@ -19,6 +19,8 @@ import services
 import checkout
 import payment_email
 import conversation_context
+import request_control
+import reply_policy
 
 _ephemeral_secret = secrets.token_bytes(32)
 _limits = OrderedDict()
@@ -30,17 +32,21 @@ _prefetch_lock = threading.Lock()
 
 def contextual_reply(sid, question, previous='', draft=None, connection=None):
     """Interpret language with Gemini; only trusted handlers may supply facts."""
+    cancelled = request_control.cancel_request(sid, question)
+    if cancelled:
+        return cancelled
     understood = conversation_context.interpret(sid, question, draft)
     if not understood:
         return None
     intent = understood['intent']
+    if intent == 'cancel' or understood.get('action') == 'cancel':
+        return request_control.cancel_request(sid, question, interpreted=True)
     if intent == 'emergency':
         return booking.result('For a possible emergency, call 112 for emergency services in India now. '
                               'Do not wait for registration, an appointment or a callback. '
                               'I cannot diagnose, provide emergency treatment or dispatch help.', safety=True)
     if intent == 'symptom':
-        return booking.result('I am sorry to hear that. I can help you contact reception or book a doctor appointment. '
-                              'Would you like help arranging care? I cannot diagnose symptoms or recommend treatment.')
+        return booking.result('Sorry to hear that—would you like help arranging care through reception or a doctor appointment?')
     if intent == 'info':
         verified = care.answer(understood['normalized_query'], previous,
                                readonly=True, connection=connection, public=True)
@@ -291,6 +297,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
         result = _answer(sid, engine_question, previous, engine_lang, mailbox, async_otp=async_otp)
         if selected == 'kn' or (selected in ('hi', 'hinglish') and not re.search(r'[\u0900-\u097F]', str(result.get('reply', '')))):
             result = language.translate(dict(result), selected)
+    result = reply_policy.apply(result)
     result['detectedLang'] = selected
     conversation_context.remember(sid, question, result)
     if sid:
@@ -315,6 +322,9 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
         return booking.result('For a possible emergency, call 112 for emergency services in India now. '
                               'Do not wait for registration, an appointment or a callback. '
                               'I cannot diagnose, provide emergency treatment or dispatch help.',safety=True)
+    cancelled = request_control.cancel_request(sid, normalized)
+    if cancelled:
+        return cancelled
     blocked = re.search(r'\b(add|update|set|change).{0,35}(nurse|staff|fee|price|rate)|\b(discharge|admit|cleaned|maintenance)\b', clean)
     private = private_question(clean)
     if blocked or private:
@@ -508,8 +518,12 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
                 follow = f" Back to your booking: {d_prompt}" if d_prompt else ''
                 result = booking.result(str(info_res.get('reply') or '') + follow,
                                         step=d_step, service=d_svc or info_res.get('topic', ''))
+            elif parsed and (parsed['action'] == 'cancel' or parsed['intent'] == 'cancel'):
+                cancelled = request_control.cancel_request(sid, question, interpreted=True)
+                if cancelled:
+                    result = cancelled
             elif parsed and parsed['normalized_query'].lower() != question.lower():
-                nq = 'confirm' if parsed['action'] == 'confirm' else ('cancel' if parsed['action'] == 'cancel' else parsed['normalized_query'])
+                nq = 'confirm' if parsed['action'] == 'confirm' else parsed['normalized_query']
                 retry = desk.route(sid, nq, 'en', draft_loaded=True, draft_row=draft)
                 if not retry:
                     retry = booking.turn(sid, nq, previous, 'en', readonly=True, draft_loaded=True, draft_row=draft, slots=parsed.get('slots'))

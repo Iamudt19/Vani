@@ -34,3 +34,21 @@ engine; this change does not allow Gemini to create arbitrary actions.
 Verification: `python -m pytest tests/test_grounded_conversation.py tests/test_multilingual_replies.py -q`.
 Live Gemini language understanding still requires evaluation with the deployment's
 configured model and hospital-reviewed patient scenarios before release.
+
+## Cancellation and concise replies
+
+`request_control.cancel_request` handles stopping an active session before
+payment, email or booking-field parsing. It commits and checks removal of the
+draft and temporary bed holds before reporting cancellation. The same action
+accepts a structured Gemini cancellation intent. Policy questions, negations
+and explicit booking references do not trigger the generic draft action.
+Confirmed bookings retain identity verification and explicit confirmation;
+stopping an email request alone leaves its booking unchanged.
+
+`reply_policy` compacts approved equivalent wording without an extra model call
+or arbitrary truncation. Routine prompts ask one question, form-email replies
+are brief, and safety instructions and full booking reviews can remain longer.
+The Voice Call footer marker is red for this revision.
+
+Run `python -m pytest tests/test_request_cancellation.py tests/test_grounded_conversation.py tests/test_multilingual_replies.py -q`
+for the regression checks.

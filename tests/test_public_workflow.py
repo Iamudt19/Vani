@@ -118,6 +118,20 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
         self.assertTrue(result['safety'])
         self.assertIn('emergency services',result['reply'])
 
+    def test_cancel_it_releases_current_request_through_http(self):
+        import sqlite3
+        sid=self.session()
+        for question in ('Book a general bed', 'tomorrow at 10 AM', 'two days'):
+            result=self.ask(sid,question)
+        self.assertTrue(result.get('step'),result)
+        result=self.ask(sid,'Please cancel this request')
+        self.assertTrue(result.get('cancelled'),result)
+        self.assertEqual(result.get('step'),'')
+        self.assertLessEqual(len(result['reply'].split()),12)
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM booking_calls WHERE session=?',(sid,)).fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM bookings WHERE session=? AND status='On Hold'",(sid,)).fetchone()[0],0)
+
     def test_three_language_switches_are_accepted_by_http(self):
         sid=self.session()
         for question,lang,word in (

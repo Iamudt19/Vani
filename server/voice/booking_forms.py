@@ -358,9 +358,10 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
         _sweep(now_m)
         state = _VOICE_SESSIONS.get(sid)
 
-    if state and _CANCEL_RE.fullmatch(low):
+    import request_control
+    if state and (_CANCEL_RE.fullmatch(low) or request_control.is_cancellation(low)):
         clear(sid)
-        return booking.result('Cancelled the current form or lookup request. This does not cancel an existing appointment or recall an email already sent. How else can I help?')
+        return booking.result('Current form request cancelled; existing bookings are unchanged.', step='', cancelled=True)
 
     # Active flow continuation
     if state:
@@ -434,9 +435,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             with _LOCK:
                 _LAST_REQ[sid] = rid
             return booking.result(
-                f'Done! Sent your booking form link to {mask_email(addr)}. '
-                f'Your 4-digit code is {" ".join(digits_only)}. '
-                'Open the email to review and complete the remaining details. The form link is not a booking or payment confirmation. Use the 4-digit code to check its status.'
+                f'Form emailed to {mask_email(addr)} with code {" ".join(digits_only)}; complete it to request booking—payment is not confirmed.'
                 if en else f'हो गया! {mask_email(addr)} पर फॉर्म लिंक भेजा गया है। आपका 4 अंकों का कोड {digits_only} है।',
                 step='', service=state['service'], formRequestId=rid, emailPreview=mask_email(addr),
             )
@@ -471,9 +470,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                 with _LOCK:
                     _LAST_REQ[sid] = rid
                 return booking.result(
-                    f'Got it! Sent your booking form link to {mask_email(inline_email)}. '
-                    f'Your 4-digit code is {" ".join(digits_only)}. '
-                    'Open the email to review and complete the remaining details. The form link is not a booking or payment confirmation. Use the 4-digit code to check its status.'
+                    f'Form emailed to {mask_email(inline_email)} with code {" ".join(digits_only)}; complete it to request booking—payment is not confirmed.'
                     if en else f'हो गया! {mask_email(inline_email)} पर फॉर्म लिंक भेजा गया है। आपका कोड {digits_only} है।',
                     step='', service=service, formRequestId=rid, emailPreview=mask_email(inline_email),
                 )
@@ -487,7 +484,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             }
         recap = _prefill_summary(service, prefill)
         return booking.result(
-            f'I have noted this booking request: {recap}. I can email a form to complete the remaining details. Providing an address here asks me to send the form. What email address would you like to use?'
+            f'What email address should receive your {service.lower()} booking form?'
             if en else f'नोट किया — {recap}। बाकी विवरण और पेमेंट लिंक के लिए आपका ईमेल पता क्या है?',
             step='form-email', service=service,
         )

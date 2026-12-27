@@ -124,6 +124,10 @@ def route(sid,q,lang,*,payments=True,live_transfer=False,draft_loaded=False,draf
         if current and json.loads(current[0])['step']=='type' and not red.matched:
             urgent=False
     if not urgent:
+        import request_control
+        cancelled = request_control.cancel_request(sid, q, fallback_to_management=True)
+        if cancelled:
+            return language.translate(cancelled, lang)
         if draft_loaded:
             active=draft_row
         else:

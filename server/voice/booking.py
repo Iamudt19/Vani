@@ -153,7 +153,8 @@ def staff(action,key,time=None):
         return f'{key} · {new}'
 
 def result(text,**extra):
-    return dict(reply=text,topic='beds',source='CarePlus',**extra)
+    import reply_policy
+    return reply_policy.apply(dict(reply=text,topic='beds',source='CarePlus',**extra))
 
 def cancel(c,sid):
     c.update('bookings', {'status': 'Cancelled'}, {'$and': [{'session': {'$eq': sid}}, {'status': {'$eq': 'On Hold'}}]})
@@ -165,15 +166,15 @@ def end(sid):
 def prompt(d):
     step=d['step']
     if step=='arrival' and d.get('arrival_date'):
-        return f"What time will you arrive on {d['arrival_date']}? For example, 10 AM."
+        return f"What time will you arrive on {d['arrival_date']}?"
     if step=='confirm':
         return (f"{d['name']}, age {d['age']}. {d['kind']} bed {d['bed']}, {display(d['arrival'])}, "
                 f"for {d['days']} days. Estimated bed charges {d['total']} rupees. "
                 +('Staff approval required. ' if d['kind'] in ('ICU','Emergency') else '')+
                 'Say confirm to submit or cancel to release.')
     return {
-      'type':'Which bed type? General, private, ICU or emergency?',
-      'arrival':'When will you arrive? Say now, or a day and time like tomorrow at 10 AM.',
+      'type':'Which bed type: general, private, ICU or emergency?',
+      'arrival':'What day and time will you arrive?',
       'days':'How many days, from 1 to 30?',
       'name':'What is the patient’s full name?',
       'age':'How old is the patient?',
@@ -231,6 +232,11 @@ def quantity(q,field):
     return language.number(q)
 
 def turn(sid,question,previous,lang='en',*,readonly=False,public=False,draft_loaded=False,draft_row=None,slots=None):
+    import request_control
+    cancelled = request_control.cancel_request(sid, question, fallback_to_management=True)
+    if cancelled:
+        import language
+        return language.translate(cancelled, lang)
     import language
     if draft_loaded:
         row=draft_row
