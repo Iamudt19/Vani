@@ -340,6 +340,11 @@ export function useVoiceCall(){
           void latest.current(text,language.current);
         },
         speech:active=>{if(multilingualMic.current===recorder){setSpeaking(active);setHint(active?'Listening…':'Transcribing…');}},
+        waveform:samples=>{
+          if(multilingualMic.current!==recorder)return;
+          setMicWaveformReady(samples!==null);
+          setMicWaveform(samples??Array(48).fill(0));
+        },
         error:message=>{if(multilingualMic.current===recorder){pause();muted.current=true;setMuted(true);error(message);}},
       });
       multilingualMic.current=recorder;setActive(true);

@@ -17,6 +17,7 @@ export class MultilingualMicrophone {
   constructor(private session:string, private callbacks:{
     transcript:(text:string,lang:string)=>void;
     speech:(active:boolean)=>void;
+    waveform?:(samples:number[]|null)=>void;
     error:(message:string)=>void;
   }){}
 
@@ -31,9 +32,13 @@ export class MultilingualMicrophone {
       const analyser=context.createAnalyser();analyser.fftSize=1024;
       context.createMediaStreamSource(stream).connect(analyser);
       const samples=new Float32Array(analyser.fftSize);
+      this.callbacks.waveform?.(Array(48).fill(0));
       this.timer=setInterval(()=>{
-        if(this.stopped||this.transcribing)return;
+        if(this.stopped)return;
         analyser.getFloatTimeDomainData(samples);
+        const stride=Math.max(1,Math.floor(samples.length/48));
+        this.callbacks.waveform?.(Array.from({length:48},(_,i)=>Math.max(-1,Math.min(1,samples[i*stride]*4))));
+        if(this.transcribing)return;
         const rms=Math.sqrt(samples.reduce((sum,n)=>sum+n*n,0)/samples.length);
         const now=performance.now();
         if(rms>.012){
@@ -105,6 +110,7 @@ export class MultilingualMicrophone {
     if(this.recorder?.state==='recording')this.recorder.stop();
     this.recorder=null;
     this.stream?.getTracks().forEach(t=>t.stop());this.stream=null;
+    this.callbacks.waveform?.(null);
     void this.context?.close();this.context=null;
   }
 }

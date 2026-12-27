@@ -32,10 +32,10 @@ function microphone(t,fetcher){
     stop(){this.state='inactive';this.ondataavailable?.({data:new Blob(['fixture-audio'])});this.onstop?.();}
   };
   t.after(()=>{globalThis.AudioContext=oldContext;globalThis.MediaRecorder=oldRecorder;});
-  const transcripts=[],errors=[];
-  const mic=new MultilingualMicrophone('signed-session',{transcript:(...args)=>transcripts.push(args),speech(){},error:message=>errors.push(message)});
+  const transcripts=[],errors=[],waveforms=[];
+  const mic=new MultilingualMicrophone('signed-session',{transcript:(...args)=>transcripts.push(args),speech(){},waveform:samples=>waveforms.push(samples),error:message=>errors.push(message)});
   t.after(()=>mic.stop());
-  return {mic,transcripts,errors,stops:()=>stops,tick:(time,level)=>{now=time;amplitude=level;tick();}};
+  return {mic,transcripts,errors,waveforms,stops:()=>stops,tick:(time,level)=>{now=time;amplitude=level;tick();}};
 }
 
 for(const [text,lang] of [['मुझे डॉक्टर से मिलना है','hi'],['ನನಗೆ ವೈದ್ಯರನ್ನು ಭೇಟಿಯಾಗಬೇಕು','kn'],['I need a doctor','en']]){
@@ -78,4 +78,24 @@ test('silence does not upload empty microphone recordings',async t=>{
   state.tick(0,0);state.tick(30000,0);
   assert.equal(requests,0);
   assert.deepEqual(state.transcripts,[]);
+});
+
+test('waveform follows microphone samples and clears when the microphone stops',async t=>{
+  const state=microphone(t,async()=>{throw Error('unexpected request');});
+  await state.mic.start();
+  assert.deepEqual(state.waveforms.at(-1),Array(48).fill(0));
+  state.tick(0,.1);
+  const quiet=state.waveforms.at(-1);
+  assert.equal(quiet.length,48);
+  assert.ok(quiet.every(value=>Math.abs(value-.4)<.00001));
+  state.tick(30,.2);
+  assert.ok(state.waveforms.at(-1).every(value=>Math.abs(value-.8)<.00001));
+  state.tick(60,0);
+  assert.deepEqual(state.waveforms.at(-1),Array(48).fill(0));
+  state.mic.stop();
+  assert.equal(state.waveforms.at(-1),null);
+  const count=state.waveforms.length;
+  state.tick(90,.2);
+  assert.equal(state.waveforms.length,count);
+  assert.equal(state.stops(),1);
 });
