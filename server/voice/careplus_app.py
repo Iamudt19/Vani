@@ -781,6 +781,15 @@ class Handler(BaseHTTPRequestHandler):
                 lang=data.get('lang','en')
                 if lang not in language.SUPPORTED:return self.send_error(400)
                 lang=language.detect_language(q,lang)
+                if not production:
+                    with care.connect(readonly=True) as context_db:
+                        context_draft=context_db.select('booking_calls',['state'],{'session':sid}).fetchone()
+                        grounded=public_api.contextual_reply(sid,q,topic,context_draft,context_db)
+                    if grounded:
+                        grounded=language.translate(grounded,lang)
+                        grounded['detectedLang']=lang
+                        public_api.conversation_context.remember(sid,q,grounded)
+                        return self.payload(grounded)
                 if public:
                     started=time.monotonic()
                     if public_api.private_question(q):
@@ -790,6 +799,8 @@ class Handler(BaseHTTPRequestHandler):
                     answer=(public_api.answer(sid,q,topic,lang,data.get('reminderMailbox')) if production else
                             front_call.answer(sid,q) if lang=='en' else language.translate(care.answer(language.normalize(q,''), readonly=True,public=True),lang))
                     answer.setdefault('detectedLang',lang)
+                    if not production:
+                        public_api.conversation_context.remember(sid,q,answer)
                     answer['responseMs']=round((time.monotonic()-started)*1000,2)
                     if answer.get('booking') or answer.get('paidReference') or answer.get('receptionReference') or answer.get('handoff') or answer.get('link'):
                         clear_cache('/api/desk','/api/records','queue_count')
@@ -836,6 +847,7 @@ class Handler(BaseHTTPRequestHandler):
                 if lang=='kn' or (lang in ('hi','hinglish') and language.detect_language(r['reply'],'en')=='en'):
                     r=language.translate(r,lang)
                 r['detectedLang']=lang
+                public_api.conversation_context.remember(sid,q,r)
                 return self.payload(desk.record(sid,lang,r,payments=not telephone))
             if self.path=='/api/voice' or opening:
                 text,voice,speed=data['text'],data['voice'],data['speed']

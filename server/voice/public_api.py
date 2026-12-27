@@ -18,6 +18,7 @@ import language
 import services
 import checkout
 import payment_email
+import conversation_context
 
 _ephemeral_secret = secrets.token_bytes(32)
 _limits = OrderedDict()
@@ -25,6 +26,29 @@ _lock = threading.Lock()
 _bound_sessions = {}
 _prefetch_cache: dict[str, tuple[float, dict]] = {}
 _prefetch_lock = threading.Lock()
+
+
+def contextual_reply(sid, question, previous='', draft=None, connection=None):
+    """Interpret language with Gemini; only trusted handlers may supply facts."""
+    understood = conversation_context.interpret(sid, question, draft)
+    if not understood:
+        return None
+    intent = understood['intent']
+    if intent == 'emergency':
+        return booking.result('For a possible emergency, call 112 for emergency services in India now. '
+                              'Do not wait for registration, an appointment or a callback. '
+                              'I cannot diagnose, provide emergency treatment or dispatch help.', safety=True)
+    if intent == 'symptom':
+        return booking.result('I am sorry to hear that. I can help you contact reception or book a doctor appointment. '
+                              'Would you like help arranging care? I cannot diagnose symptoms or recommend treatment.')
+    if intent == 'info':
+        verified = care.answer(understood['normalized_query'], previous,
+                               readonly=True, connection=connection, public=True)
+        if str(verified.get('reply', '')).startswith('I could not find'):
+            return booking.result('That information is not available in our verified hospital data. '
+                                  'Please contact reception for confirmation.')
+        return verified
+    return None
 
 
 def _safe_prefetchable(clean: str) -> bool:
@@ -268,6 +292,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
         if selected == 'kn' or (selected in ('hi', 'hinglish') and not re.search(r'[\u0900-\u097F]', str(result.get('reply', '')))):
             result = language.translate(dict(result), selected)
     result['detectedLang'] = selected
+    conversation_context.remember(sid, question, result)
     if sid:
         with _lock:
             context = {key: result[key] for key in ('step', 'service', 'holdUntil', 'topic') if key in result}
@@ -304,6 +329,9 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
     bound = None
     with care.connect(readonly=True) as c:
         draft = c.select('booking_calls', ['state'], {'session': sid, 'expires': {'$gt': booking.stamp()}}).fetchone()
+        contextual = contextual_reply(sid, question, previous, draft, c)
+        if contextual:
+            return contextual
         # Instant fast-path for friendly self-introductions (no DB writes / no Gemini).
         if not draft:
             _intro = re.fullmatch(r"(?:hey|hi|hello|namaste|good (?:morning|afternoon|evening))?[,\s]*(?:my name is|i am|i'm|this is)\s+([a-z\u0900-\u097f]{2,25}(?:\s+[a-z\u0900-\u097f]{2,25})?)", clean)

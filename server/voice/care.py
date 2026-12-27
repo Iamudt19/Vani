@@ -262,12 +262,15 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
             status='Vacant' if topic=='free' else 'Occupied'
             ids=[str(int(b[0][1:])) for b in rows if b[4]==status]
             if not ids and topic=='free': return say('All '+(kind+' ' if kind else '')+'beds are full.',topic)
-            return say(f'{len(ids)} '+('bed is ' if len(ids)==1 else 'beds are ')+status.lower()+('. Bed number '+', '.join(ids) if ids else '')+'.',topic)
+            show_ids = not public or bool(has('which|bed numbers?|bed ids?'))
+            return say(f'{len(ids)} '+('bed is ' if len(ids)==1 else 'beds are ')+status.lower()+('. Bed number '+', '.join(ids) if ids and show_ids else '')+'.',topic)
         if topic=='doctors':
             if has('most expensive|highest'): doc=max(docs,key=lambda d:d[6])
             if has('cheapest|lowest'): doc=min(docs,key=lambda d:d[6])
             found=[d for d in docs if (not doc or d==doc) and (not date or str(date.weekday()) in d[3])]
             if not found: return say('No matching doctor is scheduled that day.','doctors')
+            if public and has('how many|number of|count of'):
+                return say(f'{len(found)} doctors '+('scheduled that day.' if date else 'listed.'),'doctors')
             if doc:
                 _,name,spec,w,a,b,fee=doc
                 return say(f'Doctor {name}, {spec}, works on '+', '.join(days[int(i)] for i in w)+f' from {clock(a)} to {clock(b)}. Consultation costs {fee} rupees.','doctors')
@@ -276,6 +279,8 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
             return say(f'{len(found)} doctors scheduled. '+', '.join(d[1] for d in found)+'.','doctors')
         if topic=='nurses':
             rows=[r for r in c.select('nurses', None) if (not kind or r[2]==kind) and (not has('morning|evening|night') or r[3].lower() in q)]
+            if public and has('how many|number of|count of'):
+                return say(f'{len(rows)} nurses.','nurses')
             return say(f'{len(rows)} nurses. '+', '.join(r[1] for r in rows)+'.','nurses')
         if topic=='patients':
             return say(f"{c.select('patients', ['count(*)'], where={'bed': {"$ne": None}}).fetchone()[0]} patients are admitted.")
@@ -289,6 +294,8 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
             return say(', '.join(services))
         if topic=='departments':
             deps=dict(c.select('departments', None))
+            if public and has('how many|number of|count of'):
+                return say(f'{len(deps)} departments.','departments')
             for name,hours in deps.items():
                 if name.split()[0].lower() in q or (name=='Pathology Lab' and has('blood test|lab')):
                     prefix=''
