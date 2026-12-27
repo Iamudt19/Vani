@@ -156,6 +156,15 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
             self.assertEqual(result['detectedLang'],lang,result)
             self.assertIn(word,result['reply'])
 
+    def test_hindi_stomach_pain_gets_a_care_offer_without_creating_a_booking(self):
+        result=self.ask(self.session(),'मेरा पेट दर्द कर रहा है')
+        self.assertTrue(result['symptom'])
+        self.assertEqual(result['detectedLang'],'hi')
+        self.assertIn('डॉक्टर',result['reply'])
+        self.assertIn('मदद',result['reply'])
+        self.assertNotIn('booking',result)
+        self.assertNotIn('handoff',result)
+
     def test_transcription_requires_a_signed_session(self):
         status,_=self.request('/api/transcribe',{'session':'invalid','audio':'YQ==','mime':'audio/webm'})
         self.assertEqual(status,401)

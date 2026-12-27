@@ -152,6 +152,10 @@ PROMPTS={
 }
 
 def translate(r,lang):
+    if r.get('symptom') and not r.get('safety') and lang in ('hi','hinglish','kn'):
+        text=('ನಿಮಗೆ ತೊಂದರೆಯಾಗುತ್ತಿರುವುದಕ್ಕೆ ವಿಷಾದಿಸುತ್ತೇನೆ. ವೈದ್ಯರ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಅಥವಾ ಸ್ವಾಗತ ವಿಭಾಗವನ್ನು ಸಂಪರ್ಕಿಸಲು ಸಹಾಯ ಬೇಕೇ?'
+              if lang=='kn' else 'आपको तकलीफ़ हो रही है, यह सुनकर अफ़सोस है। क्या मैं डॉक्टर से मिलने या रिसेप्शन से बात करने में मदद करूँ?')
+        return dict(r,reply=text)
     if r.get('cancelled') and lang in ('hi', 'hinglish', 'kn'):
         email_only = r.get('cancellationScope') == 'email'
         messages = {

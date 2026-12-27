@@ -11,6 +11,19 @@ _private_steps = {'name', 'age', 'mobile', 'otp', 'email', 'email-confirm',
                   'lookup-otp', 'lookup-email', 'checkout', 'confirm'}
 
 
+def reports_symptom(text):
+    """Recognize common symptom reports locally; this makes no diagnosis."""
+    value=re.sub(r'[,;.!?।]+',' ',text.casefold())
+    if re.search(r'\b(fees?|costs?|prices?|charges?|policy|hours?|timings?)\b|शुल्क|कीमत|समय|नियम|ದರ|ಶುಲ್ಕ',value):
+        return False
+    for clause in re.split(r'\b(?:but|and|lekin|aur)\b|लेकिन|और|ಆದರೆ',value):
+        if re.search(r'(?:^|\s)(?:no|not|without|nahi|nahin|नहीं|नही|मत)(?:\s|$)|ನೋವಿಲ್ಲ|ಇಲ್ಲ',clause):
+            continue
+        if re.search(r'\b(?:pain|aches?|hurts?|fever|cough|vomiting|injur(?:y|ed)|dard|bukhar|khansi|ulti)\b|दर्द|बुखार|खाँसी|खांसी|उल्टी|चोट|ನೋವು|ಜ್ವರ|ಕೆಮ್ಮು|ವಾಂತಿ',clause):
+            return True
+    return False
+
+
 def history(sid):
     with _lock:
         entry = _sessions.get(sid)

@@ -74,6 +74,41 @@ class MultilingualRepliesTest(unittest.TestCase):
         self.assertIn('रवि',result['reply'])
         self.assertEqual(result['detectedLang'],'hi')
 
+    def test_stomach_pain_report_does_not_depend_on_model_classification(self):
+        with patch('conversation_context.interpret',return_value={'intent':'info','normalized_query':'hospital information'}) as interpret:
+            result=self.ask('मेरा पेट दर्द कर रहा है','hi')
+        interpret.assert_not_called()
+        self.assertTrue(result['symptom'])
+        self.assertIn('डॉक्टर',result['reply'])
+        self.assertIn('मदद',result['reply'])
+        self.assertNotIn('जानकारी नहीं',result['reply'])
+        self.assertNotIn('booking',result)
+        self.assertNotIn('handoff',result)
+
+    def test_symptom_detour_keeps_booking_state_and_replies_about_symptom(self):
+        self.ask('book a general bed')
+        with care.connect(readonly=True) as connection:
+            before=connection.select('booking_calls',None,{'session':self.sid}).fetchone()
+        result=self.ask('मेरे पेट में दर्द है','hi')
+        self.assertEqual(result['step'],'arrival')
+        self.assertIn('डॉक्टर',result['reply'])
+        self.assertNotIn('कब आएँगे',result['reply'])
+        with care.connect(readonly=True) as connection:
+            self.assertEqual(before,connection.select('booking_calls',None,{'session':self.sid}).fetchone())
+
+    def test_symptoms_receive_a_localized_care_offer(self):
+        for text,lang,word in [('My stomach hurts','en','doctor'),('Mere pet mein dard hai','hinglish','डॉक्टर'),('ನನಗೆ ಹೊಟ್ಟೆ ನೋವು','kn','ವೈದ್ಯ')]:
+            with self.subTest(lang=lang):
+                result=self.ask(text,lang)
+                self.assertTrue(result['symptom'])
+                self.assertIn(word,result['reply'])
+
+    def test_emergency_takes_priority_over_stomach_pain_offer(self):
+        result=self.ask('मेरे पेट में दर्द है और मुझे chest pain है','hi')
+        self.assertTrue(result['safety'])
+        self.assertIn('112',result['reply'])
+        self.assertFalse(result.get('symptom'))
+
     def test_hindi_tomorrow_ten_am_is_saved_and_acknowledged(self):
         self.assertEqual(self.ask('book a general bed')['step'],'arrival')
         # A model misclassification must not override a valid arrival answer.

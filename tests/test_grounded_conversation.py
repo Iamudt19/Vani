@@ -62,6 +62,11 @@ class GroundedConversationTests(unittest.TestCase):
         self.assertIn('arranging care', result['reply'])
         self.assertNotIn('payment', result['reply'])
 
+    def test_negated_symptoms_and_fee_questions_are_not_treated_as_symptom_reports(self):
+        for text in ('मेरे पेट में दर्द नहीं है','I have no stomach pain','ನನಗೆ ಹೊಟ್ಟೆ ನೋವಿಲ್ಲ','What is the consultation fee for stomach pain?'):
+            self.assertFalse(context.reports_symptom(text),text)
+        self.assertTrue(context.reports_symptom('बुखार नहीं है लेकिन मेरे पेट में दर्द है'))
+
     def test_followup_gets_session_history(self):
         context.remember('one', 'How many ICU beds?', {'reply': 'There are 2 beds.'})
         with patch('gemini_router.configured', return_value=True), patch('gemini_router.route_intent') as route:

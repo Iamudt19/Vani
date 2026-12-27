@@ -30,11 +30,24 @@ _prefetch_cache: dict[str, tuple[float, dict]] = {}
 _prefetch_lock = threading.Lock()
 
 
+def symptom_reply(draft=None):
+    result=booking.result("Sorry you're feeling unwell. Would you like help arranging care through reception or a doctor appointment?",symptom=True)
+    if draft:
+        state=json.loads(draft[0])
+        result.update(step=state.get('step',''),service=state.get('service','Bed'))
+        if state.get('expires'):
+            result['holdUntil']=state['expires']
+    return result
+
+
 def contextual_reply(sid, question, previous='', draft=None, connection=None):
     """Interpret language with Gemini; only trusted handlers may supply facts."""
     cancelled = request_control.cancel_request(sid, question)
     if cancelled:
         return cancelled
+    if (conversation_context.reports_symptom(question)
+            and not desk.checker.check_sync(question).matched):
+        return symptom_reply(draft)
     if draft:
         state = json.loads(draft[0])
         if state.get('step') == 'arrival':
@@ -55,7 +68,7 @@ def contextual_reply(sid, question, previous='', draft=None, connection=None):
                               'Do not wait for registration, an appointment or a callback. '
                               'I cannot diagnose, provide emergency treatment or dispatch help.', safety=True)
     if intent == 'symptom':
-        return booking.result('Sorry to hear that—would you like help arranging care through reception or a doctor appointment?')
+        return symptom_reply(draft)
     if intent == 'info':
         verified = care.answer(understood['normalized_query'], previous,
                                readonly=True, connection=connection, public=True)
