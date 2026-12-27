@@ -141,7 +141,9 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
     def say(msg,topic=''):
         return dict(reply=msg,topic=topic,source=source)
     def private():
-        return say('Please contact reception for patient records.')
+        return say('Please contact reception for patient records. To protect patient privacy, '
+                   'confidential information requires identity verification and appropriate authorization. '
+                   'A name and phone number alone do not establish authorization to access someone else\'s records.')
     # Public information access never grants staff mutation privileges. The
     # data policy also applies after topic resolution, including previous-topic
     # hints and local classifier output; wording alone is not authorization.
@@ -300,7 +302,8 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
             for pat,key in [('visit','Visitors'),('lunch','Lunch'),('registration.*(fee|cost)','Registration fee'),('registration','Last registration'),('location|located|address|where','Location'),('name','Hospital')]:
                 if has(pat): return say(key+'. '+info[key]+'.')
             return say('OPD hours are '+info['OPD hours']+', '+info['OPD days']+'. Emergency is open '+info['Emergency']+'.','hospital')
-        return say('I could not find that in the hospital database.')
+        return say('I could not find verified information to answer that question. '
+                   'Please check with hospital reception before relying on a fee, payment requirement or policy.')
 
 
 def add_nurse(c,name,department,shift):

@@ -234,12 +234,15 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
     clean = normalized.lower().strip(' .!?')
     if (desk.checker.check_sync(question).matched or
             re.search(r'^(?:an? |it.s an? |this is an? )?emergency$|\b(urgent ambulance|ambulance immediately|cannot breathe|chest pain)\b',clean)):
-        return booking.result('For a possible emergency, contact local emergency services immediately. '
-                              'This assistant cannot diagnose, provide emergency treatment or dispatch help.',safety=True)
+        return booking.result('For a possible emergency, call 112 for emergency services in India now. '
+                              'Do not wait for registration, an appointment or a callback. '
+                              'I cannot diagnose, provide emergency treatment or dispatch help.',safety=True)
     blocked = re.search(r'\b(add|update|set|change).{0,35}(nurse|staff|fee|price|rate)|\b(discharge|admit|cleaned|maintenance)\b', clean)
     private = private_question(clean)
     if blocked or private:
-        return booking.result('Please contact reception for staff operations or patient records.')
+        return booking.result('Please contact reception for staff operations or patient records. '
+                              'Confidential patient information requires identity verification and appropriate authorization. '
+                              'A name and phone number alone do not establish authorization to access someone else\'s records.')
     all_bed_rates = (re.search(r'\bbeds?\b',clean) and
                      re.search(r'\b(prices?|rates?|costs?|charges?)\b|how much',clean) and
                      not any(re.search(r'\b'+kind.lower()+r'\b',clean) for kind in booking.KINDS))
@@ -284,8 +287,8 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
             res = language.translate(care.answer('hello', readonly=True, connection=c, public=True), lang)
             if is_after_hours():
                 res['afterHours'] = True
-                res['reply'] += (' OPD is currently closed (Mon–Sat, 8 AM–8 PM IST). I can still book the next available slot or log a callback request for reception.'
-                                 if lang == 'en' else ' ओपीडी अभी बंद है। मैं अगला उपलब्ध स्लॉट बुक कर सकती हूँ या रिसेप्शन के लिए कॉलबैक दर्ज कर सकती हूँ।')
+                res['reply'] += (' OPD is currently closed. I can help with booking enquiries or record a request for reception. A recorded request does not schedule or guarantee a callback.'
+                                 if lang == 'en' else ' ओपीडी अभी बंद है। मैं बुकिंग की जानकारी दे सकती हूँ या रिसेप्शन के लिए अनुरोध दर्ज कर सकती हूँ। अनुरोध दर्ज होने का मतलब कॉलबैक तय होना नहीं है।')
             return res
         _INFO_QUERY = re.match(r'^(how many|how much|what|which|when|where|is there|is a|are there|do you have|tell me|list|show|can you tell)\b', clean)
         _HOSPITAL_TOPIC = re.search(
@@ -302,7 +305,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
                 if gemini_router.configured():
                     parsed = gemini_router.route_intent(question)
                     if parsed and parsed['intent'] == 'emergency':
-                        return booking.result('For a possible emergency, contact local emergency services immediately. This assistant cannot diagnose, provide emergency treatment or dispatch help.', safety=True)
+                        return booking.result('For a possible emergency, call 112 for emergency services in India now. Do not wait for registration, an appointment or a callback. I cannot diagnose, provide emergency treatment or dispatch help.', safety=True)
                     if parsed and parsed['normalized_query'].lower() != normalized.lower():
                         retry = care.answer(parsed['normalized_query'], previous, readonly=True, connection=c, public=True)
                         if not str(retry.get('reply') or '').startswith('I could not find'):
@@ -413,8 +416,9 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
             parsed = gemini_router.route_intent(question, step=d_step, service=d_svc, prompt=d_prompt)
             if parsed and parsed['action'] == 'emergency':
                 result = booking.result(
-                    'For a possible emergency, contact local emergency services immediately. '
-                    'This assistant cannot diagnose, provide emergency treatment or dispatch help.',
+                    'For a possible emergency, call 112 for emergency services in India now. '
+                    'Do not wait for registration, an appointment or a callback. '
+                    'I cannot diagnose, provide emergency treatment or dispatch help.',
                     safety=True,
                 )
             elif parsed and parsed['action'] == 'side_question':

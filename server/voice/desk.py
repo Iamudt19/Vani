@@ -160,9 +160,9 @@ def route(sid,q,lang,*,payments=True,live_transfer=False,draft_loaded=False,draf
             c.update('desk_handoffs',{'summary':summary,'transfer':transfer},{'id':key})
         if urgent: booking.cancel(c,sid)
         draft=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
-    msg='This demo cannot provide emergency assistance. Contact local emergency services immediately.' if urgent else f'Request recorded for {dept} with a summary for staff. This channel cannot connect a live call or place a callback.'
+    msg='This demo cannot provide emergency assistance. Call 112 for emergency services in India now. Do not wait for registration, an appointment or a callback.' if urgent else f'Request recorded for {dept} with a summary for staff. Your request reference is H-{key}. This is a staff queue entry, not a live transfer or a scheduled callback. Please use the hospital\'s official contact details to reach reception directly.'
     if lang!='en':
-        msg='यह डेमो आपातकालीन मदद नहीं भेज सकता। तुरंत स्थानीय आपातकालीन सेवा से संपर्क करें।' if urgent else 'स्टाफ के लिए सारांश के साथ अनुरोध दर्ज है। इस चैनल पर लाइव ट्रांसफर या कॉलबैक उपलब्ध नहीं है।'
+        msg='यह डेमो आपातकालीन मदद नहीं भेज सकता। भारत में आपातकालीन सहायता के लिए अभी 112 पर कॉल करें। पंजीकरण, अपॉइंटमेंट या कॉलबैक का इंतज़ार न करें।' if urgent else f'स्टाफ के लिए सारांश के साथ अनुरोध दर्ज है। अनुरोध संख्या H-{key} है। यह लाइव ट्रांसफर या तय कॉलबैक नहीं है। रिसेप्शन से सीधे बात करने के लिए अस्पताल के आधिकारिक संपर्क विवरण का उपयोग करें।'
     if connect:
         msg=('Your reception transfer is already in progress.' if duplicate else 'Please hold while I connect you to reception. Staff will hear a summary before you are connected.') if lang=='en' else ('आपका ट्रांसफर जारी है।' if duplicate else 'कृपया प्रतीक्षा करें। मैं रिसेप्शन से जोड़ रही हूँ। स्टाफ को पहले आपकी जानकारी का सारांश सुनाया जाएगा।')
     result=booking.result(msg,handoff=f'H-{key}',department=dept,safety=urgent)

@@ -360,7 +360,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
 
     if state and _CANCEL_RE.fullmatch(low):
         clear(sid)
-        return booking.result('Cancelled. Let me know if you need anything else.')
+        return booking.result('Cancelled the current form or lookup request. This does not cancel an existing appointment or recall an email already sent. How else can I help?')
 
     # Active flow continuation
     if state:
@@ -386,7 +386,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                 with _LOCK:
                     state.update(step='collect_email', expires=now_m + _VOICE_TTL)
                 return booking.result(
-                    'Sure! What email address should I send the booking form to? You can say it or type it.'
+                    'The email is used to deliver your booking form link. Providing an address here asks me to send that form. What email address would you like to use?'
                     if en else 'ठीक है! बुकिंग फॉर्म किस ईमेल पर भेजूँ? बोलें या टाइप करें।',
                     step='form-email', service=state['service'],
                 )
@@ -414,9 +414,9 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             addr = _extract_inline_email(clean) or payment_email.address(clean)
             if not addr:
                 return booking.result(
-                    'Got it. What email address should I send the booking form and payment link to?'
+                    'I have noted those details. This email step sends a booking form link so you can complete the remaining details. What email address would you like to use?'
                     if (extra_slots and en) else
-                    ('Please say or type a complete email address like name@gmail.com, or say cancel.'
+                    ('To receive the booking form by email, please say or type a complete email address, or say cancel to leave this form request. Providing an address here asks me to send the form; it does not confirm payment.'
                      if en else 'कृपया पूरा ईमेल पता बताएं या टाइप करें, या cancel कहें।'),
                     step='form-email', service=state['service'],
                 )
@@ -436,7 +436,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             return booking.result(
                 f'Done! Sent your booking form link to {mask_email(addr)}. '
                 f'Your 4-digit code is {" ".join(digits_only)}. '
-                'Open the email to finish details and pay online. Dial or say that 4-digit code anytime to confirm.'
+                'Open the email to review and complete the remaining details. The form link is not a booking or payment confirmation. Use the 4-digit code to check its status.'
                 if en else f'हो गया! {mask_email(addr)} पर फॉर्म लिंक भेजा गया है। आपका 4 अंकों का कोड {digits_only} है।',
                 step='', service=state['service'], formRequestId=rid, emailPreview=mask_email(addr),
             )
@@ -473,7 +473,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                 return booking.result(
                     f'Got it! Sent your booking form link to {mask_email(inline_email)}. '
                     f'Your 4-digit code is {" ".join(digits_only)}. '
-                    'Open the email to finish details and pay online. Dial or say that 4-digit code anytime to confirm.'
+                    'Open the email to review and complete the remaining details. The form link is not a booking or payment confirmation. Use the 4-digit code to check its status.'
                     if en else f'हो गया! {mask_email(inline_email)} पर फॉर्म लिंक भेजा गया है। आपका कोड {digits_only} है।',
                     step='', service=service, formRequestId=rid, emailPreview=mask_email(inline_email),
                 )
@@ -487,7 +487,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             }
         recap = _prefill_summary(service, prefill)
         return booking.result(
-            f'Got it — {recap}. What email address should I send the form and payment link to for the remaining details?'
+            f'I have noted this booking request: {recap}. I can email a form to complete the remaining details. Providing an address here asks me to send the form. What email address would you like to use?'
             if en else f'नोट किया — {recap}। बाकी विवरण और पेमेंट लिंक के लिए आपका ईमेल पता क्या है?',
             step='form-email', service=service,
         )
@@ -710,6 +710,6 @@ def submit_form(token: str, data: dict) -> dict:
         'message': (
             f'Request submitted! Your booking ID is {ref}. Staff approval is pending; check {mask_email(saved["email"])} for updates.'
             if saved['needsApproval'] else
-            f'Form submitted! Your unique booking ID is {ref}. We have sent the payment link strictly to {mask_email(saved["email"])}. Complete payment there, then call Vani with ID {ref} to confirm.'
+            f'Form submitted. Your booking ID is {ref}. Check {mask_email(saved["email"])} for booking and payment instructions. Email delivery and payment are not confirmed by form submission. If no online link arrives, contact reception. Quote ID {ref} to check the current status.'
         ),
     }

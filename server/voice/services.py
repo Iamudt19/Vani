@@ -245,7 +245,7 @@ def route(c,sid,d,q,approved=None):
         return finish('This demo cannot send an ambulance. Contact local emergency services immediately.')
     if step=='reference':
         key=reference(q)
-        if not key:return ask(step,'What is your booking ID? For example, A zero five, VAN 1001, LAB 1001 or TRIP 1001.')
+        if not key:return ask(step,'What is your booking ID? You can find it in your booking confirmation. Please read the letters and digits one at a time.')
         if c.select('sms_bookings', ['1'], where={'reference': {'$eq': key}}).fetchone() and not delivery.real(c,sid):
             return finish('Start a new call with real SMS enabled to manage this booking.')
         old=existing(c,key)
@@ -274,7 +274,7 @@ def route(c,sid,d,q,approved=None):
         q='requested'
     if step=='test':
         test=labs.identify(q)
-        if not test:return ask('test','Which test? Blood test, CBC, blood sugar, thyroid, MRI, CT scan, X-ray, ultrasound or ECG?')
+        if not test:return ask('test','Which test would you like to book? Please use the test name on your referral. This step is for diagnostic tests; a doctor consultation is a separate booking.')
         d.update(resource=test)
         if not booking.parse_arrival(q) and not care.date_for(q):return times()
         step='time'

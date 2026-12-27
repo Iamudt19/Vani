@@ -783,7 +783,9 @@ class Handler(BaseHTTPRequestHandler):
                 if public:
                     started=time.monotonic()
                     if public_api.private_question(q):
-                        return self.payload(booking.result('Please contact reception for patient records.'))
+                        return self.payload(booking.result('Please contact reception for patient records. '
+                                                          'Confidential information requires identity verification and appropriate authorization. '
+                                                          'A name and phone number alone do not establish authorization to access someone else\'s records.'))
                     answer=(public_api.answer(sid,q,topic,lang,data.get('reminderMailbox')) if production else
                             front_call.answer(sid,q) if lang=='en' else care.answer(q, readonly=True,public=True))
                     answer['responseMs']=round((time.monotonic()-started)*1000,2)
