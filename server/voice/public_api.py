@@ -35,6 +35,15 @@ def contextual_reply(sid, question, previous='', draft=None, connection=None):
     cancelled = request_control.cancel_request(sid, question)
     if cancelled:
         return cancelled
+    if draft:
+        state = json.loads(draft[0])
+        if state.get('step') == 'arrival':
+            normalized = language.normalize(question, 'arrival')
+            if (not booking.conversation.INFO.search(normalized)
+                    and booking.parse_arrival(normalized, state.get('arrival_date')) is not None):
+                # Keep an understood arrival answer in the existing booking
+                # workflow instead of reclassifying it as a directory query.
+                return None
     understood = conversation_context.interpret(sid, question, draft)
     if not understood:
         return None

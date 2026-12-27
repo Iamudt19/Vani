@@ -546,6 +546,7 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
             return ask('Please give a valid future time in India. ')
         d.pop('arrival_date',None)
         d.update(arrival=start,step='days')
+        return ask(f'Arrival {display(start)}. ')
     elif step=='days':
         n=quantity(q,'days')
         if n is None or not 1<=n<=30:return ask()

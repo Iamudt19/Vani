@@ -126,7 +126,7 @@ def normalize(text,step):
     for word in sorted(WORDS,key=len,reverse=True):
         if word in q:
             q=re.sub(r'(?<!\S)'+re.escape(word)+r'(?!\S)',WORDS[word],q)
-    q=re.sub(r'(morning|evening|afternoon) (\d{1,2}(?::\d\d)?)',lambda m:m[2]+(' am' if m[1]=='morning' else ' pm'),q)
+    q=re.sub(r'(morning|evening|afternoon) (?:के |ke )?(\d{1,2}(?::\d\d)?)',lambda m:m[2]+(' am' if m[1]=='morning' else ' pm'),q)
     q=' '.join(w for w in q.split() if w not in 'मुझे है हैं की का के लिए को बजे साल उम्र जी करें mujhe hai hain ki ka ke liye ko baje saal ji'.split())
     if step in ('otp','mobile','age'):
         q=re.sub(r'^(?:मेरा नंबर|मेरा मोबाइल नंबर|ओटीपी|otp|मेरी उम्र) ','',q)
@@ -195,6 +195,9 @@ def translate(r,lang):
         return say('आप '+text.split(' with ')[1].split('. How')[0].replace(' in ', ', ')+' से बात कर रहे हैं। मैं आपकी कैसे मदद करूँ?')
     if step in PROMPTS:
         prompt=PROMPTS[step][mixed]
+        if step=='arrival' and 'What time will you arrive on ' in text:
+            date=text.split('What time will you arrive on ',1)[1].split('?',1)[0]
+            prompt=f'{date} का दिन नोट कर लिया है। कितने बजे आएँगे?'
         if step=='mobile' and 'used for' in text:prompt='बुकिंग के समय दिया गया मोबाइल नंबर बताइए।'
         if step=='time' and 'Say yes' in text:
             info=text.split(' is ',1)[-1].split('. Say')[0]
@@ -204,6 +207,10 @@ def translate(r,lang):
             prompt=text.split('. What is')[0].replace(' is on hold for ten minutes',' दस मिनट के लिए रोका गया है').replace(' at ', ' · ')+'. '+prompt
         if step=='arrival' and 'rupees' in text:
             prompt=text.split('rupees')[0].replace(' costs ',' ')+'रुपये प्रति दिन। '+prompt
+        arrival=re.search(r'\bArrival ([^.]+)\.',text)
+        if arrival:
+            when=arrival[1].replace(' AM',' बजे सुबह').replace(' PM',' बजे अपराह्न')
+            prompt=f'आने का समय {when} नोट कर लिया है। '+prompt
         if 'full for that period' in text:prompt='पूरे समय के लिए बेड खाली नहीं है। दूसरा प्रकार चुनें। '+prompt
         elif 'full' in text and 'beds are full' in text:prompt='इस समय कोई बेड उपलब्ध नहीं है। '+prompt
         if text.startswith(('Invalid','Wrong','Number not','Unavailable','Please repeat','Please give a valid')):prompt='कृपया फिर कोशिश करें। '+prompt

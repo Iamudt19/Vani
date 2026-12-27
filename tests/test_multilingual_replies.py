@@ -1,5 +1,7 @@
 """Language changes preserve booking state, consent, and verified reply data."""
 import os
+import datetime as dt
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -71,6 +73,44 @@ class MultilingualRepliesTest(unittest.TestCase):
         result=self.ask('I am रवि','hi')
         self.assertIn('रवि',result['reply'])
         self.assertEqual(result['detectedLang'],'hi')
+
+    def test_hindi_tomorrow_ten_am_is_saved_and_acknowledged(self):
+        self.assertEqual(self.ask('book a general bed')['step'],'arrival')
+        # A model misclassification must not override a valid arrival answer.
+        with patch('conversation_context.interpret', return_value={'intent':'info','normalized_query':'hospital hours'}) as interpret:
+            result=self.ask('कल सुबह दस बजे','hi')
+        interpret.assert_not_called()
+        self.assertEqual(result['step'],'days')
+        self.assertIn('समय',result['reply'])
+        self.assertIn('10:00',result['reply'])
+        self.assertIn('सुबह',result['reply'])
+        self.assertIn('कितने दिनों',result['reply'])
+        with care.connect(readonly=True) as connection:
+            row=connection.select('booking_calls',['state'],{'session':self.sid}).fetchone()
+        arrival=dt.datetime.fromtimestamp(json.loads(row[0])['arrival'],care.now().tzinfo)
+        self.assertEqual(arrival.date(),care.now().date()+dt.timedelta(days=1))
+        self.assertEqual((arrival.hour,arrival.minute),(10,0))
+        self.assertNotIn('booking',result)
+
+    def test_hindi_date_then_time_does_not_ask_for_the_day_again(self):
+        self.ask('book a general bed')
+        result=self.ask('कल','hi')
+        self.assertEqual(result['step'],'arrival')
+        self.assertIn('कितने बजे',result['reply'])
+        self.assertNotIn('जैसे कल',result['reply'])
+        result=self.ask('सुबह दस बजे','hi')
+        self.assertEqual(result['step'],'days')
+        self.assertIn('10:00',result['reply'])
+        self.assertIn('सुबह',result['reply'])
+        self.assertIn('कितने दिनों',result['reply'])
+
+    def test_hindi_time_wording_variants_keep_ten_am(self):
+        for text in ('कल सुबह दस बजे','कल सुबह १० बजे','कल सुबह 10:00 बजे','कल सुबह के दस बजे','मैं कल सुबह दस बजे आऊंगा।'):
+            self.assertIn('10',language.normalize(text,'arrival'))
+            value=booking.parse_arrival(language.normalize(text,'arrival'))
+            self.assertIsNotNone(value,text)
+            arrival=dt.datetime.fromtimestamp(value,care.now().tzinfo)
+            self.assertEqual((arrival.hour,arrival.minute),(10,0),text)
 
     def test_switch_does_not_change_booking_or_confirm_it(self):
         result = self.ask('book a doctor appointment')
