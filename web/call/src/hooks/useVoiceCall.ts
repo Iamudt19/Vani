@@ -2,6 +2,9 @@ import {command, resemblesPlayback} from "./conversation";
 import {reminderMailbox} from './reminderMailbox';
 import { useCallback, useEffect, useRef, useState } from "react";
 
+const speechLocale = (lang:string) => lang==='kn'?'kn-IN':lang==='en'?'en-IN':'hi-IN';
+const voiceForLanguage = (lang:string, voice:string) => lang==='kn'?'kn_soumya':lang==='en'?voice:voice==='am_michael'?'hm_omega':'hf_alpha';
+
 export type VoiceMode = "optimized" | "naive";
 export type CallStatus = "idle" | "connecting" | "active" | "escalated" | "ended";
 
@@ -139,7 +142,7 @@ export function useVoiceCall(){
   const [lang,setLang]=useState('en');
   const language=useRef('en');
   const [voice,setVoice]=useState('af_heart');
-  const activeVoice=lang==='en'?voice:voice==='am_michael'?'hm_omega':'hf_alpha';
+  const activeVoice=voiceForLanguage(lang,voice);
   const [context,setContext]=useState<string[]>([]);
   const [mobileSuffix,setMobileSuffix]=useState('');
   const [smsEnabled,setSmsEnabled]=useState(false);
@@ -323,7 +326,7 @@ export function useVoiceCall(){
     if(!live.current||submitting.current||muted.current||mic.current||!Recognition)return;
     if(busy.current&&(!(source.current||browserUtterance.current)||!allowInterrupt.current))return;
     const r=new Recognition();
-    mic.current=r;r.lang=language.current==='en'?'en-IN':'hi-IN';
+    mic.current=r;r.lang=speechLocale(language.current);
     r.continuous=false;r.interimResults=true;
     let overlapped=false;
     let started=false;
@@ -377,7 +380,7 @@ export function useVoiceCall(){
         setSpeaking(false);started=false;overlapped=false;
         setHint('I missed that. Please say it again or type your answer.');
         if(!source.current && !browserUtterance.current && !silent.current && !busy.current){
-          void latest.current(language.current==='en'?'Sorry, I missed that. Could you repeat it?':'मुझे सुनाई नहीं दिया। कृपया फिर से बोलें।',undefined,true);
+          void latest.current(language.current==='kn'?'ಕ್ಷಮಿಸಿ, ಕೇಳಿಸಲಿಲ್ಲ. ಮತ್ತೊಮ್ಮೆ ಹೇಳುತ್ತೀರಾ?':language.current==='en'?'Sorry, I missed that. Could you repeat it?':'मुझे सुनाई नहीं दिया। कृपया फिर से बोलें।',undefined,true);
         }
         return;
       }
@@ -430,7 +433,7 @@ export function useVoiceCall(){
         else chunks.push(part);
       }
       const voices=window.speechSynthesis.getVoices();
-      const langPrefix=language.current==='en'?'en':'hi';
+      const langPrefix=language.current==='kn'?'kn':language.current==='en'?'en':'hi';
       const matching=voices.filter(v=>v.lang.toLowerCase().startsWith(langPrefix));
       const score=(v:SpeechSynthesisVoice)=>{
         const n=v.name.toLowerCase();
@@ -438,12 +441,16 @@ export function useVoiceCall(){
         if(n.includes('neerja')||n.includes('swara')||n.includes('ananya')||n.includes('aria')||n.includes('ava')||n.includes('jenny')||n.includes('samantha'))s+=10;
         if(n.includes('natural')||n.includes('online')||n.includes('neural'))s+=8;
         if(n.includes('google'))s+=6;
-        if(v.lang.toLowerCase()===(language.current==='en'?'en-in':'hi-in'))s+=5;
+        if(v.lang.toLowerCase()===speechLocale(language.current).toLowerCase())s+=5;
         if(n.includes('female'))s+=2;
         if(n.includes('espeak')||n.includes('compact'))s-=10;
         return s;
       };
       const chosenVoice=[...matching].sort((a,b)=>score(b)-score(a))[0]??null;
+      if(language.current==='kn'&&!chosenVoice){
+        reject(Error('Kannada voice is unavailable on this device. The reply is available in chat.'));
+        return;
+      }
       let started=false;
       let idx=0;
       const speakNext=()=>{
@@ -451,7 +458,7 @@ export function useVoiceCall(){
         const piece=chunks[idx++];
         if(!piece){finish();return;}
         const utterance=new SpeechSynthesisUtterance(piece);
-        utterance.lang=language.current==='en'?'en-IN':'hi-IN';
+        utterance.lang=speechLocale(language.current);
         utterance.rate=Math.max(0.88,Math.min(1.05,rate));
         utterance.pitch=1.04;
         utterance.voice=chosenVoice;
@@ -536,11 +543,11 @@ export function useVoiceCall(){
         message('user',step.startsWith('email')?'Email response':requestSms?'Send code by SMS':step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
         const controller=new AbortController();pendingAsk.current=controller;
         const fillerTimer=window.setTimeout(()=>{
-          if(id===turn.current&&submitting.current)setHint(language.current==='en'?'Checking that for you…':'जाँच रही हूँ…');
+          if(id===turn.current&&submitting.current)setHint(language.current==='kn'?'ಪರಿಶೀಲಿಸುತ್ತಿದ್ದೇನೆ…':language.current==='en'?'Checking that for you…':'जाँच रही हूँ…');
         },450);
         let result;
         try{
-          result=await (await post('ask',{question,lang,sms:smsEnabled||requestSms,session:session.current,topic:topic.current,reminderMailbox:reminderMailbox()},controller.signal)).json();
+          result=await (await post('ask',{question,lang:_lang??language.current,sms:smsEnabled||requestSms,session:session.current,topic:topic.current,reminderMailbox:reminderMailbox()},controller.signal)).json();
         }finally{
           window.clearTimeout(fillerTimer);
           if(pendingAsk.current===controller)pendingAsk.current=null;
@@ -560,7 +567,7 @@ export function useVoiceCall(){
         if(result.verified){verify(smsActive?'SMS verified':'Demo caller');otpError('');setSms([])}
         if(Array.isArray(result.bookings))setVerifiedBookings(result.bookings);
         if(typeof result.afterHours==='boolean')setAfterHours(result.afterHours);
-        if(result.detectedLang&&['en','hi','hinglish'].includes(result.detectedLang)&&result.detectedLang!==language.current){
+        if(result.detectedLang&&['en','hi','kn','hinglish'].includes(result.detectedLang)&&result.detectedLang!==language.current){
           language.current=result.detectedLang;setLang(result.detectedLang);
         }
         if(result.booking)setSms([{id:result.booking,sender:'CarePlus · Booking',message:result.booking+' · '+result.state,ts:Date.now()}]);
@@ -604,7 +611,7 @@ export function useVoiceCall(){
           timeline:[...(p.timeline??[]),{stage:result.source,ts:new Date().toISOString(),detail:{answer:text}}]}));
       }
       if(silent.current)return finish();
-      if(selectedTts.current==='browser'){
+      if(selectedTts.current==='browser'||(language.current==='kn'&&selectedTts.current!=='text')){
         const voiceRequested=performance.now();
         const started=await playBrowserReply(text,id,rate);
         if(started!==null&&id===turn.current){
@@ -621,7 +628,7 @@ export function useVoiceCall(){
       let audio:ArrayBuffer;
       let audioRequestMs:number|undefined,ttsQueueMs:number|undefined,ttsSynthesisMs:number|undefined;
       try{
-        const response=await post('voice',{session:session.current,voice:activeVoice,speed:rate,text,mode},controller.signal);
+        const response=await post('voice',{session:session.current,voice:voiceForLanguage(language.current,voice),speed:rate,text,mode},controller.signal);
         audioRequestMs=Number(response.headers.get('X-Vani-Client-Request-Ms'));
         const timing=response.headers.get('Server-Timing')??'';
         const queue=timing.match(/tts_queue;dur=([\d.]+)/),synthesis=timing.match(/tts_synthesis;dur=([\d.]+)/);
@@ -809,7 +816,11 @@ export function useVoiceCall(){
     }
   }
   function changeLanguage(value:string){
+    if(!['en','hi','kn','hinglish'].includes(value))return;
     language.current=value;setLang(value);
+    if(live.current&&!submitting.current){
+      void latest.current('Please reply in '+(value==='kn'?'Kannada':value==='en'?'English':'Hindi'),value);
+    }
     if(mic.current){pause();setTimeout(listen,250)}
   }
   function interruptPlayback(){

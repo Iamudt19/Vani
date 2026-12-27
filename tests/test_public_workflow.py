@@ -118,6 +118,18 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
         self.assertTrue(result['safety'])
         self.assertIn('emergency services',result['reply'])
 
+    def test_three_language_switches_are_accepted_by_http(self):
+        sid=self.session()
+        for question,lang,word in (
+            ('Please reply in Kannada','kn','ಕನ್ನಡ'),
+            ('ನಮಸ್ಕಾರ','kn','ನೀವು'),
+            ('Please reply in Hindi','hi','हिंदी'),
+            ('Please reply in English','en','English'),
+        ):
+            result=self.ask(sid,question)
+            self.assertEqual(result['detectedLang'],lang,result)
+            self.assertIn(word,result['reply'])
+
     def test_greeting_and_information_do_not_write(self):
         import sqlite3
         sid=self.session()

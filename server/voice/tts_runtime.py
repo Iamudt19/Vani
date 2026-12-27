@@ -197,7 +197,7 @@ class SpeechRuntime:
                 self._jobs.task_done()
 
     def _render_audio(self, text, voice, speed, timeout):
-        if self.mode in {"cartesia", "elevenlabs"}:
+        if self.mode in {"cartesia", "elevenlabs"} and voice != "kn_soumya":
             return self._hosted(text, voice, speed, timeout)
         if voice == "kn_soumya" and not self.public and Path("/usr/bin/say").is_file():
             with tempfile.TemporaryDirectory() as directory:
@@ -206,6 +206,8 @@ class SpeechRuntime:
                                 "-o", str(path), "--file-format=WAVE", "--data-format=LEI16@22050"],
                                input=text.encode(), check=True, timeout=timeout)
                 return path.read_bytes()
+        if voice == "kn_soumya":
+            raise SpeechUnavailable("Use a Kannada-capable browser voice. The reply is available in chat.", code="kannada_voice_unavailable")
         if self._synth is None:
             model, voices = self.root / "voice.onnx", self.root / "voices.bin"
             if not model.is_file() or not voices.is_file():
@@ -220,7 +222,6 @@ class SpeechRuntime:
                 self._synth = Kokoro.from_session(session, str(voices))
             else:
                 self._synth = Kokoro(str(model), str(voices))
-        voice = "af_heart" if voice == "kn_soumya" else voice
         style = .55*self._synth.get_voice_style("af_nicole") + .45*self._synth.get_voice_style("af_bella") if voice == "soft_warm" else voice
         samples, rate = self._synth.create(text, voice=style, speed=speed, lang="hi" if voice.startswith("h") else "en-us")
         return self._wav((samples.clip(-1, 1)*32767).astype("<i2").tobytes(), rate)

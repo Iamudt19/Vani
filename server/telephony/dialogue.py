@@ -111,6 +111,12 @@ def kannada_question(q, step):
     q = q.translate(str.maketrans('೦೧೨೩೪೫೬೭೮೯', '0123456789'))
     if re.search('ತುರ್ತು|ಎಮರ್ಜೆನ್ಸಿ|ಎದೆ ನೋವು|ಉಸಿರಾಟದ ತೊಂದರೆ', q):
         return 'emergency'
+    if q in STOP:
+        return 'cancel'
+    if q in YES:
+        return 'yes'
+    if q in NO:
+        return 'no'
     if re.search('ಬೇಡ|ಮಾಡಬೇಡ|ಬೇಡವಾಗಿದೆ', q):
         return 'do not'
     if step in ('name','pickup','destination'):
@@ -121,6 +127,8 @@ def kannada_question(q, step):
         return 'hello'
     if 'ಎಲ್ಲಿ' in q or 'ವಿಳಾಸ' in q:
         return 'hospital location'
+    if re.search('ಇಮೇಲ್|ಈಮೇಲ್|ಇಮೇಲ್', q) and re.search('ಏಕೆ|ಯಾಕೆ', q):
+        return 'why is an email address needed'
     if re.search('ಸಮಯ|ತೆರೆದಿರುತ್ತದೆ|ತೆರೆಯುತ್ತದೆ|ಎಷ್ಟು ಗಂಟೆ', q) and not step and not re.search('ವೈದ್ಯ|ಡಾಕ್ಟರ್|ಅಪಾಯಿಂಟ್', q):
         return 'hospital opening hours'
     for aliases, word in TERMS.items():
@@ -153,8 +161,8 @@ def spoken_reply(result, lang):
     text = str(result.get('reply') or '')
     step = result.get('step')
     if result.get('safety') or 'cannot send an ambulance' in text:
-        return local(lang, text, 'यह डेमो आपातकालीन मदद नहीं भेज सकता। तुरंत स्थानीय आपातकालीन सेवा से संपर्क करें।',
-                     'ಈ ಡೆಮೊ ತುರ್ತು ಸಹಾಯ ಕಳುಹಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ. ತಕ್ಷಣ ಸ್ಥಳೀಯ ತುರ್ತು ಸೇವೆಗೆ ಕರೆ ಮಾಡಿ.')
+        return local(lang, text, 'भारत में आपातकालीन सहायता के लिए अभी 112 पर कॉल करें। पंजीकरण, अपॉइंटमेंट या कॉलबैक का इंतज़ार न करें। मैं निदान, आपातकालीन इलाज या मदद भेजने में सक्षम नहीं हूँ।',
+                     'ಭಾರತದಲ್ಲಿ ತುರ್ತು ಸಹಾಯಕ್ಕಾಗಿ ಈಗಲೇ 112 ಗೆ ಕರೆ ಮಾಡಿ. ನೋಂದಣಿ, ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಅಥವಾ ಮರುಕರೆಗಾಗಿ ಕಾಯಬೇಡಿ. ನಾನು ರೋಗನಿರ್ಣಯ, ತುರ್ತು ಚಿಕಿತ್ಸೆ ಅಥವಾ ಸಹಾಯ ಕಳುಹಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ.')
     if text.startswith(('Stopped.', 'Booking cancelled. No bed', 'प्रक्रिया रोक')):
         return local(lang, "Okay, I've stopped this request. What else can I help with?",
                      'ठीक है, मैंने यह प्रक्रिया रोक दी है। और कुछ?', 'ಸರಿ, ಈ ವಿನಂತಿಯನ್ನು ನಿಲ್ಲಿಸಿದ್ದೇನೆ. ಇನ್ನೇನಾದರೂ ಸಹಾಯ ಬೇಕೇ?')
@@ -172,8 +180,24 @@ def spoken_reply(result, lang):
         if lang == 'en' and text.startswith('You can type'):
             return "Sorry, I didn't catch that. Would you like me to repeat the question or stop this request?"
         return telephone_reply(result, lang)
+    if text.startswith('Please contact reception for'):
+        return 'ರೋಗಿಯ ದಾಖಲೆಗಳು ಅಥವಾ ಸಿಬ್ಬಂದಿಯ ಕೆಲಸಗಳಿಗೆ ಆಸ್ಪತ್ರೆಯ ಸ್ವಾಗತ ವಿಭಾಗವನ್ನು ಸಂಪರ್ಕಿಸಿ. ಗೌಪ್ಯ ಮಾಹಿತಿ ಹಂಚಿಕೊಳ್ಳಲು ಗುರುತಿನ ಪರಿಶೀಲನೆ ಮತ್ತು ಸೂಕ್ತ ಅನುಮತಿ ಬೇಕು. ಹೆಸರು ಮತ್ತು ಫೋನ್ ಸಂಖ್ಯೆ ಮಾತ್ರ ಬೇರೊಬ್ಬರ ದಾಖಲೆಗಳನ್ನು ಪಡೆಯಲು ಸಾಕಾಗುವುದಿಲ್ಲ.'
+    if text.startswith('I could not find verified'):
+        return 'ನಿಮ್ಮ ಪ್ರಶ್ನೆಗೆ ಉತ್ತರಿಸಲು ಪರಿಶೀಲಿಸಿದ ಮಾಹಿತಿ ಸಿಗಲಿಲ್ಲ. ಶುಲ್ಕ, ಪಾವತಿ ಅಥವಾ ಆಸ್ಪತ್ರೆಯ ನಿಯಮಗಳ ಬಗ್ಗೆ ಸ್ವಾಗತ ವಿಭಾಗದಲ್ಲಿ ಖಚಿತಪಡಿಸಿಕೊಳ್ಳಿ.'
+    if text.startswith('There is no pending link'):
+        return 'ಈ ಕರೆಯಲ್ಲಿ ಬಾಕಿ ಇರುವ ಪಾವತಿ ಲಿಂಕ್ ಇಲ್ಲ. ಈ ಕರೆಯ ಬುಕಿಂಗ್‌ಗೆ ಸಂಬಂಧಿಸಿದ ಪಾವತಿ ಲಿಂಕ್‌ನ ಸ್ಥಿತಿಯನ್ನು ಮಾತ್ರ ಪರಿಶೀಲಿಸಬಹುದು.'
+    if text.startswith('Cancelled the current form'):
+        return 'ಈಗಿನ ಫಾರ್ಮ್ ಅಥವಾ ಹುಡುಕಾಟದ ವಿನಂತಿಯನ್ನು ರದ್ದು ಮಾಡಲಾಗಿದೆ. ಇದರಿಂದ ಈಗಾಗಲೇ ಇರುವ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ರದ್ದಾಗುವುದಿಲ್ಲ ಅಥವಾ ಕಳುಹಿಸಿದ ಇಮೇಲ್ ಹಿಂಪಡೆಯುವುದಿಲ್ಲ. ಇನ್ನೇನು ಸಹಾಯ ಬೇಕು?'
+    if step == 'form-email':
+        return 'ಬುಕಿಂಗ್‌ನ ಉಳಿದ ವಿವರಗಳನ್ನು ತುಂಬಲು ಫಾರ್ಮ್ ಲಿಂಕ್ ಕಳುಹಿಸಲು ಇಮೇಲ್ ಬೇಕು. ಇಲ್ಲಿ ವಿಳಾಸ ನೀಡಿದರೆ ಫಾರ್ಮ್ ಕಳುಹಿಸಲು ಕೇಳಿದಂತಾಗುತ್ತದೆ; ಪಾವತಿ ದೃಢಪಟ್ಟಂತಲ್ಲ. ಯಾವ ಇಮೇಲ್ ವಿಳಾಸ ಬಳಸಬೇಕು? ಬೇಡವಾದರೆ ರದ್ದು ಎಂದು ಹೇಳಿ.'
+    if step == 'lookup-id':
+        return 'ನಿಮ್ಮ ಇಮೇಲ್‌ನಲ್ಲಿರುವ ನಾಲ್ಕು ಅಂಕಿಯ ಬುಕಿಂಗ್ ಕೋಡ್ ಹೇಳಿ ಅಥವಾ ಟೈಪ್ ಮಾಡಿ. ಬೇಡವಾದರೆ ರದ್ದು ಎಂದು ಹೇಳಿ.'
+    if step == 'choose-mode':
+        return 'ವಿವರಗಳನ್ನು ಈ ಕರೆಯಲ್ಲೇ ಹೇಳುತ್ತೀರಾ ಅಥವಾ ಇಮೇಲ್ ಮೂಲಕ ಬುಕಿಂಗ್ ಫಾರ್ಮ್ ಲಿಂಕ್ ಬೇಕೇ?'
+    if result.get('unavailable'):
+        return 'ಬುಕಿಂಗ್ ಪರಿಶೀಲನೆ ಈಗ ಲಭ್ಯವಿಲ್ಲ. ಯಾವುದೇ ಬುಕಿಂಗ್ ಮಾಡಲಾಗಿಲ್ಲ. ಆಸ್ಪತ್ರೆಯ ಸ್ವಾಗತ ವಿಭಾಗವನ್ನು ಸಂಪರ್ಕಿಸಿ.'
     if result.get('handoff'):
-        return 'ನಿಮ್ಮ ವಿನಂತಿಯನ್ನು ಸಿಬ್ಬಂದಿಗೆ ದಾಖಲಿಸಲಾಗಿದೆ. ಈ ಕರೆಯನ್ನು ವರ್ಗಾಯಿಸಲು ಅಥವಾ ಮರಳಿ ಕರೆ ಮಾಡಲು ಸಾಧ್ಯವಿಲ್ಲ.'
+        return f'ನಿಮ್ಮ ವಿನಂತಿಯನ್ನು ಸಿಬ್ಬಂದಿಗೆ ದಾಖಲಿಸಲಾಗಿದೆ. ವಿನಂತಿ ಸಂಖ್ಯೆ {result["handoff"]}. ಇದು ನೇರ ಕರೆ ವರ್ಗಾವಣೆ ಅಥವಾ ನಿಗದಿತ ಮರುಕರೆಯಲ್ಲ.'
     if step == 'otp':
         code = ' '.join(str(result.get('otp') or ''))
         return (f'ಇದು ಡೆಮೊ ಕೋಡ್ ಮಾತ್ರ, ಗುರುತಿನ ಪರಿಶೀಲನೆಯಲ್ಲ. {code}. ' if code else '') + 'ಆರು ಅಂಕಿಗಳನ್ನು ಒತ್ತಿ, ನಂತರ ಹ್ಯಾಶ್ ಒತ್ತಿ.'
@@ -204,7 +228,22 @@ def spoken_reply(result, lang):
         return 'ಆ ಸಂಖ್ಯೆಗೆ ಸಕ್ರಿಯ ಬುಕಿಂಗ್ ಸಿಗಲಿಲ್ಲ.'
     if 'No changes made' in text:
         return 'ಯಾವುದೇ ಬದಲಾವಣೆ ಮಾಡಿಲ್ಲ.'
-    for key, value in [('OPD hours are ', 'ಹೊರರೋಗಿಗಳ ವಿಭಾಗದ ಸಮಯ '), ('Monday to Saturday, closed Sunday','ಸೋಮವಾರದಿಂದ ಶನಿವಾರದವರೆಗೆ, ಭಾನುವಾರ ರಜೆ'),
+    for key, value in [
+                       ('Done! Sent your booking form link to ', 'ನಿಮ್ಮ ಬುಕಿಂಗ್ ಫಾರ್ಮ್ ಲಿಂಕ್ ಕಳುಹಿಸಿದ ಇಮೇಲ್: '),
+                       ('Got it! Sent your booking form link to ', 'ನಿಮ್ಮ ಬುಕಿಂಗ್ ಫಾರ್ಮ್ ಲಿಂಕ್ ಕಳುಹಿಸಿದ ಇಮೇಲ್: '),
+                       ('Your 4-digit code is ', 'ನಿಮ್ಮ ನಾಲ್ಕು ಅಂಕಿಯ ಕೋಡ್: '),
+                       ('Open the email to review and complete the remaining details. The form link is not a booking or payment confirmation. Use the 4-digit code to check its status.', 'ಉಳಿದ ವಿವರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ ತುಂಬಲು ಇಮೇಲ್ ತೆರೆಯಿರಿ. ಈ ಫಾರ್ಮ್ ಲಿಂಕ್ ಬುಕಿಂಗ್ ಅಥವಾ ಪಾವತಿಯ ದೃಢೀಕರಣವಲ್ಲ. ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಲು ನಾಲ್ಕು ಅಂಕಿಯ ಕೋಡ್ ಬಳಸಿ.'),
+                       ('Could not send the form email right now. Would you like to continue on this call instead?', 'ಈಗ ಫಾರ್ಮ್ ಇಮೇಲ್ ಕಳುಹಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಈ ಕರೆಯಲ್ಲೇ ವಿವರಗಳನ್ನು ಮುಂದುವರಿಸುತ್ತೀರಾ?'),
+                       ('Form submitted. Your booking ID is ', 'ಫಾರ್ಮ್ ಸಲ್ಲಿಸಲಾಗಿದೆ. ನಿಮ್ಮ ಬುಕಿಂಗ್ ಸಂಖ್ಯೆ: '),
+                       ('Email delivery and payment are not confirmed by form submission.', 'ಫಾರ್ಮ್ ಸಲ್ಲಿಕೆಯಿಂದ ಇಮೇಲ್ ತಲುಪಿದೆ ಅಥವಾ ಪಾವತಿ ಆಗಿದೆ ಎಂದು ದೃಢವಾಗುವುದಿಲ್ಲ.'),
+                       ('If no online link arrives, contact reception.', 'ಆನ್‌ಲೈನ್ ಲಿಂಕ್ ಬರದಿದ್ದರೆ ಸ್ವಾಗತ ವಿಭಾಗವನ್ನು ಸಂಪರ್ಕಿಸಿ.'),
+                       (' for booking and payment instructions.', ' ನಲ್ಲಿ ಬುಕಿಂಗ್ ಮತ್ತು ಪಾವತಿ ಸೂಚನೆಗಳನ್ನು ನೋಡಿ.'),
+                       ('to check the current status.', 'ಎಂದು ಹೇಳಿ ಈಗಿನ ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಿ.'),
+                       ('Check ', 'ಪರಿಶೀಲಿಸಿ: '), ('Quote ID ', 'ಬುಕಿಂಗ್ ಸಂಖ್ಯೆ '),
+                       ('Payment is unpaid.', 'ಪಾವತಿ ಇನ್ನೂ ಆಗಿಲ್ಲ.'),
+                       ('You can pay at reception; online payment is unavailable.', 'ಆನ್‌ಲೈನ್ ಪಾವತಿ ಲಭ್ಯವಿಲ್ಲ; ಸ್ವಾಗತ ವಿಭಾಗದಲ್ಲಿ ಪಾವತಿಸಬಹುದು.'),
+                       ('OPD is currently closed. I can help with booking enquiries or record a request for reception. A recorded request does not schedule or guarantee a callback.', 'ಹೊರರೋಗಿಗಳ ವಿಭಾಗ ಈಗ ಮುಚ್ಚಿದೆ. ಬುಕಿಂಗ್ ಮಾಹಿತಿ ನೀಡಬಹುದು ಅಥವಾ ಸ್ವಾಗತ ವಿಭಾಗಕ್ಕೆ ವಿನಂತಿ ದಾಖಲಿಸಬಹುದು. ವಿನಂತಿ ದಾಖಲಾದರೆ ಮರುಕರೆ ನಿಗದಿಯಾಗಿದೆ ಅಥವಾ ಖಚಿತವಾಗಿದೆ ಎಂದಲ್ಲ.'),
+                       ('OPD hours are ', 'ಹೊರರೋಗಿಗಳ ವಿಭಾಗದ ಸಮಯ '), ('Monday to Saturday, closed Sunday','ಸೋಮವಾರದಿಂದ ಶನಿವಾರದವರೆಗೆ, ಭಾನುವಾರ ರಜೆ'),
                        ('Emergency is open 24 hours every day', 'ತುರ್ತು ವಿಭಾಗ ಪ್ರತಿದಿನ ಇಪ್ಪತ್ತನಾಲ್ಕು ಗಂಟೆಯೂ ತೆರೆದಿರುತ್ತದೆ'),
                        (' doctors scheduled', ' ವೈದ್ಯರು ಲಭ್ಯವಿದ್ದಾರೆ'), ('beds are vacant right now','ಹಾಸಿಗೆಗಳು ಈಗ ಖಾಲಿ ಇವೆ'),
                        (' with reservations or holds. Ask about a specific arrival time.', ' ಕಾಯ್ದಿರಿಸಲಾಗಿದೆ. ನೀವು ಬರುವ ಸಮಯ ತಿಳಿಸಿ.'),

@@ -264,7 +264,7 @@ export function App() {
           <form className="text-turn-form" onSubmit={handleSubmit}>
             <select value={lang} onChange={(e) => changeLanguage(e.target.value)} aria-label="Language">
               <option value="en">English</option>
-              <option value="hi">हिन्दी</option><option value="hinglish">Hinglish</option>
+              <option value="hi">हिन्दी</option><option value="kn">ಕನ್ನಡ</option><option value="hinglish">Hinglish</option>
             </select>
             <input
               type="text"

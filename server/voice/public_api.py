@@ -225,9 +225,62 @@ def caller_booking_answer(sid, clean, lang='en'):
                           state=active.get('status', 'Confirmed'))
 
 
+_conversation_languages = OrderedDict()
+
+
 def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=False):
+    """Apply per-turn language selection around the existing booking engine."""
+    with _lock:
+        saved = _conversation_languages.get(sid)
+    if saved and saved[2] <= time.monotonic():
+        saved = None
+    fallback = lang if lang in language.SUPPORTED else 'en'
+    if saved and fallback == 'en':
+        fallback = saved[0]
+    selected = language.detect_language(question, fallback)
+    switch = language.requested_language(question)
+    if switch:
+        # Language selection is conversational: do not submit it to an OTP,
+        # confirmation, email, or payment step as a patient answer.
+        context = dict(saved[3]) if saved and saved[2] > time.monotonic() else {}
+        with care.connect(readonly=True) as connection:
+            draft = connection.select('booking_calls', ['state'], {'session': sid, 'expires': {'$gt': booking.stamp()}}).fetchone()
+        if draft:
+            state = json.loads(draft[0])
+            context.update(step=state.get('step', ''), service=state.get('service', 'Bed'))
+            if state.get('expires'):
+                context['holdUntil'] = state['expires']
+        result = booking.result({
+            'en': 'I will reply in English. We can continue your current request.',
+            'hi': 'मैं हिंदी में जवाब दूँगी। हम आपकी मौजूदा बातचीत जारी रख सकते हैं।',
+            'kn': 'ನಾನು ಕನ್ನಡದಲ್ಲಿ ಉತ್ತರಿಸುತ್ತೇನೆ. ನಿಮ್ಮ ಈಗಿನ ವಿನಂತಿಯನ್ನು ಮುಂದುವರಿಸಬಹುದು.',
+        }[switch])
+        result.update(context)
+    else:
+        engine_question = question
+        engine_lang = selected
+        if selected == 'kn':
+            engine_question = language.normalize(question, saved[1] if saved else '')
+            # Business rules already work in English. Localize their output,
+            # rather than falling into their existing Hindi else branches.
+            engine_lang = 'en'
+        result = _answer(sid, engine_question, previous, engine_lang, mailbox, async_otp=async_otp)
+        if selected == 'kn' or (selected in ('hi', 'hinglish') and not re.search(r'[\u0900-\u097F]', str(result.get('reply', '')))):
+            result = language.translate(dict(result), selected)
+    result['detectedLang'] = selected
+    if sid:
+        with _lock:
+            context = {key: result[key] for key in ('step', 'service', 'holdUntil', 'topic') if key in result}
+            _conversation_languages[sid] = (selected, result.get('step', ''), time.monotonic() + 1800, context)
+            _conversation_languages.move_to_end(sid)
+            while len(_conversation_languages) > 2048:
+                _conversation_languages.popitem(last=False)
+    return result
+
+
+def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=False):
     """Use persisted local booking rules without the unsafe free-form staff path."""
-    auto_lang = language.detect_language(question, lang)
+    auto_lang = lang
     question = normalize_bed(question, previous)
     normalized = language.normalize(question, '') if auto_lang != 'en' else question
     lang = auto_lang

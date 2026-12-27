@@ -1,4 +1,4 @@
-"""Normalize common Hindi and mixed-language booking phrases."""
+"""Normalize and localize English, Hindi and Kannada conversation turns."""
 import re
 
 WORDS={}
@@ -112,6 +112,9 @@ def number(text):
     return under_hundred(words)
 
 def normalize(text,step):
+    if re.search(r'[\u0C80-\u0CFF]', text):
+        from server.telephony.dialogue import kannada_question
+        return kannada_question(text, step)
     q=' '.join(text.lower().translate(str.maketrans('०१२३४५६७८९','0123456789',',!?।')).split())
     q=re.sub(r'(?<!\d)\.|\.(?!\d)','',q)
     if re.search(r'(?:^| )(?:नहीं|नही|nahi|nahin|मत|mat)(?: |$)',q) and step not in ('name','pickup','destination'):
@@ -149,6 +152,11 @@ PROMPTS={
 }
 
 def translate(r,lang):
+    if lang == 'kn':
+        from server.telephony.dialogue import spoken_reply
+        if r.get('step') == 'otp' and not r.get('safety'):
+            return dict(r, reply='ನಿಮ್ಮ ಮೊಬೈಲ್‌ಗೆ ಬಂದ ಆರು ಅಂಕಿಯ ಪರಿಶೀಲನೆ ಕೋಡ್ ಹೇಳಿ ಅಥವಾ ನಮೂದಿಸಿ.' if not r.get('otp') else 'ಇದು ಡೆಮೊ ಪರಿಶೀಲನೆ ಕೋಡ್ ಮಾತ್ರ. ಪರದೆಯಲ್ಲಿರುವ ಆರು ಅಂಕಿಯ ಕೋಡ್ ಹೇಳಿ ಅಥವಾ ನಮೂದಿಸಿ.')
+        return dict(r, reply=spoken_reply(r, 'kn'))
     if lang not in ('hi','hinglish'):return r
     mixed=lang=='hinglish'
     text=r['reply']
@@ -161,6 +169,20 @@ def translate(r,lang):
                 msg=re.sub(r'\b'+eng+r'\b',hi,msg)
         r['reply']=msg
         return r
+    if r.get('safety'):
+        return say('भारत में आपातकालीन सहायता के लिए अभी 112 पर कॉल करें। पंजीकरण, अपॉइंटमेंट या कॉलबैक का इंतज़ार न करें। मैं निदान, आपातकालीन इलाज या मदद भेजने में सक्षम नहीं हूँ।')
+    if text.startswith('Please contact reception for'):
+        return say('मरीज़ के रिकॉर्ड या स्टाफ के काम के लिए अस्पताल के रिसेप्शन से संपर्क करें। गोपनीय जानकारी के लिए पहचान की जाँच और उचित अनुमति ज़रूरी है। सिर्फ नाम और फ़ोन नंबर से किसी दूसरे के रिकॉर्ड देखने की अनुमति नहीं मिलती।')
+    if text.startswith('I could not find verified'):
+        return say('इस सवाल का जवाब देने के लिए सत्यापित जानकारी नहीं मिली। शुल्क, भुगतान या अस्पताल की नीति के बारे में रिसेप्शन से पुष्टि करें।')
+    if step == 'form-email':
+        return say('बुकिंग के बाकी विवरण भरने के लिए फ़ॉर्म का लिंक ईमेल से भेजा जाता है। यहाँ पता देने पर आप फ़ॉर्म भेजने के लिए कह रहे हैं; इससे भुगतान की पुष्टि नहीं होती। कौन सा ईमेल पता इस्तेमाल करूँ? नहीं चाहिए तो रद्द कहें।')
+    if step == 'lookup-id':
+        return say('अपने ईमेल में दिया गया चार अंकों का बुकिंग कोड बताएँ या टाइप करें। नहीं चाहिए तो रद्द कहें।')
+    if text.startswith('Cancelled the current form'):
+        return say('मौजूदा फ़ॉर्म या खोज का अनुरोध रद्द कर दिया गया है। इससे पहले से बुक अपॉइंटमेंट रद्द नहीं होता और भेजा गया ईमेल वापस नहीं आता। और क्या मदद करूँ?')
+    if text.startswith('There is no pending link'):
+        return say('इस कॉल का कोई बकाया भुगतान लिंक नहीं है। मैं इस कॉल की बुकिंग से जुड़े भुगतान लिंक की स्थिति ही जाँच सकती हूँ।')
     if text.startswith("You're speaking with "):
         return say('आप '+text.split(' with ')[1].split('. How')[0].replace(' in ', ', ')+' से बात कर रहे हैं। मैं आपकी कैसे मदद करूँ?')
     if step in PROMPTS:
@@ -206,11 +228,34 @@ _HINGLISH_MARKERS = re.compile(
 
 
 def detect_language(text, fallback='en'):
-    """Detect Devanagari Hindi or Romanized Hinglish mid-call."""
+    """Detect switches each turn; keep numbers, email and short answers neutral."""
     if not isinstance(text, str) or not text.strip() or '@' in text:
         return fallback
+    requested = requested_language(text)
+    if requested:
+        return requested
+    if re.search(r'[\u0C80-\u0CFF]', text):
+        return 'kn'
     if re.search(r'[\u0900-\u097F]', text):
         return 'hi'
     if len(_HINGLISH_MARKERS.findall(text)) >= 1:
         return 'hinglish'
+    # A name, reference, numeric code, or a short confirmation must not change
+    # the language selected for an in-progress conversation.
+    if re.search(r'\b(?:what|which|where|when|how|please|would|could|can|want|need|tell|book|cancel)\b', text, re.I) and len(re.findall(r'[a-z]+', text, re.I)) >= 3:
+        return 'en'
     return fallback
+
+
+SUPPORTED = ('en', 'hi', 'kn', 'hinglish')
+
+
+def requested_language(text):
+    """Recognize only a language-change command, never a booking confirmation."""
+    q = ' '.join(text.casefold().strip(' .!?।').split())
+    for lang, names in (('en', 'english|ಇಂಗ್ಲಿಷ್|ಇಂಗ್ಲಿಷ್‌ನಲ್ಲಿ|ಅಂಗ್ಲಿಷ್|ಅಂಗ್ಲಿಷ್‌ನಲ್ಲಿ|अंग्रेजी|अंग्रेज़ी'),
+                        ('hi', 'hindi|हिंदी|हिन्दी|ಹಿಂದಿ|ಹಿಂದಿಯಲ್ಲಿ'),
+                        ('kn', 'kannada|ಕನ್ನಡ|ಕನ್ನಡದಲ್ಲಿ|कन्नड़')):
+        if re.fullmatch(r'(?:(?:please )?(?:speak|reply|answer|switch|talk|continue)(?: to| in)? |(?:please )?in )?(?:'+names+r')(?: please| में बोलो| में बताओ| में जवाब दो| में बात करें| ಮಾತನಾಡಿ| ಮಾತಾಡಿ| ಉತ್ತರಿಸಿ)?', q):
+            return lang
+    return None

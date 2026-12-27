@@ -32,7 +32,7 @@ _SYSTEM_PROMPT = (
     '  "intent": "info|book|reschedule|cancel|lookup|payment|staff|emergency|unknown",\n'
     '  "normalized_query": "concise clean English value or question for the hospital system",\n'
     '  "service": "Bed|Doctor|Lab|Ambulance|General|null",\n'
-    '  "lang": "en|hi|hinglish",\n'
+    '  "lang": "en|hi|kn|hinglish",\n'
     '  "slots": {"kind":"General|Private|ICU|Emergency|null","arrival":"e.g. tomorrow at 10 AM or now or null","days":null,"name":null,"age":null}\n'
     '}\n'
     'Rules:\n'
@@ -44,6 +44,7 @@ _SYSTEM_PROMPT = (
     '- If user wants to confirm/proceed ("yes sure", "go ahead", "confirm the email", "haan pakka") -> action="confirm".\n'
     '- If user reports chest pain, breathing trouble, bleeding, stroke, suicide, or urgent emergency -> action="emergency", intent="emergency".\n'
     '- For Hindi/Hinglish (e.g. "bhaiya khun janch ka rate batao") -> translate normalized_query to clean English, keep lang="hi" or "hinglish".\n'
+    '- For Kannada, translate normalized_query to clean English and keep lang="kn". A request to change language is not consent to confirm, book, pay or send anything.\n'
     '- Never invent prices, slots, booking IDs, or medical advice. Only fill slots explicitly stated by the caller.'
 )
 
@@ -130,7 +131,7 @@ def route_intent(
             'intent': str(data.get('intent') or 'unknown'),
             'normalized_query': nq,
             'service': data.get('service'),
-            'lang': data.get('lang') if data.get('lang') in ('en', 'hi', 'hinglish') else 'en',
+            'lang': data.get('lang') if data.get('lang') in ('en', 'hi', 'kn', 'hinglish') else 'en',
             'slots': raw_slots,
         }
     except Exception as exc:

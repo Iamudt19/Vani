@@ -2,7 +2,7 @@ import threading, json, os, mimetypes, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import care, booking, services, desk, checkout, delivery
+import care, booking, services, desk, checkout, delivery, language
 import storage, waitlist, reminders, front_call, public_api
 from tts_runtime import SpeechRuntime, SpeechUnavailable
 from dotenv import load_dotenv
@@ -724,7 +724,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/prefetch':
                 q=str(data.get('question') or '')
                 lang=data.get('lang','en')
-                if lang not in ('en','hi','hinglish'):lang='en'
+                if lang not in language.SUPPORTED:lang='en'
                 return self.payload(public_api.prefetch(q,lang))
             if self.path=='/api/booking-form/submit':
                 import booking_forms
@@ -779,15 +779,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(q,str) or not 0<len(q)<=400 or not isinstance(topic,str):
                     return self.send_error(400)
                 lang=data.get('lang','en')
-                if lang not in ('en','hi','hinglish'):return self.send_error(400)
+                if lang not in language.SUPPORTED:return self.send_error(400)
+                lang=language.detect_language(q,lang)
                 if public:
                     started=time.monotonic()
                     if public_api.private_question(q):
-                        return self.payload(booking.result('Please contact reception for patient records. '
+                        return self.payload(dict(language.translate(booking.result('Please contact reception for patient records. '
                                                           'Confidential information requires identity verification and appropriate authorization. '
-                                                          'A name and phone number alone do not establish authorization to access someone else\'s records.'))
+                                                          'A name and phone number alone do not establish authorization to access someone else\'s records.'), lang),detectedLang=lang))
                     answer=(public_api.answer(sid,q,topic,lang,data.get('reminderMailbox')) if production else
-                            front_call.answer(sid,q) if lang=='en' else care.answer(q, readonly=True,public=True))
+                            front_call.answer(sid,q) if lang=='en' else language.translate(care.answer(language.normalize(q,''), readonly=True,public=True),lang))
+                    answer.setdefault('detectedLang',lang)
                     answer['responseMs']=round((time.monotonic()-started)*1000,2)
                     if answer.get('booking') or answer.get('paidReference') or answer.get('receptionReference') or answer.get('handoff') or answer.get('link'):
                         clear_cache('/api/desk','/api/records','queue_count')
@@ -796,6 +798,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.payload(answer)
                 inbox_id=data.get('reminderMailbox')
                 if inbox_id is not None:reminders.mailbox(inbox_id)
+                if language.requested_language(q):
+                    return self.payload(public_api.answer(sid,q,topic,lang,inbox_id))
+                engine_lang=lang
+                if lang=='kn':
+                    with care.connect(readonly=True) as c:
+                        active=c.select('booking_calls',['state'],{'session':sid}).fetchone()
+                    q=language.normalize(q,json.loads(active[0]).get('step','') if active else '')
+                    engine_lang='en'
                 telephone=data.get('channel')=='sip-demo'
                 # An already-open demo tab can opt in without losing its hold.
                 upgrade=q.strip().lower().rstrip('.!')=='send real sms' and bool(sid) and not telephone
@@ -810,10 +820,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.payload(booking.result('Start a new telephone demo call. SMS is disabled for this channel.'))
                 if sms and not public_api.sms_configured():
                     return self.payload(booking.result('SMS is unavailable. Start a new demo call.'))
-                r=desk.route(sid,q,lang,payments=not telephone,
+                r=desk.route(sid,q,engine_lang,payments=not telephone,
                              live_transfer=telephone and data.get('transfer') is True)
                 if not r:
-                    r=booking.turn(sid,q,topic,lang)
+                    r=booking.turn(sid,q,topic,engine_lang)
                     if sms:delivery.notify(sid,r,lang)
                 if sms:r.pop('otp',None)
                 if r.get('booking') and inbox_id and not telephone:
@@ -823,6 +833,9 @@ class Handler(BaseHTTPRequestHandler):
                         row=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
                     if row:r['mobileSuffix']=json.loads(row[0]).get('mobile','')[-4:]
                 r['smsEnabled']=sms
+                if lang=='kn' or (lang in ('hi','hinglish') and language.detect_language(r['reply'],'en')=='en'):
+                    r=language.translate(r,lang)
+                r['detectedLang']=lang
                 return self.payload(desk.record(sid,lang,r,payments=not telephone))
             if self.path=='/api/voice' or opening:
                 text,voice,speed=data['text'],data['voice'],data['speed']

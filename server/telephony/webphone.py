@@ -16,6 +16,7 @@ import time
 
 from .bridge import END_CALL
 from .dialogue import greeting, interpret, local, spoken_reply
+from server.voice.language import detect_language
 
 ASSETS = Path(__file__).with_name("webphone")
 MAX_AUDIO = 8000 * 2 * 15
@@ -184,7 +185,11 @@ class WebPhone:
                 question = text.strip()
             if call["closing"]:
                 raise PhoneError("This call has ended.", 410)
-            lang = call["lang"]
+            lang = detect_language(question, call["lang"])
+            if lang != call["lang"]:
+                call["lang"] = lang
+                call["api"] = copy(call["api"])
+                call["api"].language = lang
             if not question:
                 return self.response(call, local(lang, "Sorry, could you say that again?",
                     "माफ़ कीजिए, फिर से कहेंगे?", "ಕ್ಷಮಿಸಿ, ಇನ್ನೊಮ್ಮೆ ಹೇಳುತ್ತೀರಾ?"))

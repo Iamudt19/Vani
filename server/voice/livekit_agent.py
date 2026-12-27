@@ -79,8 +79,8 @@ async def entrypoint(ctx):
 
     vad = silero.VAD.load()
     dg_stt = deepgram.STT(
-        model=os.getenv('DEEPGRAM_STT_MODEL', 'nova-2'),
-        language=os.getenv('DEEPGRAM_STT_LANGUAGE', 'en-IN'),
+        model=os.getenv('DEEPGRAM_STT_MODEL', 'nova-3'),
+        language=os.getenv('DEEPGRAM_STT_LANGUAGE', 'multi'),
         interim_results=True,
         smart_format=True,
     )
@@ -98,28 +98,37 @@ async def entrypoint(ctx):
         if not text:
             return
         await _publish_transcript(room, 'assistant', text, extra)
+        # Aura's configured English voice must not read Hindi or Kannada.
+        # The web caller uses its matching browser voice for these languages.
+        if extra and extra.get('browserSpeech'):
+            return
         async with speak_lock:
             stream = dg_tts.synthesize(text)
             async for chunk in stream:
                 await audio_source.capture_frame(chunk.frame)
 
+    current_lang = 'en'
+
     async def handle_user_text(user_text: str):
+        nonlocal current_lang
         clean = (user_text or '').strip()
         if not clean:
             return
         await _publish_transcript(room, 'user', clean)
         loop = asyncio.get_running_loop()
         try:
-            result = await loop.run_in_executor(None, _answer_sync, room.name, clean, 'en')
+            result = await loop.run_in_executor(None, _answer_sync, room.name, clean, current_lang)
         except Exception as exc:
             log.warning('Vani answer failed (%s)', type(exc).__name__)
             result = {'reply': 'Sorry, I hit a temporary issue. Please try again.'}
         reply = (result or {}).get('reply') or 'Sorry, I did not catch that.'
+        current_lang = result.get('detectedLang', current_lang)
         extra = {
             k: result[k]
             for k in ('step', 'booking', 'bookings', 'link', 'handoff', 'verified', 'afterHours')
             if k in (result or {})
         }
+        extra.update(detectedLang=current_lang, browserSpeech=current_lang in ('hi', 'kn', 'hinglish'))
         await speak(reply, extra)
 
     # Allow typed turns / OTP keypad entries from /phone over DataChannel.
