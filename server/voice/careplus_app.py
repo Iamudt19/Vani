@@ -533,7 +533,7 @@ class Handler(BaseHTTPRequestHandler):
                 ).encode('utf-8')
                 return self.send(fallback,'text/xml; charset=utf-8')
         webhook=self.path=='/api/razorpay/webhook'
-        patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/prefetch','/api/voice',
+        patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/prefetch','/api/voice','/api/transcribe',
                         '/api/create-order','/api/verify-payment','/api/payment-status','/api/payment',
                         '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token','/api/checkin','/api/booking-form/submit')
         staff=public_api.admin(self.headers) if public else True
@@ -547,7 +547,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(415)
         try:
             size=int(self.headers.get('Content-Length','0'))
-            if not 0<size<=(65536 if webhook else 8192):
+            if not 0<size<=(2100000 if self.path=='/api/transcribe' else 65536 if webhook else 8192):
                 return self.send_error(400)
             raw=self.rfile.read(size)
             if webhook:
@@ -573,6 +573,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload({'error':'Too many requests. Please wait.'},429)
             if public and not public_api.permit('ip:'+self.client_address[0],count=180,seconds=60):
                 return self.payload({'error':'Too many requests. Please wait.'},429)
+            if self.path=='/api/transcribe':
+                import transcription
+                # Unlike text-only directory queries, audio requests always
+                # require a signed session before using the speech provider.
+                if public and not public_api.valid_session(sid):
+                    return self.payload({'error':'Session expired. Start a new call.'},401)
+                try:
+                    return self.payload(transcription.transcribe(data.get('audio'),data.get('mime')))
+                except ValueError as exc:
+                    return self.payload({'error':str(exc)},400)
+                except transcription.TranscriptionUnavailable as exc:
+                    return self.payload({'error':str(exc)},503)
             if production and public_api.valid_session(sid):
                 # Reminder mailboxes are derived from the authenticated session;
                 # caller-supplied mailbox IDs never grant access to another inbox.

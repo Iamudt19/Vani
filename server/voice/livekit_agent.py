@@ -1,6 +1,6 @@
 """LiveKit Cloud + Deepgram STT/TTS voice worker powered by Vani's backend.
 
-Uses Deepgram for ultra-low-latency streaming speech recognition (nova-2, en-IN)
+Uses Deepgram for multilingual streaming speech recognition (nova-3, multi)
 and voice synthesis (aura-asteria-en), Silero VAD for local turn detection, and
 Vani's deterministic public_api.answer() engine for grounded hospital responses,
 bookings, OTP verification, Email OTP lookup, and Razorpay payment links.
@@ -79,8 +79,10 @@ async def entrypoint(ctx):
 
     vad = silero.VAD.load()
     dg_stt = deepgram.STT(
-        model=os.getenv('DEEPGRAM_STT_MODEL', 'nova-3'),
-        language=os.getenv('DEEPGRAM_STT_LANGUAGE', 'multi'),
+        # Legacy en-IN/nova-2 environment settings must not silently disable
+        # the three-language microphone after a deployment.
+        model=os.getenv('DEEPGRAM_MULTILINGUAL_STT_MODEL', 'nova-3'),
+        language='multi',
         interim_results=True,
         smart_format=True,
     )

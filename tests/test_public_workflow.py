@@ -144,6 +144,15 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
             self.assertEqual(result['detectedLang'],lang,result)
             self.assertIn(word,result['reply'])
 
+    def test_transcription_requires_a_signed_session(self):
+        status,_=self.request('/api/transcribe',{'session':'invalid','audio':'YQ==','mime':'audio/webm'})
+        self.assertEqual(status,401)
+
+    def test_transcription_validates_audio_before_using_provider(self):
+        status,data=self.request('/api/transcribe',{'session':self.session(),'audio':'invalid!','mime':'audio/webm'})
+        self.assertEqual(status,400,data)
+        self.assertIn('recording',data['error'])
+
     def test_greeting_and_information_do_not_write(self):
         import sqlite3
         sid=self.session()
