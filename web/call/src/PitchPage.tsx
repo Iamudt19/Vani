@@ -710,42 +710,58 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
                   <div className="pitch-price-card">
                     <span className="pitch-card-tag">Small Clinics</span>
                     <h4 style={{ margin: 0 }}>Clinic Starter</h4>
-                    <div className="pitch-price-num">₹7,999 <span>/ mo + GST</span></div>
+                    <div className="pitch-price-num">₹7,999 <span>/ mo</span></div>
                     <ul className="pitch-price-list">
-                      <li>1 India line + Web Voice</li>
-                      <li>Up to 1,000 calls (2,500 min/mo)</li>
-                      <li>Our COGS at cap: <strong>₹3,927</strong> (51% margin)</li>
+                      <li>1 phone line + web call</li>
+                      <li>Up to 1,000 calls / month</li>
+                      <li>Doctors, labs &amp; QR check-in</li>
                     </ul>
-                    <div className="pitch-price-meta">Setup: ₹10,000 · Overage: ₹2.50/min (54% margin)</div>
+                    <span className="pitch-profit-pill">Cost ₹3,927 · Profit ₹4,072</span>
+                    <div className="pitch-price-meta">Setup ₹10,000 · Extra ₹2.50/min</div>
                   </div>
                   <div className="pitch-price-card is-featured">
-                    <span className="pitch-card-tag">Recommended Quote</span>
+                    <span className="pitch-card-tag">Most Popular</span>
                     <h4 style={{ margin: 0 }}>Hospital Growth</h4>
-                    <div className="pitch-price-num">₹19,999 <span>/ mo + GST</span></div>
+                    <div className="pitch-price-num">₹19,999 <span>/ mo</span></div>
                     <ul className="pitch-price-list">
-                      <li>Up to 3 lines · 3,000 calls (7,500 min)</li>
-                      <li>All 4 flows + Razorpay + OTP + Staff UI</li>
-                      <li>Our COGS @ 2k calls: <strong>₹6,787</strong> (66% margin)</li>
+                      <li>3 phone lines · 3,000 calls / month</li>
+                      <li>Doctors, labs, beds, ambulance &amp; pay</li>
+                      <li>Live dashboard &amp; reception screen</li>
                     </ul>
-                    <div className="pitch-price-meta">Setup: ₹25,000 · Overage: ₹2.00/min (43% margin)</div>
+                    <span className="pitch-profit-pill">Avg cost ₹6,787 · Profit ₹13,212</span>
+                    <div className="pitch-price-meta">Setup ₹25,000 · Extra ₹2.00/min</div>
                   </div>
                   <div className="pitch-price-card">
-                    <span className="pitch-card-tag">Chains &amp; Multi-Dept</span>
+                    <span className="pitch-card-tag">Hospital Chains</span>
                     <h4 style={{ margin: 0 }}>Enterprise</h4>
-                    <div className="pitch-price-num">₹49,999+ <span>/ mo + GST</span></div>
+                    <div className="pitch-price-num">₹49,999+ <span>/ mo</span></div>
                     <ul className="pitch-price-list">
-                      <li>Dedicated Atlas M10 cluster &amp; SLA</li>
-                      <li>HIS/EMR sync, RBAC &amp; DPDP policy</li>
-                      <li>Target gross margin: <strong>55%+</strong></li>
+                      <li>Unlimited departments &amp; branches</li>
+                      <li>Private database &amp; software sync</li>
+                      <li>Priority support &amp; custom rules</li>
                     </ul>
-                    <div className="pitch-price-meta">Setup: ₹75,000+ · Custom volume</div>
+                    <span className="pitch-profit-pill">Target margin: 55%+</span>
+                    <div className="pitch-price-meta">Setup ₹75,000+ · Custom plan</div>
                   </div>
                 </div>
-                <div className="pitch-roi-banner">
-                  <strong>Pricing Formula:</strong> <code>Quote = (Calls × ₹2.86 variable) + ₹1,067 shared infra + 50–66% margin</code> · A 24×7 human desk (3 shifts × ₹15k–₹18k) costs <strong>₹45,000–₹54,000/mo</strong> for 1 caller. <strong>Hospital Growth (₹19,999/mo)</strong> saves <strong>55–63%</strong> and breaks even with <strong>{breakEvenBookings} extra ₹600 bookings/mo</strong>.
+                <div className="pitch-vs-row">
+                  <div className="pitch-vs-card">
+                    <div>
+                      <strong>24×7 Human Phone Desk</strong>
+                      <small>3 staff shifts · 1 caller at a time</small>
+                    </div>
+                    <span className="pitch-vs-price">₹45k–₹54k/mo</span>
+                  </div>
+                  <div className="pitch-vs-card is-win">
+                    <div>
+                      <strong>Vani Hospital Growth</strong>
+                      <small>Saves ~60% · pays back in {breakEvenBookings} bookings</small>
+                    </div>
+                    <span className="pitch-vs-price">₹19,999/mo</span>
+                  </div>
                 </div>
                 <p className="pitch-note">
-                  Setup fee covers DB/shift import, lab catalog, DID/DLT onboarding &amp; staff training. Quotes exclude 18% GST (₹19,999 + GST = ₹23,599). Razorpay fee (2% + 18% GST = 2.36%, ₹14.16 on ₹600) is pass-through on the hospital's merchant account.
+                  Prices exclude 18% GST. One-time setup covers doctor list, prices &amp; staff training. Razorpay's 2.36% fee is paid directly by the hospital on online payments.
                 </p>
               </>
             )}

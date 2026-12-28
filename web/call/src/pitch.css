@@ -1082,6 +1082,69 @@
   line-height: 1.5;
 }
 
+.pitch-profit-pill {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #047857;
+  font-size: 11.5px;
+  font-weight: 700;
+  align-self: flex-start;
+}
+
+.pitch-vs-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pitch-vs-card {
+  padding: 14px 18px;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: #f8fafc;
+}
+
+.pitch-vs-card.is-win {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+
+.pitch-vs-card strong {
+  display: block;
+  font-size: 13.5px;
+  color: #0f172a;
+}
+
+.pitch-vs-card small {
+  display: block;
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.pitch-vs-price {
+  font-size: 18px;
+  font-weight: 800;
+  white-space: nowrap;
+  color: #475569;
+}
+
+.pitch-vs-card.is-win .pitch-vs-price {
+  color: #047857;
+}
+
+@media (max-width: 720px) {
+  .pitch-vs-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 .pitch-calc-box {
   padding: 14px 16px;
   border-radius: 16px;
