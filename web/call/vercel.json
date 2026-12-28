@@ -2,6 +2,10 @@
   "installCommand": "npm install",
   "rewrites": [
     {
+      "source": "/pitch",
+      "destination": "/index.html"
+    },
+    {
       "source": "/phone",
       "destination": "/index.html"
     },
