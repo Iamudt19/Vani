@@ -504,7 +504,7 @@ class Handler(BaseHTTPRequestHandler):
                 # Plain Polly.Aditi without <prosody> avoids 8 kHz PSTN distortion.
                 hints=('book a bed, general, private, ICU, emergency, doctor, Sharma, Singh, Verma, '
                        'Gupta, Kumar, blood test, CBC, MRI, X-ray, ECG, ultrasound, yes, confirm, '
-                       'cancel, resend code, check details, booking ID, email, payment link, reception')
+                       'cancel, resend code, email form, on call, email, payment link, reception, REQ, VAN')
                 twiml=(
                     '<?xml version="1.0" encoding="UTF-8"?>'
                     '<Response>'
