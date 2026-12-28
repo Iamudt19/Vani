@@ -318,6 +318,9 @@ class Handler(BaseHTTPRequestHandler):
                     rows=c.select('hospital',['detail','value'],{'detail':{'$in':keys}}).fetchall()
                     return dict(directory=dict(hospital=[['detail','value'],*rows]))
             return self.payload(cached_json('directory',30,load_directory))
+        if path=='/api/public-dashboard':
+            import public_dashboard
+            return self.payload(cached_json('public-dashboard',15,public_dashboard.snapshot))
         if public and path=='/api/queue-count' and not public_api.admin(self.headers):
             return self.payload({'count':0,'available':False})
         if public and not public_api.admin(self.headers):

@@ -1,5 +1,5 @@
 import Architecture from './Architecture';
-import Dashboard from './Dashboard';
+import Dashboard from './PublicDashboard';
 import {VaniLogo} from './components/VaniLogo';
 import AppointmentReminders from './components/AppointmentReminders';
 import PhoneCallMonitor from './components/PhoneCallMonitor';
