@@ -56,9 +56,10 @@ def create(c, reference, start, lead, now):
              response='Pending', responded=None), ignore=True)
 
 
-def sync(c, now):
+def sync(c, now, references=None):
     """Catch up after restart, choosing the nearest due window for late bookings."""
-    references = {r[0] for r in c.select('reminder_inboxes', ['reference'])}
+    if references is None:
+        references = {r[0] for r in c.select('reminder_inboxes', ['reference'])}
     for reference in references:
         old = services.existing(c, reference)
         if not old or old['service'] not in ('Doctor', 'Lab'):
@@ -72,10 +73,9 @@ def sync(c, now):
 def inbox(inbox_id):
     mailbox(inbox_id)
     now = int(care.now().timestamp())
-    with care.connect() as c:
-        c.execute('BEGIN IMMEDIATE')
-        sync(c, now)
+    def read(c):
         references = {r[0] for r in c.select('reminder_inboxes', ['reference'], {'mailbox': inbox_id})}
+        sync(c, now, references)
         items = []
         for reference in references:
             old = services.existing(c, reference)
@@ -94,6 +94,7 @@ def inbox(inbox_id):
             items.append(dict(id=key, reference=reference, service=old['service'], label=label,
                               start=start, created=created, response=response, lead=lead))
         return dict(items=sorted(items, key=lambda r: r['start']), now=now)
+    return care.transact(read,guards=[])
 
 
 def respond(inbox_id, key, action, when=None):

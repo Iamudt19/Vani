@@ -116,7 +116,7 @@ def execute(job):
         notifications.send_job(job)
     elif job['kind'] == 'reminders':
         import reminders
-        care.transact(lambda c: reminders.sync(c, int(care.now().timestamp())))
+        care.transact(lambda c: reminders.sync(c, int(care.now().timestamp())),guards=[])
     else:
         raise ValueError('Unknown job kind')
 

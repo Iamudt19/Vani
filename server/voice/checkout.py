@@ -263,7 +263,7 @@ def _claim_creation(owner, ref, channel):
     # Participating booking mutations still share the legacy reservation guard.
     # Keep it for this availability read + hold transition until all resource
     # writers use the same narrower guards. Provider I/O occurs after commit.
-    return care.transact(claim)
+    return care.transact(claim,timeout=15,max_attempts=15)
 
 
 def _create(owner, ref, channel):
@@ -516,15 +516,33 @@ def _sweep_stale_calls():
         pass
 
 
-worker_wake = threading.Event()
+_form_slots = threading.BoundedSemaphore(3)
+
+def start_form_job(job):
+    # Claim after commit, even when the maintenance worker is busy.
+    # The durable queue retains the job on restart or when all slots are in use.
+    if not os.getenv('RENDER_EXTERNAL_HOSTNAME') or not _form_slots.acquire(False):
+        return
+    def run():
+        try:
+            durable_jobs.run_specific(job)
+        except Exception as exc:
+            import logging
+            logging.warning('Payment link queued for retry (%s)',type(exc).__name__)
+        finally:
+            _form_slots.release()
+    try:
+        threading.Thread(target=run,daemon=True,name='form-delivery').start()
+    except RuntimeError:
+        _form_slots.release()
+
 
 def watch():
     """Process leased jobs while this service instance is awake."""
     import logging
     ticks = 0
     while True:
-        worker_wake.wait(10)
-        worker_wake.clear()
+        time.sleep(10)
         ticks += 1
         try:
             durable_jobs.run_once()

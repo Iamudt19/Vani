@@ -156,11 +156,16 @@ def result(text,**extra):
     return dict(reply=text,topic='beds',source='CarePlus',**extra)
 
 def cancel(c,sid):
+    if isinstance(c,_DraftOnly):
+        if c.select('bookings',['1'],dict(session=sid,status='On Hold'),limit=1).fetchone():
+            raise _NeedsReservationGuard
+        c.delete('booking_calls',{'session':sid})
+        return
     c.update('bookings', {'status': 'Cancelled'}, {'$and': [{'session': {'$eq': sid}}, {'status': {'$eq': 'On Hold'}}]})
     c.delete('booking_calls', {'session': {'$eq': sid}})
 
 def end(sid):
-    care.transact(lambda c: cancel(c,sid))
+    care.transact(lambda c: cancel(c,sid),guards=[])
 
 def prompt(d):
     step=d['step']
@@ -277,6 +282,31 @@ def turn(sid,question,previous,lang='en',*,readonly=False,public=False,draft_loa
         return r
     return language.translate(r,lang)
 
+class _NeedsReservationGuard(Exception):
+    pass
+
+
+class _DraftOnly:
+    # Never allow a speculative turn to change inventory without the shared guard.
+    is_mongo=True
+    def __init__(self,c):
+        self.select=c.select
+        self.has_table=c.has_table
+        self._c=c
+
+    def insert(self,table,*args,**kwargs):
+        if table!='booking_calls':raise _NeedsReservationGuard
+        return self._c.insert(table,*args,**kwargs)
+
+    def delete(self,table,*args,**kwargs):
+        if table!='booking_calls':raise _NeedsReservationGuard
+        return self._c.delete(table,*args,**kwargs)
+
+    def update(self,table,*args,**kwargs):
+        if table!='booking_calls':raise _NeedsReservationGuard
+        return self._c.update(table,*args,**kwargs)
+
+
 def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,public=False,slots=None):
     q=' '.join(question.lower().translate(str.maketrans('','',',!?')).split()).replace('i c u','icu')
     q=re.sub(r'(?<!\d)\.|\.(?!\d)','',q)
@@ -289,12 +319,14 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
     def mutate(c):
         q=normalized
         row=c.select('booking_calls', ['state', 'expires'], where={'session': {'$eq': sid}}).fetchone()
+        if isinstance(c,_DraftOnly) and row and (row[1]<=stamp() or json.loads(row[0]).get('step') not in ('type','arrival','doctor','time','name','age')):
+            raise _NeedsReservationGuard
         if row and row[1]<=stamp():
             expire(c)
             return result('Your session expired. Please start a new booking.')
         # Skip hospital-wide waitlist/expiry sweeps on steps that do not allocate slots.
         step_now=json.loads(row[0]).get('step') if row else None
-        if not c.is_mongo or (row and step_now not in ('type','arrival','name','age','mobile','otp')):
+        if not isinstance(c,_DraftOnly) and (not c.is_mongo or (row and step_now not in ('type','arrival','name','age','mobile','otp'))):
             expire(c, include_waitlist=(step_now not in ('days','confirm')))
         d=json.loads(row[0]) if row else None
         if d and d['step']=='otp' and q in ('resend','resend otp','resend code','फिर से भेजें'):
@@ -317,7 +349,16 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
         if d or (re.search(r'\b(book|reserve|need|want|booking)\b',q) and re.search(r'\b(bed|room)\b',q) and not re.search(r"\b(cancel|not|never|don't|dont)\b",q)):
             if not sid: return result('Start a voice call to book a bed.')
             return advance(c,sid,d or {'step':'type'},q,approved,slots=slots)
-    r=care.transact(mutate)
+    def draft_only(c):
+        if not c.is_mongo:raise _NeedsReservationGuard
+        return mutate(_DraftOnly(c))
+    if care.storage.backend()=='mongodb':
+        try:
+            r=care.transact(draft_only,guards=[])
+        except _NeedsReservationGuard:
+            r=care.transact(mutate,timeout=15,max_attempts=15)
+    else:
+        r=care.transact(mutate)
     if r is not None:return r
     return care.answer(question,previous,readonly=readonly or public,public=readonly or public)
 

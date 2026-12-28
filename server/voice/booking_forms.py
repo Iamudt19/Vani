@@ -675,17 +675,17 @@ def submit_form(token: str, data: dict) -> dict:
                 'booking_state': 'awaiting_payment', 'hold_until': hold_until,
                 'notify_email': email, 'preference': 'Email', 'mode': checkout.mode(),
             })
-            durable_jobs.enqueue(c,'create_email_link',ref,dict(owner=owner,reference=ref))
+            job=durable_jobs.enqueue(c,'create_email_link',ref,dict(owner=owner,reference=ref))
             durable_jobs.enqueue(c,'expire_hold',f'{ref}:{hold_until}',dict(reference=ref),hold_until)
         c.update('booking_forms', {'reference': ref, 'state': 'Submitted'}, {'id': req_id})
         return {
             'already': False, 'reference': ref, 'reqId': req_id, 'email': email,
             'service': service, 'detail': detail, 'when': when_ts,
             'deposit': deposit, 'owner': owner, 'holdUntil': hold_until,
-            'needsApproval': needs_approval,
+            'needsApproval': needs_approval,'job':None if needs_approval else job,
         }
 
-    saved = care.transact(tx)
+    saved = care.transact(tx,timeout=18,max_attempts=16)
     if saved.get('already'):
         return {
             'ok': True, 'already': True, 'reference': saved['reference'], 'reqId': req_id,
@@ -695,7 +695,7 @@ def submit_form(token: str, data: dict) -> dict:
 
     ref = saved['reference']
     if not saved['needsApproval']:
-        checkout.worker_wake.set()
+        checkout.start_form_job(saved['job'])
         return dict(ok=True,already=False,reference=ref,reqId=req_id,emailMasked=mask_email(saved['email']),
                     needsApproval=False,deliveryState='queued',
                     message=f"Booking {ref} is held pending payment. Your deposit link is queued for {mask_email(saved['email'])}. Check your inbox shortly. Please do not book twice.")

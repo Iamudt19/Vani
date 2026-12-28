@@ -138,4 +138,6 @@ def create_link(payload):
         # A timeout can occur after creation. Recover by exact reference only.
         checkout.recover_form_link(p)
     checkout.request(owner,dict(action='link',reference=ref))
-    care.transact(lambda c: notifications.queue_link(c,ref,owner,'Email'),guards=[])
+    job=care.transact(lambda c: notifications.queue_link(c,ref,owner,'Email'),guards=[])
+    if owner.startswith('form-REQ-'):
+        durable_jobs.run_specific(job)
