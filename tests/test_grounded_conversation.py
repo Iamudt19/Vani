@@ -41,6 +41,45 @@ class GroundedConversationTests(unittest.TestCase):
                 'intent': intent, 'normalized_query': query}):
             return public_api._answer('grounded', 'patient paraphrase')
 
+    def test_context_includes_safe_current_selections(self):
+        import json
+        draft = (json.dumps(dict(step='time', service='Doctor',
+                                 preferred_day='2026-12-29', offer=1798529400,
+                                 name='Private Patient', mobile='9876543210',
+                                 otp='123456', email='private@example.com')),)
+        context.remember('context-state', 'Doctor Sharma fees?', {'reply': '800 rupees.'})
+        with patch('gemini_router.configured', return_value=True), \
+                patch('gemini_router.route_intent') as route:
+            context.interpret('context-state', 'Make it afternoon', draft)
+        history = route.call_args.kwargs['history']
+        self.assertIn('Doctor Sharma', history)
+        self.assertIn('2026-12-29', history)
+        for private in ('Private Patient', '9876543210', '123456', 'private@example.com'):
+            self.assertNotIn(private, history)
+
+    def test_sensitive_answer_not_saved_when_step_changes(self):
+        context.remember('private-transition', 'Private Patient',
+                         {'reply': 'Give a future date.', 'step': 'time'},
+                         previous_step='name')
+        self.assertEqual(context.history('private-transition'), '')
+
+    def test_private_steps_bypass_all_context_interpretation(self):
+        import json
+        with patch('gemini_router.configured', return_value=True), \
+                patch('gemini_router.route_intent') as route:
+            for step in context._private_steps:
+                self.assertIsNone(context.interpret('private', 'yes', (json.dumps({'step': step}),)))
+        route.assert_not_called()
+
+    def test_context_expiry_and_turn_limit(self):
+        with patch('conversation_context.time.monotonic', return_value=100):
+            for index in range(8):
+                context.remember('bounded', f'Question {index}', {'reply': 'Answer'})
+            self.assertNotIn('Question 1', context.history('bounded'))
+            self.assertIn('Question 7', context.history('bounded'))
+        with patch('conversation_context.time.monotonic', return_value=1901):
+            self.assertEqual(context.history('bounded'), '')
+
     def test_v8_fee_requires_current_database_match(self):
         with patch('v8_directory.live',return_value=None):
             result = public_api.answer('v8-fee','What is the fee for Dr. Sharma?')

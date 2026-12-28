@@ -33,11 +33,12 @@ def history(sid):
         return '\n'.join(entry[1])
 
 
-def remember(sid, question, result):
+def remember(sid, question, result, *, previous_step=''):
     if not sid:
         return
     # Never retain verification, payment, identity or booking form exchanges.
-    if result.get('step') in _private_steps or result.get('booking') or result.get('otp'):
+    if (previous_step in _private_steps or result.get('step') in _private_steps
+            or result.get('booking') or result.get('otp')):
         return
     text = f'Patient: {question}\nAssistant: {result.get("reply", "")}'
     if re.search(r'\d{6,}|\S+@\S+', text):
@@ -56,10 +57,25 @@ def interpret(sid, question, draft):
     import gemini_router
     if not gemini_router.configured():
         return None
-    state = json.loads(draft[0]) if draft else {}
+    try:
+        state = json.loads(draft[0]) if draft else {}
+    except (ValueError, TypeError, IndexError):
+        return None
+    if not isinstance(state, dict):
+        return None
     if state.get('step') in _private_steps:
         return None
-    return gemini_router.route_intent(question, history=history(sid),
+    # Only operational fields are eligible: never serialize the whole draft.
+    safe = {key: state[key] for key in (
+        'service', 'kind', 'arrival_date', 'preferred_day', 'days',
+        'start', 'offer', 'arrival', 'departure',
+    ) if isinstance(state.get(key), (str, int, float))}
+    if state.get('service') in ('Doctor', 'Lab') and isinstance(state.get('resource'), str):
+        safe['resource'] = state['resource']
+    recent = history(sid)
+    if safe:
+        recent += '\nCurrent booking selections (context only): ' + json.dumps(safe)
+    return gemini_router.route_intent(question, history=recent,
                                      step=state.get('step', ''),
                                      service=state.get('service', ''),
                                      prompt=state.get('prompt', ''))

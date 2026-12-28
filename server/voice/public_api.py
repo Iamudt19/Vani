@@ -337,7 +337,8 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
             result = language.translate(dict(result), selected)
     result = reply_policy.apply(result)
     result['detectedLang'] = selected
-    conversation_context.remember(sid, question, result)
+    conversation_context.remember(sid, question, result,
+                                  previous_step=saved[1] if saved else '')
     if sid:
         with _lock:
             context = {key: result[key] for key in ('step', 'service', 'holdUntil', 'topic') if key in result}
@@ -597,7 +598,7 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
             d_step = d_obj.get('step', '')
             d_svc = d_obj.get('service', 'Bed' if d_obj else '')
             d_prompt = d_obj.get('prompt', '')
-            parsed = gemini_router.route_intent(question, step=d_step, service=d_svc, prompt=d_prompt)
+            parsed = conversation_context.interpret(sid, question, draft)
             if parsed and parsed['action'] == 'emergency':
                 result = booking.result(
                     'For a possible emergency, call 112 for emergency services in India now. '

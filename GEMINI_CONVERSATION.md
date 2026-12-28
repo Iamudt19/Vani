@@ -3,9 +3,16 @@
 Gemini interprets incoming patient messages using up to six recent, eligible
 conversation turns. Context expires after 30 minutes and is isolated by session.
 It is held in process memory, so restarts and different workers do not share it.
+Both initial interpretation and booking fallback use this session history.
+Eligible booking steps also supply a restricted selection summary (service,
+room type, dates, duration, offered time and doctor/lab resource ID). The whole
+booking draft is never sent. Current explicit preferences take precedence;
+ambiguous references must not be treated as consent or guessed selections.
 Identity, verification and payment form steps are excluded; email addresses and
 long numbers are not retained. This is limited conversational context, not a
 durable medical record or comprehensive de-identification system.
+When a sensitive answer advances the booking to another step, that answer is
+still excluded from history based on the preceding step.
 
 Set `GEMINI_API_KEY` and optionally `GEMINI_MODEL` in the deployment environment.
 Use a model available to your Gemini account. Restart the application after
@@ -48,7 +55,7 @@ stopping an email request alone leaves its booking unchanged.
 `reply_policy` compacts approved equivalent wording without an extra model call
 or arbitrary truncation. Routine prompts ask one question, form-email replies
 are brief, and safety instructions and full booking reviews can remain longer.
-The Voice Call footer marker is red for this revision.
+The Voice Call footer marker is green for this revision.
 
 Run `python -m pytest tests/test_request_cancellation.py tests/test_grounded_conversation.py tests/test_multilingual_replies.py -q`
 for the regression checks.
