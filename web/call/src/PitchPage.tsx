@@ -6,7 +6,7 @@ interface PitchPageProps {
   onOpenApp: (view: string) => void;
 }
 
-type NodeId = 'problem' | 'solution' | 'progress' | 'tech' | 'market' | 'roadmap' | 'team';
+type NodeId = 'problem' | 'solution' | 'progress' | 'tech' | 'market' | 'business' | 'roadmap' | 'team';
 
 interface PitchNode {
   id: NodeId;
@@ -51,8 +51,8 @@ const NODES: PitchNode[] = [
     title: 'A multilingual AI receptionist built for safe, verified hospital bookings',
     criterion: 'A solution that fits the problem and makes a real difference to users.',
     color: '#2563eb',
-    x: 81,
-    y: 25,
+    x: 79,
+    y: 24,
     cta: { label: 'Try Live Voice Call →', view: 'call' },
     icon: (
       <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -67,8 +67,8 @@ const NODES: PitchNode[] = [
     title: 'Deployed end-to-end today across web, voice, payments, and reception',
     criterion: 'How much works today and how far you have come.',
     color: '#059669',
-    x: 85,
-    y: 57,
+    x: 86,
+    y: 50,
     cta: { label: 'Open Live Calls →', view: 'live' },
     icon: (
       <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -83,8 +83,8 @@ const NODES: PitchNode[] = [
     title: 'Grounded tool-calling with deterministic safety and payment guards',
     criterion: 'Sensible technology choices and a design that can really be built.',
     color: '#0891b2',
-    x: 68,
-    y: 84,
+    x: 79,
+    y: 76,
     cta: { label: 'View Architecture →', view: 'architecture' },
     icon: (
       <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -97,12 +97,28 @@ const NODES: PitchNode[] = [
   {
     id: 'market',
     num: '05',
-    label: 'Market & Business',
-    title: 'Built for Tier-2/3 hospitals, labs, and 24×7 regional-language triage',
-    criterion: 'Knowing your users, your competition and how this could sustain itself.',
+    label: 'Market Research',
+    title: 'What exists today in India — and why Vani fits Tier-2/3 hospitals better',
+    criterion: 'Knowing your users, existing alternatives, and clear differentiation.',
+    color: '#ea580c',
+    x: 50,
+    y: 85,
+    icon: (
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="11" cy="11" r="8" />
+        <line x1="21" y1="21" x2="16.65" y2="16.65" />
+      </svg>
+    ),
+  },
+  {
+    id: 'business',
+    num: '06',
+    label: 'Business Model',
+    title: 'Exact costs, where every rupee goes, and what we charge hospitals',
+    criterion: 'Transparent unit economics, pricing tiers, and sustainable margins.',
     color: '#d97706',
-    x: 32,
-    y: 84,
+    x: 21,
+    y: 76,
     icon: (
       <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <rect x="2" y="7" width="20" height="14" rx="2" ry="2" />
@@ -112,13 +128,13 @@ const NODES: PitchNode[] = [
   },
   {
     id: 'roadmap',
-    num: '06',
+    num: '07',
     label: 'Roadmap & Plan',
     title: 'Phased rollout from live pilot to hospital-grade HIS integration',
     criterion: 'Realistic next steps, in the right order, with owners.',
     color: '#7c3aed',
-    x: 15,
-    y: 57,
+    x: 14,
+    y: 50,
     cta: { label: 'Open Console →', view: 'console' },
     icon: (
       <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -129,13 +145,13 @@ const NODES: PitchNode[] = [
   },
   {
     id: 'team',
-    num: '07',
+    num: '08',
     label: 'Team & Q&A',
     title: 'Clear ownership across voice, backend, evaluation, and frontend',
     criterion: 'Everyone knows the project and answers questions clearly.',
     color: '#4f46e5',
-    x: 19,
-    y: 25,
+    x: 21,
+    y: 24,
     cta: { label: 'Open Reception →', view: 'reception' },
     icon: (
       <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -247,7 +263,7 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
   const [autoTour, setAutoTour] = useState(false);
   const [perspective, setPerspective] = useState<'patient' | 'staff' | 'hospital'>('patient');
   const [compareMode, setCompareMode] = useState<'before' | 'after'>('after');
-  const [bizTab, setBizTab] = useState<'quote' | 'unit' | 'market'>('quote');
+  const [bizTab, setBizTab] = useState<'unit' | 'quote'>('unit');
   const [monthlyCalls, setMonthlyCalls] = useState<number>(2000);
   const [openFaq, setOpenFaq] = useState<number>(0);
   const [liveStatus, setLiveStatus] = useState<{ ready: boolean; doctors?: number; beds?: number; storage?: string } | null>(null);
@@ -314,7 +330,7 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
           const idx = prev ? NODES.findIndex((n) => n.id === prev) : 0;
           return NODES[(idx - 1 + NODES.length) % NODES.length].id;
         });
-      } else if (/^[1-7]$/.test(e.key)) {
+      } else if (/^[1-8]$/.test(e.key)) {
         setAutoTour(false);
         setActiveId(NODES[Number(e.key) - 1].id);
       }
@@ -491,7 +507,94 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
           </>
         );
 
-      case 'market': {
+      case 'market':
+        return (
+          <>
+            <div className="pitch-grid-4">
+              <div className="pitch-kpi"><div className="pitch-kpi-val">5.47L+</div><div className="pitch-kpi-label">ABDM Health Facilities</div></div>
+              <div className="pitch-kpi"><div className="pitch-kpi-val">38,400+</div><div className="pitch-kpi-label">PMJAY Hospitals</div></div>
+              <div className="pitch-kpi"><div className="pitch-kpi-val">65–67%</div><div className="pitch-kpi-label">Pop. in Tier 2/3 &amp; Rural</div></div>
+              <div className="pitch-kpi"><div className="pitch-kpi-val">16–18%</div><div className="pitch-kpi-label">Tier 2/3 Market CAGR</div></div>
+            </div>
+            <div className="pitch-grid-2">
+              <div className="pitch-card">
+                <span className="pitch-card-tag">Existing · EMR &amp; Discovery</span>
+                <h4>Practo, Eka Care, HealthPlix</h4>
+                <p>Strong for app discovery, prescriptions &amp; doctor-side AI scribes—not built as a 24×7 Hinglish inbound phone receptionist across OPD, 16 blood tests, beds &amp; ambulance.</p>
+              </div>
+              <div className="pitch-card">
+                <span className="pitch-card-tag">Existing · Enterprise Bot Platforms</span>
+                <h4>Yellow.ai, Haptik, Gnani.ai</h4>
+                <p>Built for giant metro chains with custom dev cycles &amp; enterprise budgets. Too heavy and slow to deploy for standalone 20–200 bed Tier-2/3 hospitals.</p>
+              </div>
+              <div className="pitch-card">
+                <span className="pitch-card-tag">Existing · Telephony &amp; IVR</span>
+                <h4>Exotel, Plivo &amp; Keypad IVRs</h4>
+                <p>Great domestic telecom pipes &amp; rigid menu trees—no symptom-to-doctor matching, spoken-email repair, or payment-linked QR check-in. <em>(We use them as our pipe, not rival.)</em></p>
+              </div>
+              <div className="pitch-card">
+                <span className="pitch-card-tag">Existing · Manual Desk</span>
+                <h4>In-House 3-Shift Reception</h4>
+                <p>Handles rare empathy edge cases well, but costs ₹45k–₹54k/mo per single line, misses rush-hour/night calls, and creates unlogged handoffs.</p>
+              </div>
+            </div>
+            <div className="pitch-table-wrap">
+              <table className="pitch-table">
+                <thead>
+                  <tr>
+                    <th>What Hospitals Need</th>
+                    <th>Keypad IVR</th>
+                    <th>EMR Apps</th>
+                    <th>Enterprise AI</th>
+                    <th className="is-vani">Vani</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Live EN / हिन्दी / Hinglish voice</td>
+                    <td>Rigid menus</td>
+                    <td>Text / app-only</td>
+                    <td>Yes (custom)</td>
+                    <td className="is-vani">Out-of-the-box</td>
+                  </tr>
+                  <tr>
+                    <td>Symptom → 1 doctor + 16 blood tests</td>
+                    <td>No</td>
+                    <td>Self-search</td>
+                    <td>Needs build</td>
+                    <td className="is-vani">Pre-built &amp; grounded</td>
+                  </tr>
+                  <tr>
+                    <td>&lt;1 ms 108 guard + OTP lookup gate</td>
+                    <td>No</td>
+                    <td>Partial</td>
+                    <td>Custom rules</td>
+                    <td className="is-vani">Built into core</td>
+                  </tr>
+                  <tr>
+                    <td>10-min hold + live payment + QR pass</td>
+                    <td>No</td>
+                    <td>Partial</td>
+                    <td>Add-on</td>
+                    <td className="is-vani">Included end-to-end</td>
+                  </tr>
+                  <tr>
+                    <td>Tier-2/3 monthly price &amp; launch</td>
+                    <td>₹5k–₹15k</td>
+                    <td>Per-doctor SaaS</td>
+                    <td>High / custom</td>
+                    <td className="is-vani">₹19,999 · days</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p className="pitch-note">
+              Sources: National Health Authority / PIB India (ABDM HFR 5.47L+ facilities, AB-PMJAY 38,400+ empanelled hospitals, 10.5L+ doctors on HPR) &amp; India Tier-2/3 healthcare expansion reports (16–18% CAGR vs 12–14% metro).
+            </p>
+          </>
+        );
+
+      case 'business': {
         // Real published rates converted conservatively at $1 = ₹85 (avg 2.5 min/call)
         const minutes = Math.round(monthlyCalls * 2.5);
         const telecomCost = Math.round(minutes * 0.38); // Plivo India domestic ₹0.38/min
@@ -512,56 +615,9 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
         return (
           <>
             <div className="pitch-seg-tabs" role="tablist" aria-label="Business model view">
-              <button type="button" role="tab" aria-selected={bizTab === 'quote'} className={`pitch-seg-tab ${bizTab === 'quote' ? 'is-active' : ''}`} onClick={() => setBizTab('quote')}>Quote &amp; Tiers</button>
-              <button type="button" role="tab" aria-selected={bizTab === 'unit'} className={`pitch-seg-tab ${bizTab === 'unit' ? 'is-active' : ''}`} onClick={() => setBizTab('unit')}>Unit Economics</button>
-              <button type="button" role="tab" aria-selected={bizTab === 'market'} className={`pitch-seg-tab ${bizTab === 'market' ? 'is-active' : ''}`} onClick={() => setBizTab('market')}>Market Research</button>
+              <button type="button" role="tab" aria-selected={bizTab === 'unit'} className={`pitch-seg-tab ${bizTab === 'unit' ? 'is-active' : ''}`} onClick={() => setBizTab('unit')}>Where We Spend &amp; Cost</button>
+              <button type="button" role="tab" aria-selected={bizTab === 'quote'} className={`pitch-seg-tab ${bizTab === 'quote' ? 'is-active' : ''}`} onClick={() => setBizTab('quote')}>What We Charge (Quote)</button>
             </div>
-
-            {bizTab === 'quote' && (
-              <>
-                <div className="pitch-grid-3">
-                  <div className="pitch-price-card">
-                    <span className="pitch-card-tag">Small Clinics</span>
-                    <h4 style={{ margin: 0 }}>Clinic Starter</h4>
-                    <div className="pitch-price-num">₹7,999 <span>/ mo + GST</span></div>
-                    <ul className="pitch-price-list">
-                      <li>1 India line + Web Voice</li>
-                      <li>Up to 1,000 calls (2,500 min/mo)</li>
-                      <li>Our COGS at cap: <strong>₹3,927</strong> (51% margin)</li>
-                    </ul>
-                    <div className="pitch-price-meta">Setup: ₹10,000 · Overage: ₹2.50/min (54% margin)</div>
-                  </div>
-                  <div className="pitch-price-card is-featured">
-                    <span className="pitch-card-tag">Recommended Quote</span>
-                    <h4 style={{ margin: 0 }}>Hospital Growth</h4>
-                    <div className="pitch-price-num">₹19,999 <span>/ mo + GST</span></div>
-                    <ul className="pitch-price-list">
-                      <li>Up to 3 lines · 3,000 calls (7,500 min)</li>
-                      <li>All 4 flows + Razorpay + OTP + Staff UI</li>
-                      <li>Our COGS @ 2k calls: <strong>₹6,787</strong> (66% margin)</li>
-                    </ul>
-                    <div className="pitch-price-meta">Setup: ₹25,000 · Overage: ₹2.00/min (43% margin)</div>
-                  </div>
-                  <div className="pitch-price-card">
-                    <span className="pitch-card-tag">Chains &amp; Multi-Dept</span>
-                    <h4 style={{ margin: 0 }}>Enterprise</h4>
-                    <div className="pitch-price-num">₹49,999+ <span>/ mo + GST</span></div>
-                    <ul className="pitch-price-list">
-                      <li>Dedicated Atlas M10 cluster &amp; SLA</li>
-                      <li>HIS/EMR sync, RBAC &amp; DPDP policy</li>
-                      <li>Target gross margin: <strong>55%+</strong></li>
-                    </ul>
-                    <div className="pitch-price-meta">Setup: ₹75,000+ · Custom volume</div>
-                  </div>
-                </div>
-                <div className="pitch-roi-banner">
-                  <strong>Pricing Formula:</strong> <code>Quote = (Calls × ₹2.86 variable) + ₹1,067 shared infra + 50–66% margin</code> · A 24×7 human desk (3 shifts × ₹15k–₹18k) costs <strong>₹45,000–₹54,000/mo</strong> for 1 caller. <strong>Hospital Growth (₹19,999/mo)</strong> saves <strong>55–63%</strong> and breaks even with <strong>{breakEvenBookings} extra ₹600 bookings/mo</strong>.
-                </div>
-                <p className="pitch-note">
-                  Setup fee covers DB/shift import, lab catalog, DID/DLT onboarding &amp; staff training. Quotes exclude 18% GST (₹19,999 + GST = ₹23,599). Razorpay fee (2% + 18% GST = 2.36%, ₹14.16 on ₹600) is pass-through on the hospital's merchant account.
-                </p>
-              </>
-            )}
 
             {bizTab === 'unit' && (
               <>
@@ -580,10 +636,10 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
                     />
                   </div>
                   <div className="pitch-grid-4">
-                    <div className="pitch-kpi"><div className="pitch-kpi-val">{fmt(quotedRevenue)}</div><div className="pitch-kpi-label">{planLabel}</div></div>
-                    <div className="pitch-kpi"><div className="pitch-kpi-val">{fmt(totalSharedCogs)}</div><div className="pitch-kpi-label">Our COGS (10-hosp shared)</div></div>
-                    <div className="pitch-kpi"><div className="pitch-kpi-val">₹{costPerCall}</div><div className="pitch-kpi-label">All-in cost / call</div></div>
-                    <div className="pitch-kpi"><div className="pitch-kpi-val"><span className={marginPct >= 45 ? 'pitch-margin-good' : 'pitch-margin-tight'}>{marginPct}%</span></div><div className="pitch-kpi-label">Gross margin</div></div>
+                    <div className="pitch-kpi"><div className="pitch-kpi-val">{fmt(totalSharedCogs)}</div><div className="pitch-kpi-label">Our Cost (10-hosp shared)</div></div>
+                    <div className="pitch-kpi"><div className="pitch-kpi-val">₹{costPerCall}</div><div className="pitch-kpi-label">All-in Cost / Call</div></div>
+                    <div className="pitch-kpi"><div className="pitch-kpi-val">{fmt(quotedRevenue)}</div><div className="pitch-kpi-label">What We Charge ({planLabel})</div></div>
+                    <div className="pitch-kpi"><div className="pitch-kpi-val"><span className={marginPct >= 45 ? 'pitch-margin-good' : 'pitch-margin-tight'}>{marginPct}%</span></div><div className="pitch-kpi-label">Gross Margin</div></div>
                   </div>
                 </div>
                 <div className="pitch-table-wrap">
@@ -648,88 +704,48 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
               </>
             )}
 
-            {bizTab === 'market' && (
+            {bizTab === 'quote' && (
               <>
-                <div className="pitch-grid-4">
-                  <div className="pitch-kpi"><div className="pitch-kpi-val">5.47L+</div><div className="pitch-kpi-label">ABDM Health Facilities</div></div>
-                  <div className="pitch-kpi"><div className="pitch-kpi-val">38,400+</div><div className="pitch-kpi-label">PMJAY Hospitals</div></div>
-                  <div className="pitch-kpi"><div className="pitch-kpi-val">65–67%</div><div className="pitch-kpi-label">Pop. in Tier 2/3 &amp; Rural</div></div>
-                  <div className="pitch-kpi"><div className="pitch-kpi-val">16–18%</div><div className="pitch-kpi-label">Tier 2/3 Market CAGR</div></div>
+                <div className="pitch-grid-3">
+                  <div className="pitch-price-card">
+                    <span className="pitch-card-tag">Small Clinics</span>
+                    <h4 style={{ margin: 0 }}>Clinic Starter</h4>
+                    <div className="pitch-price-num">₹7,999 <span>/ mo + GST</span></div>
+                    <ul className="pitch-price-list">
+                      <li>1 India line + Web Voice</li>
+                      <li>Up to 1,000 calls (2,500 min/mo)</li>
+                      <li>Our COGS at cap: <strong>₹3,927</strong> (51% margin)</li>
+                    </ul>
+                    <div className="pitch-price-meta">Setup: ₹10,000 · Overage: ₹2.50/min (54% margin)</div>
+                  </div>
+                  <div className="pitch-price-card is-featured">
+                    <span className="pitch-card-tag">Recommended Quote</span>
+                    <h4 style={{ margin: 0 }}>Hospital Growth</h4>
+                    <div className="pitch-price-num">₹19,999 <span>/ mo + GST</span></div>
+                    <ul className="pitch-price-list">
+                      <li>Up to 3 lines · 3,000 calls (7,500 min)</li>
+                      <li>All 4 flows + Razorpay + OTP + Staff UI</li>
+                      <li>Our COGS @ 2k calls: <strong>₹6,787</strong> (66% margin)</li>
+                    </ul>
+                    <div className="pitch-price-meta">Setup: ₹25,000 · Overage: ₹2.00/min (43% margin)</div>
+                  </div>
+                  <div className="pitch-price-card">
+                    <span className="pitch-card-tag">Chains &amp; Multi-Dept</span>
+                    <h4 style={{ margin: 0 }}>Enterprise</h4>
+                    <div className="pitch-price-num">₹49,999+ <span>/ mo + GST</span></div>
+                    <ul className="pitch-price-list">
+                      <li>Dedicated Atlas M10 cluster &amp; SLA</li>
+                      <li>HIS/EMR sync, RBAC &amp; DPDP policy</li>
+                      <li>Target gross margin: <strong>55%+</strong></li>
+                    </ul>
+                    <div className="pitch-price-meta">Setup: ₹75,000+ · Custom volume</div>
+                  </div>
                 </div>
-                <div className="pitch-grid-2">
-                  <div className="pitch-card">
-                    <span className="pitch-card-tag">Existing · EMR &amp; Discovery</span>
-                    <h4>Practo, Eka Care, HealthPlix</h4>
-                    <p>Strong for app discovery, prescriptions &amp; doctor-side AI scribes—not built as a 24×7 Hinglish inbound phone receptionist across OPD, 16 blood tests, beds &amp; ambulance.</p>
-                  </div>
-                  <div className="pitch-card">
-                    <span className="pitch-card-tag">Existing · Enterprise Bot Platforms</span>
-                    <h4>Yellow.ai, Haptik, Gnani.ai</h4>
-                    <p>Built for giant metro chains with custom dev cycles &amp; enterprise budgets. Too heavy and slow to deploy for standalone 20–200 bed Tier-2/3 hospitals.</p>
-                  </div>
-                  <div className="pitch-card">
-                    <span className="pitch-card-tag">Existing · Telephony &amp; IVR</span>
-                    <h4>Exotel, Plivo &amp; Keypad IVRs</h4>
-                    <p>Great domestic telecom pipes &amp; rigid menu trees—no symptom-to-doctor matching, spoken-email repair, or payment-linked QR check-in. <em>(We use them as our pipe, not rival.)</em></p>
-                  </div>
-                  <div className="pitch-card">
-                    <span className="pitch-card-tag">Existing · Manual Desk</span>
-                    <h4>In-House 3-Shift Reception</h4>
-                    <p>Handles rare empathy edge cases well, but costs ₹45k–₹54k/mo per single line, misses rush-hour/night calls, and creates unlogged handoffs.</p>
-                  </div>
-                </div>
-                <div className="pitch-table-wrap">
-                  <table className="pitch-table">
-                    <thead>
-                      <tr>
-                        <th>What Hospitals Need</th>
-                        <th>Keypad IVR</th>
-                        <th>EMR Apps</th>
-                        <th>Enterprise AI</th>
-                        <th className="is-vani">Vani</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <td>Live EN / हिन्दी / Hinglish voice</td>
-                        <td>Rigid menus</td>
-                        <td>Text / app-only</td>
-                        <td>Yes (custom)</td>
-                        <td className="is-vani">Out-of-the-box</td>
-                      </tr>
-                      <tr>
-                        <td>Symptom → 1 doctor + 16 blood tests</td>
-                        <td>No</td>
-                        <td>Self-search</td>
-                        <td>Needs build</td>
-                        <td className="is-vani">Pre-built &amp; grounded</td>
-                      </tr>
-                      <tr>
-                        <td>&lt;1 ms 108 guard + OTP lookup gate</td>
-                        <td>No</td>
-                        <td>Partial</td>
-                        <td>Custom rules</td>
-                        <td className="is-vani">Built into core</td>
-                      </tr>
-                      <tr>
-                        <td>10-min hold + live payment + QR pass</td>
-                        <td>No</td>
-                        <td>Partial</td>
-                        <td>Add-on</td>
-                        <td className="is-vani">Included end-to-end</td>
-                      </tr>
-                      <tr>
-                        <td>Tier-2/3 monthly price &amp; launch</td>
-                        <td>₹5k–₹15k</td>
-                        <td>Per-doctor SaaS</td>
-                        <td>High / custom</td>
-                        <td className="is-vani">₹19,999 · days</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <div className="pitch-roi-banner">
+                  <strong>Pricing Formula:</strong> <code>Quote = (Calls × ₹2.86 variable) + ₹1,067 shared infra + 50–66% margin</code> · A 24×7 human desk (3 shifts × ₹15k–₹18k) costs <strong>₹45,000–₹54,000/mo</strong> for 1 caller. <strong>Hospital Growth (₹19,999/mo)</strong> saves <strong>55–63%</strong> and breaks even with <strong>{breakEvenBookings} extra ₹600 bookings/mo</strong>.
                 </div>
                 <p className="pitch-note">
-                  Sources: National Health Authority / PIB India (ABDM HFR 5.47L+ facilities, AB-PMJAY 38,400+ empanelled hospitals, 10.5L+ doctors on HPR) &amp; India Tier-2/3 healthcare expansion reports (16–18% CAGR vs 12–14% metro).
+                  Setup fee covers DB/shift import, lab catalog, DID/DLT onboarding &amp; staff training. Quotes exclude 18% GST (₹19,999 + GST = ₹23,599). Razorpay fee (2% + 18% GST = 2.36%, ₹14.16 on ₹600) is pass-through on the hospital's merchant account.
                 </p>
               </>
             )}
@@ -924,7 +940,7 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
           })}
 
           <div className="pitch-hint" aria-hidden="true">
-            Click any node or press <kbd>1</kbd>–<kbd>7</kbd> · <kbd>←</kbd><kbd>→</kbd> to navigate
+            Click any node or press <kbd>1</kbd>–<kbd>8</kbd> · <kbd>←</kbd><kbd>→</kbd> to navigate
           </div>
         </div>
       </main>
@@ -941,7 +957,7 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
             <div className="pitch-modal-top">
               <div>
                 <span className="pitch-modal-kicker">
-                  <span>{activeNode.num} / 07</span>
+                  <span>{activeNode.num} / 08</span>
                   <span>·</span>
                   <span>{activeNode.label}</span>
                 </span>
@@ -993,7 +1009,7 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
             />
           ))}
         </div>
-        <span className="pitch-dock-count">{activeNode ? `${activeNode.num} / 07` : 'HUB'}</span>
+        <span className="pitch-dock-count">{activeNode ? `${activeNode.num} / 08` : 'HUB'}</span>
         <button
           type="button"
           className={`pitch-dock-pill ${autoTour ? 'is-playing' : ''}`}
