@@ -103,7 +103,11 @@ def control(c, sid, d, q, lang, info):
         return (None,q)
     if re.fullmatch(r'(can i|may i|i want to|please)?\s*(book|reserve)( it)?',q) or new == service and q in ('book a bed','book an appointment'):
         return say('Yes. '+prompt(d,lang),'हाँ। '+prompt(d,lang))
-    if re.search(r'\b(change|correct|actually|instead|i meant|make it|sorry)\b', q) and d.get('action','book')=='book':
+    if re.search(r'\b(change|correct|actually|instead|i meant|make it|sorry|update|edit)\b', q) and d.get('action','book')=='book':
+        # Let services.route handle in-place single-field edits during confirm
+        # without losing the review step or resetting other captured fields.
+        if service!='Bed' and d.get('step')=='confirm':
+            return (d,q)
         if service=='Bed' and any(re.search(r'\b'+k.lower()+r'\b',q) for k in booking.KINDS):
             return (d,'change bed to '+q)
         if 'name' in q and 'name' in d:

@@ -33,39 +33,124 @@ def confirmed(text):
         text.lower().strip(' .!?।,')))
 
 
+_KNOWN_DOMAINS = (
+    r'gmail|googlemail|yahoo|outlook|hotmail|icloud|protonmail|proton|'
+    r'rediffmail|rediff|ymail|live|msn|aol|zoho|gmx|mail|example'
+)
+_COMMON_TLDS = r'com|in|org|net|co\.in|co\.uk|edu|gov|io|me|info'
+
+
+def _normalize_email_text(text):
+    lowered = text.lower().strip().rstrip('.।,!?')
+    if '@' in lowered:
+        local, domain = lowered.split('@', 1)
+        domain = re.sub(r'\s*(?:\bdot\b|डॉट|\bperiod\b)\s*', '.', domain)
+        domain = re.sub(r'\s+', '', domain)
+        local = re.sub(r'\s*(?:\bdot\b|डॉट|\bperiod\b)\s*', '.', local)
+        local = re.sub(r'\s*\bunderscore\b\s*', '_', local)
+        local = re.sub(r'\s*\b(?:dash|hyphen)\b\s*', '-', local)
+        local = re.sub(r'\s*\bplus\b\s*', '+', local)
+        local = re.sub(r'\s+', '', local)
+        return f'{local}@{domain}'
+    # Spoken "@" variants: "at the rate (of)", "at the red/read/right", "at", "एट",
+    # and common STT misfire "add" when followed by a domain name.
+    lowered = re.sub(r'\s*\bat\s+(?:the\s+)?(?:rate|red|read|right)(?:\s+of)?\s*', '@', lowered)
+    lowered = re.sub(
+        r'\s*\badd\b\s+(?=(?:' + _KNOWN_DOMAINS + r')\b|[a-z0-9-]+\s*(?:\.|dot)\s*(?:' + _COMMON_TLDS + r')\b)',
+        '@', lowered,
+    )
+    lowered = re.sub(r'\s*(?:\bat\b|एट)\s*', '@', lowered)
+    # Missing "at" before a well-known email provider (e.g. "udit gmail.com")
+    if '@' not in lowered:
+        lowered = re.sub(
+            r'\s+(?=(?:' + _KNOWN_DOMAINS + r')(?:\s*(?:\.|dot|\s)\s*(?:' + _COMMON_TLDS + r'))\b)',
+            '@', lowered, count=1,
+        )
+    # Spoken punctuation
+    for word, char in [
+        (r'\bdot\s*co\s*(?:dot\s*)?in\b', '.co.in'),
+        (r'\bdot\s*com\b', '.com'),
+        (r'\bdot\s*in\b', '.in'),
+        (r'\bdot\s*org\b', '.org'),
+        (r'\bdot\s*net\b', '.net'),
+        (r'\bdot\b|\bperiod\b|डॉट', '.'),
+        (r'\bunderscore\b|\bunder\s+score\b', '_'),
+        (r'\b(?:dash|hyphen)\b', '-'),
+        (r'\bplus\b', '+'),
+    ]:
+        lowered = re.sub(r'\s*(?:' + word + r')\s*', char, lowered, flags=re.I)
+    if '@' in lowered:
+        local, domain = lowered.split('@', 1)
+        local = re.sub(r'\s+', '', local)
+        # Missing dot before TLD (e.g. "gmail com" -> "gmail.com")
+        domain = re.sub(r'\b(' + _KNOWN_DOMAINS + r')\s+(co\s+in|' + _COMMON_TLDS + r')\b',
+                        lambda m: m[1] + '.' + re.sub(r'\s+', '.', m[2]), domain)
+        domain = re.sub(r'\s+', '', domain)
+        return f'{local}@{domain}'
+    return lowered
+
+
 def address(text):
     if not isinstance(text,str):return
-    text=text.strip().rstrip('.।,')
+    text=text.strip().rstrip('.।,!?')
     if re.search(r'[\r\n]',text):return
-    text=re.sub(r'^(?:please\s+)?(?:send(?:\s+it)?\s+to|my\s+(?:e-?mail|gmail)(?:\s+address)?\s+is|(?:e-?mail|gmail)(?:\s+address)?\s+is|मेरा\s+ईमेल\s+है)\s+','',text,flags=re.I)
-    lowered=text.lower()
-    if '@' not in text:
-        for word,char in [
-            (r'at\s+the\s+(?:rate|red|read|right)(?:\s+of)?','@'),
-            (r'\bat\b|एट','@'),
-            (r'\bdot\s*com\b','.com'),
-            (r'\bdot\s*in\b','.in'),
-            (r'\bdot\s*org\b','.org'),
-            (r'\bdot\b|डॉट','.'),
-            (r'\bunderscore\b','_'),
-            (r'\b(?:dash|hyphen)\b','-'),
-            (r'\bplus\b','+'),
-        ]:
-            lowered=re.sub(r'\s*(?:'+word+r')\s*',char,lowered,flags=re.I)
-        if '@' in lowered:
-            local,domain=lowered.split('@',1)
-            local=re.sub(r'\s+','',local)
-            domain=re.sub(r'\s+','',domain)
-            text=f'{local}@{domain}'
-        else:
-            text=lowered
-    else:
-        local,domain=text.split('@',1)
-        text=re.sub(r'\s+','',local)+'@'+re.sub(r'\s+','',domain)
-    text=text.lower().strip()
+    text=re.sub(r'^(?:please\s+)?(?:send(?:\s+it)?\s+to|mail(?:\s+me)?\s+at|you\s+can\s+(?:e-?mail|mail)(?:\s+me)?(?:\s+at)?|(?:my|the)\s+(?:e-?mail|gmail|mail)(?:\s+(?:id|address))?(?:\s+is|:)?|(?:e-?mail|gmail|mail)(?:\s+(?:id|address))?(?:\s+is|:)?|मेरा\s+ईमेल\s+है)\s+','',text,flags=re.I)
+    text=_normalize_email_text(text)
+    text=text.lower().strip().rstrip('.')
     if len(text)>254 or '..' in text:return
     if re.fullmatch(r"[a-zA-Z0-9_+%-][a-zA-Z0-9._+%-]{0,63}@(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}",text):
         if '.@' not in text:return text
+
+
+def extract_email(text):
+    """Extract a spoken or typed email address from inside a longer sentence."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    # 1. Exact typed email anywhere in the sentence
+    direct = re.search(
+        r'(?<![\w.+%-])([a-zA-Z0-9_+%-][a-zA-Z0-9._+%-]{0,63}@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63})\b',
+        text,
+    )
+    if direct:
+        hit = address(direct[1])
+        if hit:
+            return hit
+    # 2. Explicit email marker ("my email is ...", "gmail id ...")
+    m = re.search(r'\b(?:my\s+)?(?:e-?mail|gmail|mail)(?:\s+(?:id|address))?(?:\s+is|:)?\s+(.+)', text, re.I)
+    if m:
+        tail = re.split(
+            r'[,;]\s*(?:and\b|my\b|i\s+am\b|i\'m\b|age\b|phone\b|mobile\b|number\b|name\b)|\s+\band\s+(?:my|the|i\s+am|i\'m|age|phone|mobile|number|name)\b|\s+\b(?:my\s+)?(?:phone|mobile|number|age)\s+(?:is\b|\d)',
+            m[1], maxsplit=1, flags=re.I,
+        )[0].strip()
+        tail = re.sub(r'^(?:(?:me )?(?:the |a )?(?:form|link) )?(?:to|at)\s+', '', tail, flags=re.I)
+        hit = address(tail)
+        if hit:
+            return hit
+    # 3. Spoken email without an explicit "email is" marker (e.g. "udit.kumar add yahoo dot co dot in")
+    spoken = re.search(
+        r'([a-z0-9._+%-]+(?:\s+(?:dot|underscore|dash|hyphen|plus|period|[a-z0-9._+%-]+)){0,12}\s+'
+        r'(?:at\s+(?:the\s+)?(?:rate|red|read|right)(?:\s+of)?|at|add|एट)\s+'
+        r'[a-z0-9-]+(?:\s*(?:\.|dot|डॉट)\s*[a-z0-9-]+|\s+(?:' + _COMMON_TLDS + r'))+)',
+        text, re.I,
+    )
+    if spoken:
+        chunk = re.sub(r'^(?:.*?\b(?:is|am|and|it|to|id|email|gmail|mail)\s+)', '', spoken[1].strip(), flags=re.I)
+        hit = address(chunk)
+        if hit:
+            return hit
+        hit = address(spoken[1])
+        if hit:
+            return hit
+    # 4. Missing "at" before a well-known email provider (e.g. "udit gmail.com")
+    bare = re.search(
+        r'\b([a-z0-9][a-z0-9._+%-]{0,63})\s+((?:' + _KNOWN_DOMAINS + r')(?:\s*(?:\.|dot|\s)\s*(?:' + _COMMON_TLDS + r'))+)\b',
+        text, re.I,
+    )
+    if bare and bare[1].lower() not in ('add', 'at', 'to', 'on', 'in', 'is', 'my', 'the', 'an', 'a', 'or', 'and', 'for', 'use', 'via', 'from', 'email', 'mail', 'gmail', 'send'):
+        hit = address(bare[1] + ' ' + bare[2])
+        if hit:
+            return hit
+    return None
 
 
 def _setting(name):

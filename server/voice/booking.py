@@ -281,7 +281,7 @@ def turn(sid,question,previous,lang='en',*,readonly=False,public=False,draft_loa
     if not isinstance(slots,dict):slots={}
     detected=_extract_bed_slots(question)
     detected.update({k:v for k,v in slots.items() if v not in (None,'')})
-    r=process_turn(sid,clean,previous,lang,info,readonly=readonly or public,public=public,slots=detected)
+    r=process_turn(sid,clean,previous,lang,info,readonly=readonly or public,public=public,slots=detected,raw_question=question)
     if r.pop('localized',False):
         r['detour']=True
         return r
@@ -312,7 +312,7 @@ class _DraftOnly:
         return self._c.update(table,*args,**kwargs)
 
 
-def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,public=False,slots=None):
+def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,public=False,slots=None,raw_question=None):
     q=' '.join(question.lower().translate(str.maketrans('','',',!?')).split()).replace('i c u','icu')
     q=re.sub(r'(?<!\d)\.|\.(?!\d)','',q)
     words='zero one two three four five six seven eight nine ten eleven twelve'.split()
@@ -349,7 +349,7 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
         if public and not d and re.search(r'\b(cancel|reschedule|move|postpone)\b',q):
             return result('Please contact reception to change an existing reservation.')
         if not d or 'service' in d:
-            reply=services.route(c,sid,d,q,approved)
+            reply=services.route(c,sid,d,q,approved,raw_text=raw_question or question)
             if reply:return reply
         if d or (re.search(r'\b(book|reserve|need|want|booking)\b',q) and re.search(r'\b(bed|room)\b',q) and not re.search(r"\b(cancel|not|never|don't|dont)\b",q)):
             if not sid: return result('Start a voice call to book a bed.')

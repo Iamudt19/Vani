@@ -234,8 +234,14 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
     clean = normalized.lower().strip(' .!?')
     if (desk.checker.check_sync(question).matched or
             re.search(r'^(?:an? |it.s an? |this is an? )?emergency$|\b(urgent ambulance|ambulance immediately|cannot breathe|chest pain)\b',clean)):
-        return booking.result('For a possible emergency, contact local emergency services immediately. '
-                              'This assistant cannot diagnose, provide emergency treatment or dispatch help.',safety=True)
+        import booking_forms, symptom_match
+        booking_forms.clear(sid)
+        symptom_match.clear_context(sid)
+        try:
+            booking.end(sid)
+        except Exception:
+            pass
+        return booking.result(symptom_match.emergency_reply(lang), safety=True, detectedLang=lang)
     blocked = re.search(r'\b(add|update|set|change).{0,35}(nurse|staff|fee|price|rate)|\b(discharge|admit|cleaned|maintenance)\b', clean)
     private = private_question(clean)
     if blocked or private:
@@ -258,6 +264,24 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
                     if lang == 'en' else f'नमस्ते {caller_name}! केयरप्लस हॉस्पिटल पटना में आपका स्वागत है। मैं आपकी क्या मदद कर सकती हूँ?',
                     topic='hospital', detectedLang=lang,
                 )
+            import symptom_match, booking_forms
+            if not booking_forms.is_active(sid) and symptom_match.is_ambient(clean):
+                return symptom_match.ambient_reply(lang)
+            # If the caller says "yes" OR "ok book for me on Tuesday 10 am" right after
+            # Vani matched a doctor for their symptom, carry that doctor + day/time forward!
+            if not booking_forms.is_active(sid):
+                ctx = symptom_match.get_context(sid)
+                recent_doc = ctx.get('doctor_name') and (time.monotonic() - ctx.get('last_symptom_at', 0) < 900)
+                if recent_doc and clean in ('yes', 'yes please', 'yeah', 'yep', 'sure', 'ok', 'okay', 'please', 'go ahead', 'haan', 'han', 'ji', 'book it', 'yes book it'):
+                    normalized = f"book an appointment with doctor {ctx['doctor_name']}"
+                    question = normalized
+                    clean = normalized
+                elif (recent_doc
+                      and re.search(r'\b(book|schedule|reserve|fix)\b', clean)
+                      and not re.search(r'\b(bed|room|lab|blood test|mri|ct scan|x-?ray|ultrasound|ecg|ambulance|doctor|appointment|slot|consultation)\b', clean)):
+                    normalized = f"book an appointment with doctor {ctx['doctor_name']} {normalized}"
+                    question = normalized
+                    clean = normalized.lower().strip(' .!?')
             # Serve speculative read-only prefetch hits instantaneously (zero DB wait).
             if _safe_prefetchable(clean):
                 pkey = f'{lang}:{clean}'
@@ -294,14 +318,25 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
             r'doctors?|nurses?|beds?|departments?|services?|ambulance|prices?|rates?|fees?|charges?)\b',
             clean,
         )
-        _BOOKING_INTENT = re.search(r'\b(book|reserve|schedule|cancel|reschedule|need to see|want to see|want a|need a)\b', clean)
-        import booking_forms, email_lookup
+        _BOOKING_INTENT = re.search(
+            r'\b(book|reserve|schedule|cancel|reschedule|fix|set\s*up|need to see|want to see|want to visit|want to consult|want a|need a)\b'
+            r'|\bopen\s+(?:an?\s+|the\s+|my\s+)?(?:(?:new|doctor(?:\'s|s)?)\s+)*(?:appointment|slot|consultation|booking)\b',
+            clean,
+        )
+        import booking_forms, email_lookup, symptom_match
         fresh = not draft and booking_forms.new_booking_request(normalized)
         if fresh:
             # A new request supersedes lookup contact, OTP and verified follow-up state.
             email_lookup.clear(sid)
         lookup = not fresh and (email_lookup.is_active(sid) or
                                 (not booking_forms.is_active(sid) and email_lookup.requested(question)))
+        if (not fresh and not lookup and not draft and not rates and not booking_forms.is_active(sid)
+                and not _BOOKING_INTENT and not _INFO_QUERY and not _HOSPITAL_TOPIC
+                and (symptom_match.is_symptom_statement(normalized) or symptom_match.identify_specialty(normalized))):
+            docs = care._cached_rows(c, 'doctors', 60)
+            sym = symptom_match.symptom_reply(sid, docs, normalized, lang)
+            if sym:
+                return sym
         if not fresh and not lookup and not draft and not rates and not booking_forms.is_active(sid) and not _BOOKING_INTENT and (_INFO_QUERY or _HOSPITAL_TOPIC):
             res = care.answer(normalized, previous, readonly=True, connection=c, public=True)
             if str(res.get('reply') or '').startswith('I could not find'):
@@ -332,9 +367,25 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
         active_lookup = email_lookup.route(sid, question, lang) if lookup else None
         form_choice = None if active_lookup else booking_forms.route(sid, normalized if lang!='en' and (fresh or not booking_forms.is_active(sid)) else question, lang)
         continue_voice = bool(form_choice and form_choice.get('_continue_voice'))
+        voice_prefill = (form_choice.get('prefill') or {}) if continue_voice else {}
+        voice_note = ''
         if continue_voice:
-            # Seamlessly continue voice booking using the caller's original request.
+            # Seamlessly continue voice booking using the caller's original request
+            # plus any doctor/symptom/day/time remembered from earlier turns.
             question = form_choice.get('original_query') or question
+            if voice_prefill.get('doctor_name') and voice_prefill['doctor_name'].lower() not in question.lower():
+                question = f"book an appointment with doctor {voice_prefill['doctor_name']}"
+                if voice_prefill.get('preferred_day'):
+                    question += f" on {voice_prefill['preferred_day']}"
+                if voice_prefill.get('preferred_hour') is not None:
+                    hh = int(voice_prefill['preferred_hour'])
+                    mm = round((voice_prefill['preferred_hour'] - hh) * 60)
+                    ampm = 'am' if hh < 12 else 'pm'
+                    h12 = hh % 12 or 12
+                    question += f" at {h12}:{mm:02d} {ampm}"
+                if voice_prefill.get('symptom_label'):
+                    voice_note = (f"Since you mentioned {voice_prefill['symptom_label']}, I'll check Dr. {voice_prefill['doctor_name']}. "
+                                  if lang == 'en' else f"{voice_prefill['symptom_label']} के लिए मैं डॉक्टर {voice_prefill['doctor_name']} के स्लॉट देख रही हूँ। ")
             normalized = language.normalize(question, '') if auto_lang != 'en' else question
             clean = normalized.lower().strip(' .!?')
             form_choice = None
@@ -365,7 +416,13 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
                     pass
             return payment
     if not draft and re.search(r'\b(fever|cough|cold|diagnos|prescrib|medicine should)\b',clean):
-        return booking.result('I cannot diagnose symptoms or recommend treatment. Reception can help arrange a general physician visit. Would you like to book a doctor?')
+        import symptom_match
+        with care.connect(readonly=True) as c_sym:
+            docs = care._cached_rows(c_sym, 'doctors', 60)
+        sym = symptom_match.symptom_reply(sid, docs, normalized, lang)
+        if sym:
+            return sym
+        return booking.result("I can't diagnose symptoms or recommend treatment, but reception can gladly help arrange a general physician visit. Would you like to book a doctor?")
     sms_ready = sms_configured()
     if not demo and not sms_ready:
         # Availability and directory questions remain usable; never silently use
@@ -393,6 +450,8 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
         result = booking.turn(sid, question, previous, lang, readonly=True, draft_loaded=True, draft_row=draft)
         if not demo:
             delivery.notify(sid, result, lang, async_send=async_otp)
+    if locals().get('voice_note') and result and result.get('reply'):
+        result['reply'] = voice_note + result['reply']
     # Context-aware Gemini NLU fallback: handles natural paraphrases, indirect
     # answers, and side questions mid-booking without forcing scripted keywords.
     reply_text = str((result or {}).get('reply') or '')
@@ -447,6 +506,8 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
     # Preserve booking identity in the existing payment ownership table. Do not
     # trigger optional email/SMS automatically from desk.record here.
     if ref:
+        import symptom_match
+        symptom_match.clear_context(sid)
         # subscribe owns its transaction; avoid nesting it in this one.
         def prepare_payment(c):
             active = services.existing(c, ref)

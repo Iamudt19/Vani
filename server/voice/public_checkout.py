@@ -42,9 +42,33 @@ def handle(sid, question, lang, mailbox):
             c.update('booking_calls',{'state':json.dumps(draft)},{'session':sid})
             return booking.result(text,step=step,service='Payment',**fields)
 
+        if stage=='confirm':
+            # Allow single-field edits (name, age, email, mobile, time) directly on confirm!
+            edit = services._apply_confirm_edit(c, draft, question, value, booking.stamp()) if 'service' in draft else None
+            if edit:
+                action_kind, msg = edit
+                if action_kind == 'verify':
+                    code = delivery.issue(c, sid, draft)
+                    draft.update(step='mobile' if not code else 'otp', prompt=msg)
+                    c.update('booking_calls', {'state': json.dumps(draft)}, {'session': sid})
+                    return booking.result(msg + ('Wait before retrying.' if not code else 'Please enter the six-digit verification code.'),
+                                          step=draft['step'], service=draft.get('service', 'Doctor'))
+                if action_kind == 'review':
+                    head = services._details_summary(draft) or draft.get('name', '')
+                    text = (f"{msg}{head}. {draft.get('label', '')}, {services.when(draft['start'])}. "
+                            f"Estimated charge {draft.get('fee', '')} rupees. Say confirm to proceed, tell me any detail to change, or say stop.")
+                    return ask('confirm', text, emailPreview=draft.get('email'))
+                return ask('confirm', msg)
         if stage=='confirm' and not (yes or counter or online_choice):
             return ask('confirm',draft.get('prompt','Confirm the details to continue or say cancel.'))
         if stage=='confirm' or value in ('change email','edit email','no'):
+            if stage == 'confirm' and draft.get('email') and value not in ('change email', 'edit email', 'no'):
+                draft['counter'] = counter
+                return ask(
+                    'email-confirm',
+                    payment_email.confirm_prompt(draft['email'], lang) + ' Say yes to send the payment link there, or give a different email.',
+                    emailPreview=draft['email'],
+                )
             draft.pop('email',None)
             draft['counter']=counter
             return ask('email','What email address should receive your payment link or counter confirmation? You can say it like name at gmail dot com, or type it.' if lang=='en' else 'पेमेंट लिंक या बुकिंग की पुष्टि के लिए ईमेल बोलें या टाइप करें।')

@@ -194,7 +194,188 @@ def apply(c,d):
         waitlist.release(c,service,old['resource'],old['original'],key)
     return key
 
-def route(c,sid,d,q,approved=None):
+def _extract_patient_details(raw_text: str, q: str) -> dict:
+    """Extract name, age, 10-digit mobile, and email in any order/format."""
+    import payment_email, language
+    text = str(raw_text or q or '').strip()
+    low = text.lower()
+    out: dict = {}
+
+    # 1. Email (handles typed, "at the rate", "add gmail.com", "gmail com", etc.)
+    email = payment_email.extract_email(text)
+    if email:
+        out['email'] = email
+
+    # 2. 10-digit Indian mobile number (even spaced or with +91 / dashes)
+    mob_match = re.search(r'(?:\+?91[\s-]*)?([6-9](?:[\s-]*\d){9})(?!\d)', text)
+    if mob_match:
+        digits = re.sub(r'\D', '', mob_match[1])
+        if re.fullmatch(r'[6-9]\d{9}', digits):
+            out['mobile'] = digits
+
+    # 3. Age ("22 years old", "I'm 22", "age is 22", "twenty two years old", "22 yrs")
+    age_match = re.search(
+        r"\b(?:(?:my\s+|his\s+|her\s+|patient(?:'s|s)?\s+)?age(?:\s+is|:)?\s*(\d{1,3})"
+        r"|(\d{1,3})\s*(?:years?|yrs?)(?:\s*old)?"
+        r"|(?:i\s+am|i'm|im|he\s+is|she\s+is|patient\s+is)\s+(\d{1,3})(?=\s*(?:,|and\b|years?|yrs?|old\b|$)))\b",
+        low,
+    )
+    if age_match:
+        val = int(age_match[1] or age_match[2] or age_match[3])
+        if 0 <= val <= 120:
+            out['age'] = val
+    else:
+        wm = re.search(
+            r"\b(?:(?:my\s+)?age(?:\s+is)?\s+|i\s+am\s+|i'm\s+)([a-z]+(?:[ -][a-z]+)?)\s*(?:years?|yrs?)(?:\s*old)?\b",
+            low,
+        )
+        if wm:
+            val = language.number(wm[1])
+            if val is not None and 0 <= val <= 120:
+                out['age'] = val
+
+    # 4. Name (handles "my name is Udit", "I am Udit", "this is Udit", "patient Udit Kumar",
+    #    "Udit, 22 years old...", or standalone "Test Patient")
+    name_markers = re.search(
+        r"\b(?:my\s+(?:full\s+)?name\s+(?:is|:)|patient(?:'s|s)?\s+(?:full\s+)?name\s+(?:is|:)|"
+        r"(?:full\s+)?name\s+(?:is|:)|this\s+is|for\s+patient|call\s+me)\s+"
+        r"([a-z\u0900-\u097f\u0c80-\u0ce3][a-z\u0900-\u097f\u0c80-\u0ce3 '-]{1,50})",
+        text, re.I,
+    )
+    if not name_markers:
+        name_markers = re.search(
+            r"\b(?:i\s+am|i'm|im)\s+([a-z\u0900-\u097f\u0c80-\u0ce3][a-z\u0900-\u097f\u0c80-\u0ce3 '-]{1,40})",
+            text, re.I,
+        )
+    cand = ''
+    if name_markers:
+        raw_name = name_markers[1]
+        cand = re.split(
+            r"[,;]|(?:\s+\b(?:and|my|his|her|age|aged|old|years?|yrs?|phone|mobile|number|contact|"
+            r"email|e-?mail|gmail|mail|i|i'm|im|am|is|at|add|booking|book|for|from|on|in|with|\d)\b)",
+            raw_name, maxsplit=1, flags=re.I,
+        )[0].strip(" '-")
+    else:
+        # Check compact prefix before age/phone/email ("Udit, 22, 9876543210, udit@gmail.com")
+        prefix = re.split(
+            r"[,;]|\s+(?=(?:age|aged|phone|mobile|number|email|e-?mail|gmail|mail|my\b|i'm\b|i\s+am\b|\d))",
+            text, maxsplit=1, flags=re.I,
+        )[0].strip(" '-")
+        if (prefix and '@' not in prefix
+                and not re.search(r'\b(yes|no|ok|okay|confirm|cancel|stop|here|email|gmail|mail|phone|mobile|number|age|add|dot|at|change|update|edit|actually)\b', prefix, re.I)
+                and re.fullmatch(r"[a-z\u0900-\u097f\u0c80-\u0ce3][a-z\u0900-\u097f\u0c80-\u0ce3 '-]{1,48}", prefix, re.I)):
+            cand = prefix
+    if cand and 2 <= len(cand) <= 60 and cand.lower() not in (
+        'here', 'looking', 'trying', 'calling', 'booking', 'a', 'the', 'yes', 'confirm',
+        'okay', 'ok', 'sure', 'fine', 'good', 'great', 'male', 'female', 'years', 'old',
+        'add', 'special', 'email', 'gmail', 'mail', 'patient', 'my', 'me',
+    ):
+        out['name'] = cand.title()
+    return out
+
+
+def _apply_confirm_edit(c, d, raw_text: str, q: str, now: int):
+    """Apply a single-field edit during confirm without restarting the booking."""
+    import payment_email, language
+    text = str(raw_text or q or '').strip()
+    low = text.lower()
+    is_edit = bool(re.search(
+        r'\b(change|update|edit|correct|fix|replace|actually|instead|i\s+meant|make\s+it|wrong)\b|'
+        r'\b(?:my\s+)?(?:name|age|email|e-?mail|gmail|phone|mobile|number|time|date|slot|day)\s+(?:is|should\s+be|to)\b',
+        low,
+    ))
+    if not is_edit:
+        return None
+    changed = []
+    # Email edit
+    if re.search(r'\b(e-?mail|gmail|mail)\b|@', low):
+        email = payment_email.extract_email(text)
+        if email:
+            d['email'] = email
+            changed.append(f'email to {email}')
+        else:
+            return ('prompt', 'Please say or type the new email address, like name@gmail.com.')
+    # Name edit
+    if re.search(r'\bname\b', low):
+        m = re.search(
+            r"\bname\s+(?:is|to|should\s+be|:|as)\s+([a-z\u0900-\u097f\u0c80-\u0ce3][a-z\u0900-\u097f\u0c80-\u0ce3 '-]{1,50})",
+            text, re.I,
+        )
+        if m:
+            val = re.split(r"[,;]|(?:\s+\b(?:and|my|age|phone|mobile|email|gmail)\b)", m[1], maxsplit=1, flags=re.I)[0].strip(" '-")
+            if 2 <= len(val) <= 60:
+                d['name'] = val.title()
+                changed.append(f"name to {d['name']}")
+    # Age edit
+    if re.search(r'\bage\b|\byears?\s*old\b|\byrs?\b', low):
+        am = re.search(r'\b(\d{1,3})\b', low)
+        age_val = int(am[1]) if am else None
+        if age_val is None:
+            wm = re.search(r'\b(?:to|is|be)\s+([a-z]+(?:[ -][a-z]+)?)\b', low)
+            if wm:
+                age_val = language.number(wm[1])
+        if age_val is not None and 0 <= age_val <= 120:
+            d['age'] = age_val
+            changed.append(f'age to {age_val}')
+        else:
+            return ('prompt', 'Please say a valid age between 0 and 120.')
+    # Mobile edit -> requires fresh OTP verification
+    if re.search(r'\b(phone|mobile|number)\b', low):
+        mm = re.search(r'(?:\+?91[\s-]*)?([6-9](?:[\s-]*\d){9})(?!\d)', text)
+        if mm:
+            digits = re.sub(r'\D', '', mm[1])
+            if re.fullmatch(r'[6-9]\d{9}', digits):
+                d['mobile'] = digits
+                return ('verify', f"Updated mobile to ending in {digits[-4:]}. ")
+        return ('prompt', 'Please share a valid 10-digit mobile number.')
+    # Time / day edit
+    if re.search(r'\b(time|slot|date|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|am|pm)\b', low):
+        import booking
+        new_t = booking.parse_arrival(q)
+        if new_t and new_t > now and available(c, d, new_t):
+            d['start'] = new_t
+            changed.append(f'time to {when(new_t)}')
+        else:
+            return ('prompt', 'That slot is unavailable. Your previous slot is kept — give another day and time, or say confirm.')
+    if changed:
+        return ('review', 'Updated ' + ', '.join(changed) + '. ')
+    return None
+
+
+def _is_slot_acceptance(q: str) -> bool:
+    """Match natural spoken acceptances of an offered slot."""
+    low = (q or '').lower().strip(' .!?।')
+    if not low:
+        return False
+    if re.search(r'\b(no|not|nope|different|another|other|later|earlier|change|cancel|stop|never\s*mind|don\'?t)\b|नहीं', low):
+        return False
+    if care.date_for(low) or care.hour(low) is not None:
+        return False
+    if low in ('yes', 'yes please', 'ok', 'okay', 'sure', 'fine', 'next available', 'confirm', 'हाँ', 'ठीक है'):
+        return True
+    return bool(re.search(
+        r'\b(book\s+(?:me\s+)?(?:that|it|this)(?:\s+(?:one|slot|time|for\s+that\s+day|for\s+then))?|'
+        r'that\s+(?:day|time|slot)(?:\s+(?:is\s+fine|works|sounds\s+good))?|'
+        r'(?:sounds?|looks?)\s+good|works\s+for\s+me|go\s+ahead|yes\s+(?:book|please|sure|confirm|that)|'
+        r'ok(?:ay)?\s+(?:book|sure|yes|fine|great)|take\s+(?:it|that)|lock\s+(?:it|that))\b',
+        low,
+    ))
+
+
+def _details_summary(d: dict) -> str:
+    bits = []
+    if d.get('name'):
+        bits.append(d['name'])
+    if d.get('age') is not None:
+        bits.append(f"age {d['age']}")
+    if d.get('mobile'):
+        bits.append(f"mobile ending {d['mobile'][-4:]}")
+    if d.get('email'):
+        bits.append(f"email {d['email']}")
+    return ', '.join(bits)
+
+
+def route(c, sid, d, q, approved=None, raw_text=None):
     import booking
     now=booking.stamp()
     if not d:
@@ -207,7 +388,10 @@ def route(c,sid,d,q,approved=None):
             d=dict(service='Lab',action='book',step='test')
         elif 'ambulance' in q and re.search('need|want|book|reserve|schedule|send|emergency|urgent|call|arrange',q):
             d=dict(service='Ambulance',action='book',step='purpose')
-        elif ('appointment' in q or identify(c,q) or 'doctor' in q) and re.search(r'\b(book|schedule|reserve|see|meet|need|want)\b',q) and not re.match('when|who|how',q):
+        elif (('appointment' in q or identify(c,q) or 'doctor' in q) and
+              (re.search(r'\b(book|schedule|reserve|see|meet|visit|consult|need|want|fix|set\s*up|get|take)\b',q) or
+               re.search(r'\bopen\s+(?:an?\s+|the\s+|my\s+)?(?:(?:new|doctor(?:\'s|s)?)\s+)*(?:appointment|slot|consultation|booking)\b',q)) and
+              not re.match('when|who|how',q)):
             d=dict(service='Doctor',action='book',step='doctor')
         else:return None
         if not sid:return booking.result('Start a voice call first.')
@@ -228,11 +412,13 @@ def route(c,sid,d,q,approved=None):
         code=delivery.issue(c,sid,d)
         if not code:return ask('mobile','Wait before retrying.',limited=True)
         return ask('otp','Please enter the six-digit code shown in the caller panel.',otp=code)
-    def review():
-        if d['action']=='cancel':text=f"Cancel {d['key']} for {when(d['original'])}?"
+    def review(prefix=''):
+        if d['action']=='cancel':
+            text=f"Cancel {d['key']} for {when(d['original'])}?"
         else:
-            text=f"{d.get('key',d.get('name',''))}. {d['label']}, {when(d['start'])}. Estimated charge {d['fee']} rupees."
-        return ask('confirm',text+' Say confirm to proceed or stop to leave things unchanged.',verified=True)
+            head = d.get('key') or _details_summary(d) or d.get('name','')
+            text=f"{prefix}{head}. {d['label']}, {when(d['start'])}. Estimated charge {d['fee']} rupees."
+        return ask('confirm',text+' Say confirm to proceed, tell me any detail to change, or say stop.',verified=True)
     def times(prefix=''):
         if d['service'] in ('Doctor','Lab'):
             candidate=next_slot(c,d,now)
@@ -280,7 +466,12 @@ def route(c,sid,d,q,approved=None):
         step='time'
     if step=='doctor':
         doc=identify(c,q)
-        if not doc:return ask(step,'Which doctor or specialty? For example, Doctor Sharma or a heart specialist.')
+        if not doc:
+            docs_all = c.select('doctors', ['name','specialty'], order=[('id',1)]).fetchall()
+            if docs_all:
+                examples = ', '.join(f"Dr. {n} ({s})" for n, s in docs_all[:3])
+                return ask(step, f'Which doctor or specialty would you like to see? For example, {examples}.')
+            return ask(step,'Which doctor or specialty? For example, Doctor Sharma or a heart specialist.')
         d.update(resource=doc[0],fee=doc[6])
         if d.get('preferred_day') and not care.date_for(q):q+=' '+d['preferred_day']
         if not booking.parse_arrival(q) and not care.date_for(q):return times()
@@ -292,7 +483,7 @@ def route(c,sid,d,q,approved=None):
             q=d['preferred_day']+' '+q
         if d.get('pickup_day') and not care.date_for(q) and care.hour(q)!=None and not re.search(r'\d{4}-\d{2}-\d{2}',q):
             q=d['pickup_day']+' '+q
-        t=d.pop('requested_time',None) if q=='requested' else d.get('offer') if q in ('yes','yes please','ok','okay','next available') else booking.parse_arrival(q)
+        t=d.pop('requested_time',None) if q=='requested' else d.get('offer') if _is_slot_acceptance(q) else booking.parse_arrival(q)
         if not t and d['service'] in ('Doctor','Lab') and care.date_for(q) and care.hour(q) is None:
             day=care.date_for(q)
             first=next_slot(c,d,max(now,epoch(str(day),'00:00')-1))
@@ -302,17 +493,49 @@ def route(c,sid,d,q,approved=None):
         if not t or t<=now or not available(c,d,t):return times('Unavailable. ')
         d['start']=t
         if d['action']=='reschedule':return review()
-        return ask('name',f"{d['label']} at {when(t)}. What is the patient's full name?")
+        return ask(
+            'name',
+            f"{d['label']} at {when(t)}. Please share the patient's full name, age, 10-digit mobile number, and email address — you can give them all at once or one by one.",
+        )
     if step=='name':
-        name=re.sub(r"^(?:my name is|patient name is|the patient is|i am) ",'',q)
-        if not re.fullmatch(r"[a-zऀ-ॿಅ-ೣ][a-zऀ-ॿಅ-ೣ '-]{1,59}",name):return ask(step,'Please repeat the patient name.')
-        d['name']=name.title()
-        return ask('mobile','What’s your 10-digit mobile number?')
+        extracted = _extract_patient_details(raw_text or q, q)
+        if not extracted:
+            return ask(step, "Please share the patient's full name, age, 10-digit mobile number, and email address.")
+        if extracted.get('name'):
+            d['name'] = extracted['name']
+        if extracted.get('age') is not None:
+            d['age'] = extracted['age']
+        if extracted.get('email'):
+            d['email'] = extracted['email']
+        if extracted.get('mobile'):
+            d['mobile'] = extracted['mobile']
+        if not d.get('name'):
+            notes = _details_summary(d)
+            return ask('name', (f"Got it ({notes}). " if notes else '') + "What is the patient's full name?")
+        if not d.get('mobile'):
+            extra = []
+            if d.get('age') is not None:
+                extra.append(f"age {d['age']}")
+            if d.get('email'):
+                extra.append(f"email {d['email']}")
+            ack = f"Got it — {d['name']}" + (f" ({', '.join(extra)})" if extra else '') + '. '
+            return ask('mobile', ack + "What’s your 10-digit mobile number?")
+        return verify()
     if step=='mobile':
-        number=re.sub(r'\D','',q)
-        if not re.fullmatch(r'(?:91)?[6-9]\d{9}',number) or (d.get('key') and number[-10:]!=d.get('mobile',number[-10:])):
-            return ask(step,'Number not accepted. Please repeat it or say stop.')
-        d['mobile']=number[-10:]
+        extracted = _extract_patient_details(raw_text or q, q)
+        # Allow callers to share/fix email, name, or age while on the mobile step!
+        if extracted.get('email'):
+            d['email'] = extracted['email']
+        if extracted.get('age') is not None and d.get('age') is None:
+            d['age'] = extracted['age']
+        if extracted.get('name') and not d.get('name'):
+            d['name'] = extracted['name']
+        number = extracted.get('mobile') or re.sub(r'\D', '', q)
+        if not re.fullmatch(r'(?:91)?[6-9]\d{9}', number) or (d.get('key') and number[-10:] != d.get('mobile', number[-10:])):
+            if extracted.get('email'):
+                return ask(step, f"Got your email ({extracted['email']}). I still need your 10-digit mobile number to send the verification code.")
+            return ask(step, 'Number not accepted. Please share a valid 10-digit mobile number, or say stop.')
+        d['mobile'] = number[-10:]
         return verify()
     if step=='otp':
         accepted=delivery.check(c,sid,d,q,approved)
@@ -328,6 +551,17 @@ def route(c,sid,d,q,approved=None):
             return response
         return review()
     if step=='confirm':
+        edit = _apply_confirm_edit(c, d, raw_text or q, q, now)
+        if edit:
+            action_kind, msg = edit
+            if action_kind == 'verify':
+                code = delivery.issue(c, sid, d)
+                if not code:
+                    return ask('mobile', msg + 'Wait before retrying.', limited=True)
+                return ask('otp', msg + 'Please enter the six-digit code shown in the caller panel.', otp=code)
+            if action_kind == 'review':
+                return review(msg)
+            return ask('confirm', msg)
         if q not in ('yes','confirm','yes confirm','yes please','yes confirm it','confirm it'):return review()
         if delivery.real(c,sid) and not delivery.verified(c,sid,d['mobile']):
             return ask('mobile','Please verify your mobile again.')

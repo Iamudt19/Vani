@@ -38,7 +38,8 @@ _ephemeral_secret = secrets.token_bytes(32)
 _REQ_RE = re.compile(r'\b(?:req|r\s*e\s*q)\s*-?\s*((?:\d\s*){4,5})\b', re.I)
 _REF_RE = re.compile(r'\b(van|trip|lab|a)\s*-?\s*(\d[\d\s]{0,6})', re.I)
 _BOOK_TRIGGER = re.compile(
-    r'\b(book|reserve|schedule|arrange|want a|need a|make a)\b.*\b(bed|room|doctor|appointment|lab|blood test|cbc|mri|ct scan|x-?ray|ultrasound|ecg|ambulance)\b',
+    r'\b(book|reserve|schedule|arrange|fix|set\s*up|want a|need a|make a|get a|take a)\b.*\b(bed|room|doctor|doctors|appointment|slot|consultation|lab|blood test|cbc|mri|ct scan|x-?ray|ultrasound|ecg|ambulance)\b'
+    r'|\bopen\s+(?:an?\s+|the\s+|my\s+)?(?:(?:new|doctor(?:\'s|s)?)\s+)*(?:appointment|slot|consultation|booking)\b',
     re.I,
 )
 
@@ -46,11 +47,12 @@ _BOOK_TRIGGER = re.compile(
 def new_booking_request(text: str) -> bool:
     """Recognize a fresh reservation, including Hindi's service-first word order."""
     q = text.lower().strip(' .!?।')
-    if re.search(r"\b(?:schedule (?:of|for)|don['\u2019]?t|do not|not|never|reschedule|cancel|already booked|existing booking|booking (?:id|number|status))\b", q):
+    if re.search(r"\b(?:schedule (?:of|for)|opening\s+hours?|when\s+(?:is|are|does|do)\b.*\bopen\b|don['\u2019]?t|do not|not|never|reschedule|cancel|already booked|existing booking|booking (?:id|number|status))\b", q):
         return False
     return bool(_BOOK_TRIGGER.search(q) or re.search(
         r'\b(?:bed|room|appointment|doctor|ambulance|lab test|blood test)\s+(?:book|want|reserve|chahiye)\b'
-        r'|\b(?:want|need|make|schedule)\s+an?\s+(?:new\s+)?(?:appointment|bed|room|doctor|ambulance|lab test)\b'
+        r'|\b(?:want|need|make|schedule|open|fix|set\s*up|get|take)\s+(?:an?\s+)?(?:new\s+)?(?:appointment|bed|room|doctor|ambulance|lab test)\b'
+        r'|\b(?:want|need)\s+to\s+(?:see|visit|consult)\s+(?:a\s+|the\s+)?(?:doctor|specialist)\b'
         r'|\b(?:new|another)\s+(?:appointment|bed|doctor appointment|bed booking)\b', q))
 
 
@@ -154,7 +156,8 @@ def is_active(sid: str) -> bool:
 _LAST_REQ: dict[str, str] = {}
 
 
-def _detect_service_and_prefill(question: str) -> tuple[str, dict]:
+def _detect_service_and_prefill(question: str, sid: str | None = None) -> tuple[str, dict]:
+    import symptom_match
     q = question.lower()
     prefill: dict = {}
     slots = booking._extract_bed_slots(q)
@@ -171,10 +174,26 @@ def _detect_service_and_prefill(question: str) -> tuple[str, dict]:
         if test:
             prefill['test'] = test
         return 'Lab', prefill
-    if re.search(r'\b(doctor|appointment|opd|physician|cardiolog|neurolog|pediatric|ortho)\b', q):
+    if re.search(r'\b(doctor|doctors|appointment|slot|consultation|opd|physician|cardiolog|neurolog|pediatric|ortho)\b', q):
         with care.connect(readonly=True) as c:
-            doctor=services.identify(c,q)
-            if doctor:prefill['doctor']=doctor[0]
+            doctor = services.identify(c, q)
+            if doctor:
+                prefill['doctor'] = doctor[0]
+                prefill['doctor_name'] = doctor[1]
+            elif sid:
+                ctx = symptom_match.get_context(sid)
+                if ctx.get('doctor_id'):
+                    prefill['doctor'] = ctx['doctor_id']
+                    prefill['doctor_name'] = ctx.get('doctor_name')
+                    prefill['symptom_label'] = ctx.get('symptom_label')
+        day = care.date_for(q)
+        if day:
+            prefill['preferred_day'] = str(day)
+        h = care.hour(q)
+        if h is not None:
+            prefill['preferred_hour'] = h
+        if slots.get('arrival'):
+            prefill['arrival'] = dt.datetime.fromtimestamp(slots['arrival'], care.now().tzinfo).strftime('%Y-%m-%dT%H:%M')
         return 'Doctor', prefill
     if slots.get('kind'):
         prefill['kind'] = slots['kind']
@@ -222,23 +241,7 @@ _EMAIL_MARKER_RE = re.compile(
 
 def _extract_inline_email(text: str) -> str | None:
     """Extract an email address embedded inside a longer natural sentence."""
-    if not text:
-        return None
-    if re.match(r'^(?:[a-z0-9]\s+){2,}',text,re.I):
-        return payment_email.address(text)
-    # Match a typed address before normalizing speech so command words never
-    # become part of the local address.
-    direct = re.search(r'(?<![\w.+%-])([a-zA-Z0-9_+%-][a-zA-Z0-9._+%-]{0,63}@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63})\b',text)
-    if direct:
-        return payment_email.address(direct[1])
-    m = _EMAIL_MARKER_RE.search(text)
-    if m:
-        tail = re.split(r'\b(?:and\s+(?:my|the)|phone|mobile|number|age|for\s+\d|book|please)\b|,', m[1], maxsplit=1)[0].strip()
-        tail = re.sub(r'^(?:(?:me )?(?:the |a )?(?:form|link) )?(?:to|at) ', '', tail, flags=re.I)
-        addr = payment_email.address(tail)
-        if addr:
-            return addr
-    return None
+    return payment_email.extract_email(text)
 
 
 def create_and_email(email: str, service: str, prefill: dict) -> dict:
@@ -362,15 +365,26 @@ def lookup_status(raw_id: str, lang: str = 'en') -> dict:
     )
 
 
-def choice_prompt(en,service):
+def choice_prompt(en, service, prefill=None):
     subject = {'Doctor': ('a doctor’s appointment', 'डॉक्टर का अपॉइंटमेंट'),
                'Bed': ('a bed', 'बेड'), 'Lab': ('a lab test', 'लैब टेस्ट'),
                'Ambulance': ('an ambulance', 'एम्बुलेंस')}.get(service)
-    intro = '' if not subject else (f'Let’s book {subject[0]}. ' if en else f'चलिए {subject[1]} बुक करते हैं। ')
+    if service == 'Doctor' and prefill and prefill.get('doctor_name') and prefill.get('symptom_label'):
+        intro = (
+            f"Let’s book a doctor’s appointment — since you mentioned {prefill['symptom_label']}, "
+            f"I can check Dr. {prefill['doctor_name']} for you. "
+            if en else
+            f"चलिए डॉक्टर का अपॉइंटमेंट बुक करते हैं — {prefill['symptom_label']} के लिए हम डॉक्टर {prefill['doctor_name']} को देख सकते हैं। "
+        )
+    elif service == 'Doctor' and prefill and prefill.get('doctor_name'):
+        intro = (f"Let’s book an appointment with Dr. {prefill['doctor_name']}. "
+                 if en else f"चलिए डॉक्टर {prefill['doctor_name']} का अपॉइंटमेंट बुक करते हैं। ")
+    else:
+        intro = '' if not subject else (f'Let’s book {subject[0]}. ' if en else f'चलिए {subject[1]} बुक करते हैं। ')
     return booking.result(
         intro + ('Would you like to give me the details here, or should I email you a form to fill out?'
                  if en else 'आप यहीं जानकारी देना चाहेंगे या मैं आपको ईमेल पर फॉर्म भेजूँ?'),
-        step='choose-mode',service=service)
+        step='choose-mode', service=service)
 
 
 def route(sid: str, question: str, lang: str = 'en') -> dict | None:
@@ -429,9 +443,37 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                 )
             if _VOICE_CHOICE_RE.search(low) or low in ('first','first option','tell you','on call'):
                 orig = state.get('original_query', '')
+                pf = dict(state.get('prefill') or {})
                 clear(sid)
-                return {'_continue_voice': True, 'original_query': orig}
-            return choice_prompt(en,state['service'])
+                return {'_continue_voice': True, 'original_query': orig, 'prefill': pf}
+            # Don't trap callers in choose_mode when they describe a symptom or make ambient noise.
+            import symptom_match
+            if symptom_match.is_ambient(clean):
+                out = symptom_match.ambient_reply(lang)
+                out['reply'] += (' Whenever you are ready to book, let me know if you want to give details here or by email.'
+                                 if en else ' जब तैयार हों, बताएं कि यहीं जानकारी देनी है या ईमेल फॉर्म चाहिए।')
+                out.update(step='choose-mode', service=state['service'])
+                return out
+            if symptom_match.is_symptom_statement(clean) or symptom_match.identify_specialty(clean):
+                with care.connect(readonly=True) as c_sym:
+                    docs = care._cached_rows(c_sym, 'doctors', 60)
+                follow = ('When you are ready, would you like to give me the details here, or should I email you a form?'
+                          if en else 'जब तैयार हों, क्या आप यहीं विवरण देंगे या ईमेल पर फॉर्म भेजूँ?')
+                sym = symptom_match.symptom_reply(sid, docs, clean, lang, extra_hint=follow)
+                if sym:
+                    if sym.get('suggestedDoctor'):
+                        matched_doc = next((d for d in docs if d[0] == sym['suggestedDoctor']), None)
+                        if matched_doc:
+                            with _LOCK:
+                                pf = state.setdefault('prefill', {})
+                                pf['doctor'] = matched_doc[0]
+                                pf['doctor_name'] = matched_doc[1]
+                                pf['symptom_label'] = symptom_match.get_context(sid).get('symptom_label')
+                                state['service'] = 'Doctor'
+                                state['expires'] = now_m + _VOICE_TTL
+                    sym.update(step='choose-mode', service=state['service'])
+                    return sym
+            return choice_prompt(en, state['service'], state.get('prefill'))
 
         if step == 'sending':
             return booking.result('The form email is being sent.', service=state['service'])
@@ -518,11 +560,11 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
         )
 
     if fresh and payment_email.configured():
-        service, prefill = _detect_service_and_prefill(clean)
+        service, prefill = _detect_service_and_prefill(clean, sid=sid)
         with _LOCK:
-            _VOICE_SESSIONS[sid] = dict(step='choose_mode',service=service,prefill=prefill,
-                original_query=clean,inline_email=_extract_inline_email(clean),expires=now_m+_VOICE_TTL)
-        return choice_prompt(en,service)
+            _VOICE_SESSIONS[sid] = dict(step='choose_mode', service=service, prefill=prefill,
+                original_query=clean, inline_email=_extract_inline_email(clean), expires=now_m+_VOICE_TTL)
+        return choice_prompt(en, service, prefill)
 
     return None
 

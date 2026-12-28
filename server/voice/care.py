@@ -102,19 +102,8 @@ def hour(q):
         return int(m[1])%12+(12 if m[3] in ('pm','in the evening','in the afternoon') else 0)+int(m[2] or 0)/60
 
 def match_doctor(docs,q):
-    aliases = {
-        'D01':'heart|cardio', 'D02':'neuro|brain', 'D03':'physician|general doctor',
-        'D04':'pediatric|paediatric|child', 'D05':'ortho|bone',
-        'D06':'skin|dermatology', 'D07':'eye|ophthalmology', 'D08':'ear|nose|throat|ent',
-        'D09':'dental|tooth|teeth', 'D10':'lung|lungs|pulmonology',
-        'D11':'stomach|gastroenterology', 'D12':'diabetes|endocrinology',
-        'D13':'urology|bladder', 'D14':'kidney|nephrology', 'D15':'gynaecologist|gynecology',
-    }
-    doc=next((d for d in docs if re.search(r"\b"+re.escape(d[1].lower())+r"(?:'s|s)?\b",q)),None)
-    if not doc and 'kidney function' not in q:
-        doc=next((d for d in docs if d[2].lower() in q or
-                  re.search(r'\b(?:'+aliases.get(d[0],r'(?!)')+r')\b',q)),None)
-    return doc
+    import symptom_match
+    return symptom_match.match_doctor(docs, q)
 
 
 _STATIC_CACHE = {}
@@ -147,10 +136,11 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
     # hints and local classifier output; wording alone is not authorization.
     readonly = readonly or public
     writing=re.match(r'^(book|reserve|cancel|make|release|change|set|update|add)\b',q)
+    booking_open=re.search(r'^(?:please )?(?:open|fix|set\s*up|create)\s+(?:an?\s+|the\s+|my\s+)?(?:doctor(?:\'s|s)?\s+)?(?:appointment|slot|consultation|booking)\b',q)
     owner = nullcontext(connection) if connection is not None else connect(readonly=readonly or not writing)
     with owner as c:
-        if readonly and writing:
-            if re.match(r'^(book|reserve)\b',q):
+        if readonly and (writing or booking_open):
+            if re.match(r'^(book|reserve)\b',q) or booking_open:
                 return say('Did you want to book a bed, doctor appointment, lab test, or ambulance?')
             return say('Please ask a hospital information question.')
         def identity():
