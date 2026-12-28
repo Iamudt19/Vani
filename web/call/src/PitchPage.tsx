@@ -514,7 +514,7 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
             <div className="pitch-seg-tabs" role="tablist" aria-label="Business model view">
               <button type="button" role="tab" aria-selected={bizTab === 'quote'} className={`pitch-seg-tab ${bizTab === 'quote' ? 'is-active' : ''}`} onClick={() => setBizTab('quote')}>Quote &amp; Tiers</button>
               <button type="button" role="tab" aria-selected={bizTab === 'unit'} className={`pitch-seg-tab ${bizTab === 'unit' ? 'is-active' : ''}`} onClick={() => setBizTab('unit')}>Unit Economics</button>
-              <button type="button" role="tab" aria-selected={bizTab === 'market'} className={`pitch-seg-tab ${bizTab === 'market' ? 'is-active' : ''}`} onClick={() => setBizTab('market')}>Market &amp; Competition</button>
+              <button type="button" role="tab" aria-selected={bizTab === 'market'} className={`pitch-seg-tab ${bizTab === 'market' ? 'is-active' : ''}`} onClick={() => setBizTab('market')}>Market Research</button>
             </div>
 
             {bizTab === 'quote' && (
@@ -650,66 +650,87 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
 
             {bizTab === 'market' && (
               <>
-                <div className="pitch-grid-3">
+                <div className="pitch-grid-4">
+                  <div className="pitch-kpi"><div className="pitch-kpi-val">5.47L+</div><div className="pitch-kpi-label">ABDM Health Facilities</div></div>
+                  <div className="pitch-kpi"><div className="pitch-kpi-val">38,400+</div><div className="pitch-kpi-label">PMJAY Hospitals</div></div>
+                  <div className="pitch-kpi"><div className="pitch-kpi-val">65–67%</div><div className="pitch-kpi-label">Pop. in Tier 2/3 &amp; Rural</div></div>
+                  <div className="pitch-kpi"><div className="pitch-kpi-val">16–18%</div><div className="pitch-kpi-label">Tier 2/3 Market CAGR</div></div>
+                </div>
+                <div className="pitch-grid-2">
                   <div className="pitch-card">
-                    <span className="pitch-card-tag">Primary Wedge</span>
-                    <h4>Tier-2/3 Multi-Specialty Hospitals</h4>
-                    <p>High daily call volume in Hindi/Hinglish (like our Patna pilot model) with lean reception desks needing 24×7 booking triage.</p>
+                    <span className="pitch-card-tag">Existing · EMR &amp; Discovery</span>
+                    <h4>Practo, Eka Care, HealthPlix</h4>
+                    <p>Strong for app discovery, prescriptions &amp; doctor-side AI scribes—not built as a 24×7 Hinglish inbound phone receptionist across OPD, 16 blood tests, beds &amp; ambulance.</p>
                   </div>
                   <div className="pitch-card">
-                    <span className="pitch-card-tag">Fast Expansion</span>
-                    <h4>Diagnostic Lab Chains</h4>
-                    <p>Pre-booking 16 specific panels (CBC, HbA1c, Thyroid, Vitamin D) with exact pricing, prep notes, and QR check-in cuts morning queues.</p>
+                    <span className="pitch-card-tag">Existing · Enterprise Bot Platforms</span>
+                    <h4>Yellow.ai, Haptik, Gnani.ai</h4>
+                    <p>Built for giant metro chains with custom dev cycles &amp; enterprise budgets. Too heavy and slow to deploy for standalone 20–200 bed Tier-2/3 hospitals.</p>
                   </div>
                   <div className="pitch-card">
-                    <span className="pitch-card-tag">Telecom Strategy</span>
-                    <h4>Trial → Domestic Carrier</h4>
-                    <p>Pilot validates on Twilio; production switches to Plivo/Exotel domestic Indian numbers (TRAI/DLT compliant) to cut voice cost 11×.</p>
+                    <span className="pitch-card-tag">Existing · Telephony &amp; IVR</span>
+                    <h4>Exotel, Plivo &amp; Keypad IVRs</h4>
+                    <p>Great domestic telecom pipes &amp; rigid menu trees—no symptom-to-doctor matching, spoken-email repair, or payment-linked QR check-in. <em>(We use them as our pipe, not rival.)</em></p>
+                  </div>
+                  <div className="pitch-card">
+                    <span className="pitch-card-tag">Existing · Manual Desk</span>
+                    <h4>In-House 3-Shift Reception</h4>
+                    <p>Handles rare empathy edge cases well, but costs ₹45k–₹54k/mo per single line, misses rush-hour/night calls, and creates unlogged handoffs.</p>
                   </div>
                 </div>
                 <div className="pitch-table-wrap">
                   <table className="pitch-table">
                     <thead>
                       <tr>
-                        <th>Capability</th>
+                        <th>What Hospitals Need</th>
                         <th>Keypad IVR</th>
-                        <th>Web Chatbot</th>
-                        <th>Call Center</th>
+                        <th>EMR Apps</th>
+                        <th>Enterprise AI</th>
                         <th className="is-vani">Vani</th>
                       </tr>
                     </thead>
                     <tbody>
                       <tr>
-                        <td>EN / हिन्दी / Hinglish voice</td>
+                        <td>Live EN / हिन्दी / Hinglish voice</td>
                         <td>Rigid menus</td>
-                        <td>Text only</td>
-                        <td>Staff-dependent</td>
-                        <td className="is-vani">Natural live voice</td>
+                        <td>Text / app-only</td>
+                        <td>Yes (custom)</td>
+                        <td className="is-vani">Out-of-the-box</td>
                       </tr>
                       <tr>
-                        <td>Live DB slot &amp; fee lookup</td>
-                        <td>Rare</td>
-                        <td>Often FAQ-only</td>
-                        <td>Manual check</td>
-                        <td className="is-vani">Real-time grounded</td>
+                        <td>Symptom → 1 doctor + 16 blood tests</td>
+                        <td>No</td>
+                        <td>Self-search</td>
+                        <td>Needs build</td>
+                        <td className="is-vani">Pre-built &amp; grounded</td>
                       </tr>
                       <tr>
-                        <td>10-min hold + payment + QR</td>
+                        <td>&lt;1 ms 108 guard + OTP lookup gate</td>
                         <td>No</td>
                         <td>Partial</td>
-                        <td>Manual link</td>
-                        <td className="is-vani">Automated end-to-end</td>
+                        <td>Custom rules</td>
+                        <td className="is-vani">Built into core</td>
                       </tr>
                       <tr>
-                        <td>24×7 monthly cost</td>
+                        <td>10-min hold + live payment + QR pass</td>
+                        <td>No</td>
+                        <td>Partial</td>
+                        <td>Add-on</td>
+                        <td className="is-vani">Included end-to-end</td>
+                      </tr>
+                      <tr>
+                        <td>Tier-2/3 monthly price &amp; launch</td>
                         <td>₹5k–₹15k</td>
-                        <td>₹3k–₹10k</td>
-                        <td>₹45k–₹54k (1 line)</td>
-                        <td className="is-vani">₹19,999 (3 lines)</td>
+                        <td>Per-doctor SaaS</td>
+                        <td>High / custom</td>
+                        <td className="is-vani">₹19,999 · days</td>
                       </tr>
                     </tbody>
                   </table>
                 </div>
+                <p className="pitch-note">
+                  Sources: National Health Authority / PIB India (ABDM HFR 5.47L+ facilities, AB-PMJAY 38,400+ empanelled hospitals, 10.5L+ doctors on HPR) &amp; India Tier-2/3 healthcare expansion reports (16–18% CAGR vs 12–14% metro).
+                </p>
               </>
             )}
           </>
