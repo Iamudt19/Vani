@@ -340,12 +340,28 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
         if not c.is_mongo or (row and step_now not in ('type','arrival','name','age','mobile','otp')):
             expire(c, include_waitlist=(step_now not in ('days','confirm')))
         d=json.loads(row[0]) if row else None
-        if d and d['step']=='otp' and q in ('resend','resend otp','resend code','फिर से भेजें'):
+        if d and d['step']=='otp' and re.search(
+            r'\b(resend|re-?send|send\s+(?:the\s+|a\s+|me\s+|my\s+)?(?:otp|code|sms|new\s+code|another\s+code)(?:\s+again)?|'
+            r'send\s+again|new\s+(?:otp|code)|another\s+(?:otp|code)|did\s*not\s+(?:get|receive)|didn\'?t\s+(?:get|receive)|not\s+received)\b|'
+            r'फिर से भेज|दोबारा भेज|dobara bhej|phir se bhej|resend',
+            q, re.I
+        ):
             code=delivery.issue(c,sid,d)
             if code:
                 c.update('booking_calls', {'state': json.dumps(d)}, {'session': {'$eq': sid}})
             return result('Please wait before requesting another code.',otp=code,step='otp',
                           service=d.get('service','Bed'),holdUntil=d.get('expires'),limited=not code)
+        if d and d['step']=='otp':
+            # Allow cancel/pause/change-mobile/questions through conversation.control(),
+            # but NEVER pass non-6-digit commands (like "resend" or stray speech) to delivery.check()!
+            control_word=bool(re.search(
+                r'\b(cancel|stop|never ?mind|no|no thanks|pause|wait|hold on|resume|continue|change|correct|wrong number|mobile|number)\b|'
+                r'रद्द|रुको|रोकें|जारी|नंबर बदल',
+                q, re.I
+            ))
+            if not info and not control_word and len(delivery.spoken_digits(q))!=6:
+                return result('Please say or enter the 6-digit verification code sent to your mobile, or say resend code.',
+                              step='otp',service=d.get('service','Bed'),holdUntil=d.get('expires'),localized=True)
         if d:
             decision=conversation.control(c,sid,d,q,lang,info)
             if isinstance(decision,dict):return decision

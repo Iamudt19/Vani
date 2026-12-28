@@ -639,7 +639,8 @@ export function useVoiceCall(){
     try{
       if(!replay){
         submitting.current=true;setWaiting(true);
-        message('user',step.startsWith('email')?'Email response':requestSms?'Send code by SMS':step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
+        const isResendOtp=step==='otp'&&/\b(resend|re-?send|send\s+(?:again|new|another)|didn'?t\s+(?:get|receive)|not\s+received)\b|फिर से भेज|दोबारा भेज/i.test(question);
+        message('user',step.startsWith('email')?'Email response':(requestSms||isResendOtp)?'Resend code requested':step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
         const controller=new AbortController();pendingAsk.current=controller;
         const fillerTimer=window.setTimeout(()=>{
           if(id===turn.current&&submitting.current)setHint(language.current==='kn'?'ಪರಿಶೀಲಿಸುತ್ತಿದ್ದೇನೆ…':language.current==='en'?'Checking that for you…':'जाँच रही हूँ…');
