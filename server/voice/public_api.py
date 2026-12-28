@@ -379,6 +379,13 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
         draft = c.select('booking_calls', ['state'], {'session': sid, 'expires': {'$gt': booking.stamp()}}).fetchone()
         doctor_booking = None
         draft_step = json.loads(draft[0]).get('step') if draft else None
+        if (lang == 'en' and (not draft or draft_step == 'doctor')
+                and (os.getenv('VANI_DEMO_MODE') == 'true' or sms_configured())
+                and re.fullmatch(r"(?:i (?:want|need|would like) to |please )?(?:book|schedule|reserve) (?:an? |my )?appointment", clean)):
+            started = services.start_doctor(sid, question)
+            if started:
+                demo_mode = os.getenv('VANI_DEMO_MODE') == 'true'
+                return dict(started, smsEnabled=not demo_mode, demo=demo_mode, detectedLang=lang)
         if not draft or draft_step == 'doctor':
             follow = doctor_navigation.followup(sid, question, c, lang)
             if isinstance(follow, dict):
@@ -551,6 +558,12 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
             return dict(reply,smsEnabled=True,demo=False)
     # Staff routing includes the deterministic emergency checker. Payment/email
     # requests occur only after explicit user choices in the existing workflow.
+    if doctor_booking:
+        chosen = booking.parse_arrival(question)
+        if chosen:
+            started = services.start_doctor(sid, question, selected_time=chosen)
+            if started:
+                return dict(started, smsEnabled=not demo, demo=demo, detectedLang=lang)
     result = desk.route(sid, question, lang, draft_loaded=True, draft_row=draft)
     if not result:
         result = booking.turn(sid, question, previous, lang, readonly=True, draft_loaded=True, draft_row=draft)

@@ -50,6 +50,35 @@ def events(c,now):
 def identify(c,q):
     return care.match_doctor(c.select('doctors', None, order=[('id', 1)]).fetchall(),q)
 
+
+def start_doctor(sid, question, *, selected_time=None):
+    """Start intake without sweeping unrelated reservations and waitlists."""
+    import booking
+    def begin(c):
+        now = booking.stamp()
+        row = c.select('booking_calls', ['state', 'expires'], {'session': sid}).fetchone()
+        if row and row[1] > now:
+            state = json.loads(row[0])
+            if state.get('step') != 'doctor':
+                return None
+        d = dict(service='Doctor', action='book', step='doctor')
+        if selected_time is None:
+            text = 'Which doctor or specialty? For example, Doctor Sharma or a heart specialist.'
+        else:
+            doc = identify(c, question)
+            if not doc or selected_time <= now:
+                return None
+            d.update(resource=doc[0], fee=doc[6])
+            if not available(c, d, selected_time):
+                return None
+            d['start'] = selected_time
+            d['step'] = 'name'
+            text = f"{d['label']} at {when(selected_time)}. What is the patient's full name?"
+        text = booking.conversation.remember(d, text)
+        c.insert('booking_calls', {'session': sid, 'state': json.dumps(d), 'expires': now+booking.TTL}, replace=True)
+        return booking.result(text, step=d['step'], service='Doctor')
+    return care.transact(begin)
+
 def reference(q):
     m=re.search(r'\b(van|trip|lab|a)\s*-?\s*(\d[\d ]*)',q)
     if not m: return ''
