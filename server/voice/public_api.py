@@ -22,6 +22,7 @@ import conversation_context
 import request_control
 import reply_policy
 import doctor_navigation
+import v8_directory
 
 _ephemeral_secret = secrets.token_bytes(32)
 _limits = OrderedDict()
@@ -215,10 +216,6 @@ def permit(key, *, count=60, seconds=60):
 
 
 def admin(headers):
-    # Open access by default per project configuration. Set
-    # VANI_REQUIRE_ADMIN_AUTH=true with a 32+ char VANI_ADMIN_TOKEN to re-enable.
-    if os.getenv('VANI_REQUIRE_ADMIN_AUTH', 'false').strip().lower() != 'true':
-        return True
     expected = os.getenv('VANI_ADMIN_TOKEN', '')
     supplied = headers.get('Authorization', '')
     return bool(len(expected) >= 32 and hmac.compare_digest(supplied.encode(), ('Bearer ' + expected).encode()))
@@ -381,6 +378,10 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
                 question = doctor_booking
                 normalized = doctor_booking
                 clean = doctor_booking.lower().strip(' .!?')
+        if not draft and not doctor_booking:
+            directory = v8_directory.answer(question, lang, c, sid, doctor_navigation._selection)
+            if directory:
+                return directory
         contextual = None if doctor_booking else contextual_reply(sid, question, previous, draft, c)
         if contextual:
             return contextual
@@ -395,23 +396,12 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
                     topic='hospital', detectedLang=lang,
                 )
             # Serve speculative read-only prefetch hits instantaneously (zero DB wait).
-            if _safe_prefetchable(clean):
+            if not all_bed_rates and _safe_prefetchable(clean):
                 pkey = f'{lang}:{clean}'
                 with _prefetch_lock:
                     pentry = _prefetch_cache.get(pkey)
                 if pentry and pentry[0] > time.monotonic():
                     return dict(pentry[1], prefetched=True)
-        if not demo:
-            with _lock:
-                exp = _bound_sessions.get(sid, 0)
-            if exp > time.time():
-                bound = (1,)
-            else:
-                bound = c.select('sms_calls',['1'],{'session':sid,'enabled':1,
-                               'expires':{'$gt':int(time.time())+300}}).fetchone()
-                if bound:
-                    with _lock:
-                        _bound_sessions[sid] = time.time() + 3600
         if all_bed_rates:
             for kind,rate in c.select('beds',['type','daily']):
                 if kind in booking.KINDS and rate is not None:
@@ -431,7 +421,7 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
             clean,
         )
         _BOOKING_INTENT = re.search(r'\b(book|reserve|schedule|cancel|reschedule|need to see|want to see|want a|need a)\b', clean)
-        if not draft and (_INFO_QUERY or (_HOSPITAL_TOPIC and not _BOOKING_INTENT)):
+        if not draft and not rates and (_INFO_QUERY or (_HOSPITAL_TOPIC and not _BOOKING_INTENT)):
             res = care.answer(normalized, previous, readonly=True, connection=c, public=True)
             if str(res.get('reply') or '').startswith('I could not find'):
                 import gemini_router
@@ -447,6 +437,14 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
             out = language.translate(res, lang)
             out['detectedLang'] = lang
             return out
+        if not demo and not rates and sms_configured():
+            with _lock:
+                exp = _bound_sessions.get(sid, 0)
+            if exp > time.time():
+                bound = (1,)
+            else:
+                bound = c.select('sms_calls',['1'],{'session':sid,'enabled':1,
+                               'expires':{'$gt':int(time.time())+300}}).fetchone()
     if rates:
         values = ', '.join(f'{kind} {min(rates[kind])}' if len(rates[kind])==1 else
                            f'{kind} {min(rates[kind])} to {max(rates[kind])}'
@@ -458,8 +456,17 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
     # For example, "What email should I use?" must not leave the email step.
     if not draft:
         import booking_forms, email_lookup
+        # Payment links instruct this caller to check status. Prefer their
+        # session-owned payment over the general form lookup prompt.
+        owned = None
+        if re.fullmatch(r'(?:check (?:my |the )?)?payment status',clean):
+            with care.connect(readonly=True) as c:
+                has_payment = c.select('desk_payments',['reference'],{'token':desk.token(sid)},limit=1).fetchone()
+            if has_payment:
+                owned = desk.payment_question(sid,question,lang)
         active_lookup = email_lookup.route(sid, question, lang) if email_lookup.is_active(sid) else None
-        form_choice = None if active_lookup else booking_forms.route(sid, question, lang)
+        followup = bool(doctor_booking and doctor_navigation.is_followup(sid, doctor_booking))
+        form_choice = None if owned or active_lookup else booking_forms.route(sid, question, lang, selected_doctor=followup)
         continue_voice = bool(form_choice and form_choice.get('_continue_voice'))
         if continue_voice:
             # Seamlessly continue voice booking using the caller's original request.
@@ -468,6 +475,7 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
             clean = normalized.lower().strip(' .!?')
             form_choice = None
         payment = None if continue_voice else (
+                   owned or
                    active_lookup or
                    form_choice or
                    payment_email.route(desk.token(sid), question, lang, sid) or

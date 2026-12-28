@@ -123,6 +123,10 @@ class PublicBookingTest(unittest.TestCase):
                 self.assertEqual(c.select('bookings',['status'],{'id':ref}).fetchone()[0],'Expired')
 
     def test_online_appointment_requires_capture(self):
+        # Keep the next offered appointment outside the payment cutoff at any test time.
+        with care.connect() as c:
+            tomorrow = str((care.now().weekday() + 1) % 7)
+            c.update('doctors', {'weekdays': tomorrow}, {'id': 'D01'})
         with patch.object(delivery,'send',return_value='SMfixture') as sms, patch.object(checkout,'client') as api, patch('payment_email.configured',return_value=True), patch('payment_email.transmit') as mail:
             for text,step in [('Book appointment with Sharma','time'),('yes','name'),('Test Patient','mobile'),('9876543210','otp')]:
                 self.assertEqual(self.ask(text)['step'],step)

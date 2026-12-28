@@ -1,5 +1,26 @@
 # Vani: Render, Vercel and Atlas deployment
 
+## Doctor directory wording
+
+The default deployment runs without a GPU. For simple fee and availability
+questions, the server checks the directory and appointment schedule first.
+Only exact matches against reviewed English or Hindi V8 responses receive
+the **Vani v8 (cached)** label. If no match exists, the server uses current
+facts without a model label. No patient transcripts enter the phrase file.
+To refresh it, run `python scripts/export_v8_phrases.py` with the private
+V8 service on loopback port 8788, inspect the diff and run the directory tests.
+
+Optional live generation needs a separately provisioned authenticated HTTPS
+gateway. Leave both `VANI_V8_HOST` and `VANI_V8_TOKEN` unset for cached mode.
+For live inference, configure a hostname only and a separate bearer token of
+at least 32 characters on the backend. The gateway must verify the token
+before forwarding POST requests to the private model's /fee or /slots route.
+The backend sends a directory name, language and verified fee or time.
+Only an exact verified reply gets the live **Vani v8** label.
+
+Staff requests require a private `VANI_ADMIN_TOKEN` of at least 32 characters.
+Without it public staff endpoints deny access. Keep secrets out of the browser.
+
 This change targets the CarePlus runtime, starting from `738067f` and integrating
 upstream `57a450f` and `dcfc029`. It is **not a
 production-readiness certification**. Code and offline checks are available;

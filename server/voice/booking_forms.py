@@ -352,7 +352,7 @@ def lookup_status(raw_id: str, lang: str = 'en') -> dict:
     )
 
 
-def route(sid: str, question: str, lang: str = 'en') -> dict | None:
+def route(sid: str, question: str, lang: str = 'en', *, selected_doctor=False) -> dict | None:
     """Handle Voice-vs-Email choice, form email collection, and Unique ID lookup."""
     en = lang == 'en'
     clean = ' '.join((question or '').strip().split())
@@ -461,9 +461,9 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             step='lookup-id', service='Lookup',
         )
 
-    # Universal low-hop booking flow: capture EVERYTHING the caller already said,
-    # and immediately ask ONLY for email to send the pre-filled form + payment link!
-    if _BOOK_TRIGGER.search(low) and payment_email.configured():
+    # Preserve the selected doctor's email workflow when configured.
+    wants_form = re.search(r'\b(?:email|form|link)\b|ईमेल|फॉर्म',low) or _extract_inline_email(clean)
+    if _BOOK_TRIGGER.search(low) and (wants_form or selected_doctor) and payment_email.configured():
         service, prefill = _detect_service_and_prefill(clean)
         inline_email = _extract_inline_email(clean)
         if inline_email:

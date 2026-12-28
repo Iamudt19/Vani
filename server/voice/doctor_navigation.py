@@ -32,6 +32,13 @@ def _selection(sid, doctor=None, *, clear=False):
         return None
 
 
+def is_followup(sid, question):
+    """Keep direct named appointments in the standard voice flow."""
+    return bool(_selection(sid) and re.search(
+        r'\b(him|her|them|this doctor|that doctor|same doctor)\b|इसी|उसको|उनको|इन्हीं|उनकी|इनकी',
+        question.casefold()))
+
+
 def booking_query(sid, question, connection):
     """Resolve an explicit named/pronoun booking request into the existing workflow."""
     q = language.normalize(question, '').casefold()

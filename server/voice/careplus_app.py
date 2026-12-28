@@ -819,8 +819,9 @@ class Handler(BaseHTTPRequestHandler):
                     answer['responseMs']=round((time.monotonic()-started)*1000,2)
                     if answer.get('booking') or answer.get('paidReference') or answer.get('receptionReference') or answer.get('handoff') or answer.get('link'):
                         clear_cache('/api/desk','/api/records','queue_count')
-                    if production and sid:
-                        threading.Thread(target=record_live_event,args=(sid,answer.get('detectedLang',lang),answer,q),daemon=True).start()
+                    if production and sid and any(answer.get(k) for k in
+                            ('step','booking','handoff','link','paidReference','receptionReference','safety','cancelled')):
+                        record_live_event(sid,answer.get('detectedLang',lang),answer,q)
                     return self.payload(answer)
                 inbox_id=data.get('reminderMailbox')
                 if inbox_id is not None:reminders.mailbox(inbox_id)

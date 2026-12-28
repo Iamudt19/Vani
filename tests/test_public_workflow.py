@@ -55,6 +55,15 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
             except ValueError:payload={}
             return response.status,payload
 
+    def test_v8_directory_on_public_call(self):
+        sid=self.session()
+        fee=self.ask(sid,'What is the consultation fee for Dr. Sharma?')
+        self.assertEqual(fee.get('replyModel'),'vani-v8-cached')
+        self.assertIn('800',fee['reply'])
+        slot=self.ask(sid,'When is Dr. Sharma available?')
+        self.assertIn('IST',slot['reply'])
+        self.assertNotIn('booking',slot)
+
     def session(self):
         status,data=self.request('/api/session')
         self.assertEqual(status,200)

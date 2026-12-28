@@ -223,9 +223,8 @@ def quantity(q,field):
         q=q.replace('years-old','years old').replace('year-old','year old')
         q=re.sub(r"^(?:(?:i am|i'm|im|he is|she is|the patient is|patient is)|(?:my |his |her |the patient's |patient's )?age(?: is)?)\s+",'',q)
         q=re.sub(r'(?:\s+|-)(?:years?|yrs?)(?: old)?$','',q)
-        nums=re.findall(r'\b(\d{1,3})\b',q)
-        if nums and len(set(nums))==1:
-            return int(nums[0])
+        if re.search(r'[-+]\s*\d',q):
+            return None
     else:
         q=re.sub(r'^(?:(?:i|we) (?:(?:will|would like to) )?(?:need|want|stay)(?: (?:it|a bed|the bed))?(?: for)?|(?:a |my )?stay(?: is)?(?: for| of)?|for)\s+','',q)
         q=re.sub(r'\s+(?:days?|nights?)$','',q)

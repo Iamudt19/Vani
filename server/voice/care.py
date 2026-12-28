@@ -123,11 +123,12 @@ _STATIC_CACHE = {}
 def _cached_rows(c, table, ttl=60):
     import time
     now = time.monotonic()
+    source = getattr(c,'db',None) if storage.backend()=='mongodb' else str(db)
     hit = _STATIC_CACHE.get(table)
-    if hit and hit[0] > now:
+    if hit and hit[0] > now and hit[2] == source:
         return hit[1]
-    rows = c.select(table, None).fetchall()
-    _STATIC_CACHE[table] = (now + ttl, rows)
+    rows = list(c.select(table, None))
+    _STATIC_CACHE[table] = (now + ttl, rows, source)
     return rows
 
 

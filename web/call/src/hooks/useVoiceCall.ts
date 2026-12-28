@@ -698,7 +698,8 @@ export function useVoiceCall(){
           result.link?{title:'Payment link ready',detail:result.deliveryState==='queued'?'Queued via Email / SMS':'Open on screen or check status',kind:'confirmed'}:
           result.handoff?{title:`Transferred to ${result.department}`,detail:`${result.handoff} · Summary of the call attached`,kind:'handoff'}:
           result.holdUntil?{title:'Temporary hold',detail:'Expires '+new Date(result.holdUntil*1000).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})+' IST',kind:'hold'}:undefined;
-        const tags=[...(result.replyModel==='vani-v8'?['Vani v8']:[]),...(result.verified?['Caller verified']:[]),...(Array.isArray(result.context)?result.context.filter(Boolean):[])].slice(0,4);
+        const modelTag=result.replyModel==='vani-v8'?'Vani v8':result.replyModel==='vani-v8-cached'?'Vani v8 (cached)':'';
+        const tags=[...(modelTag?[modelTag]:[]),...(result.verified?['Caller verified']:[]),...(Array.isArray(result.context)?result.context.filter(Boolean):[])].slice(0,4);
         lastReply.current=text;message('assistant',text,card,result.safety,tags);
         if(import.meta.env.DEV)void refreshJudgeProof();
         const ms=Math.round(performance.now()-start);

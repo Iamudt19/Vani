@@ -39,6 +39,47 @@ class GroundedConversationTests(unittest.TestCase):
                 'intent': intent, 'normalized_query': query}):
             return public_api._answer('grounded', 'patient paraphrase')
 
+    def test_v8_fee_requires_current_database_match(self):
+        with patch('v8_directory.live',return_value=None):
+            result = public_api.answer('v8-fee','What is the fee for Dr. Sharma?')
+            self.assertEqual(result.get('replyModel'),'vani-v8-cached')
+            self.assertIn('800',result['reply'])
+            with care.connect() as c:
+                c.update('doctors',{'fee':817},{'id':'D01'})
+            changed = public_api.answer('v8-fee','What is the fee for Dr. Sharma?')
+            self.assertNotIn('replyModel',changed)
+            self.assertIn('817',changed['reply'])
+
+    def test_v8_uses_verified_time_and_never_creates_booking(self):
+        import datetime as dt
+        fixed = dt.datetime(2026,12,28,8,tzinfo=care.now().tzinfo)
+        with patch('care.now',return_value=fixed), patch('v8_directory.live',return_value='Booked at 12:30'):
+            result=public_api.answer('v8-time','When is Doctor Sharma available?')
+            self.assertIn('2026-12-28 IST',result['reply'])
+            self.assertIn('09:00',result['reply'])
+            self.assertNotIn('12:30',result['reply'])
+            self.assertEqual(result.get('replyModel'),'vani-v8-cached')
+            self.assertNotIn('booking',result)
+            with patch('services.next_slot',return_value=None):
+                unavailable=public_api.answer('v8-time','When is Doctor Sharma available?')
+                self.assertNotIn('replyModel',unavailable)
+                self.assertNotIn('09:00',unavailable['reply'])
+
+    def test_v8_live_inputs_and_safety(self):
+        with patch('v8_directory.live',return_value='The fee for Dr. Verma is 1000 rupees.') as live:
+            result=public_api.answer('private-session','Doctor Verma fee')
+            self.assertEqual(result.get('replyModel'),'vani-v8')
+            live.assert_called_once_with('/fee',dict(name='Dr. Verma',fee=1000,lang='en'))
+            result=public_api.answer('other','Doctor Verma fee, I have chest pain')
+            self.assertTrue(result.get('safety'))
+            self.assertEqual(live.call_count,1)
+
+    def test_v8_hindi_fee(self):
+        with patch('v8_directory.live',return_value=None):
+            result=public_api.answer('v8-hindi','डॉक्टर शर्मा की फीस कितनी है?',lang='hi')
+            self.assertIn('800',result['reply'])
+            self.assertEqual(result.get('replyModel'),'vani-v8-cached')
+
     def test_counts_follow_live_database_and_do_not_dump_bed_ids(self):
         first = self.ask('info', 'how many beds are vacant now')['reply']
         self.assertIn('5 beds are vacant', first)
