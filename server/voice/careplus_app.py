@@ -1,4 +1,4 @@
-import threading, json, os, mimetypes, time
+import threading, json, os, mimetypes, time, queue
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -208,6 +208,9 @@ def ready():
 import re as _top_re
 _live_transcripts = {}
 _tx_lock = threading.Lock()
+_live_events = queue.Queue(maxsize=1024)
+_event_worker_lock = threading.Lock()
+_event_worker = None
 
 
 def _mask_pii(text):
@@ -216,10 +219,36 @@ def _mask_pii(text):
     # Mask 10-digit mobile numbers and 6-digit OTPs in the live monitor view.
     t = _top_re.sub(r'\b[6-9]\d{9}\b', '••••••••••', text)
     t = _top_re.sub(r'\b\d{6}\b', '••••••', t)
+    t = _top_re.sub(r'\S+@\S+', '[email hidden]', t)
     return t[:260]
 
 
 def record_live_event(sid, lang, result, caller_text=''):
+    """Queue monitoring writes off the caller's response path."""
+    global _event_worker
+    if not sid or not isinstance(result, dict):
+        return
+    snapshot = dict(result)
+    result.pop('_whisperNote', None)
+    with _event_worker_lock:
+        if _event_worker is None or not _event_worker.is_alive():
+            def consume():
+                while True:
+                    item = _live_events.get()
+                    try:
+                        _write_live_event(*item)
+                    finally:
+                        _live_events.task_done()
+            _event_worker = threading.Thread(target=consume, daemon=True, name='live-monitor')
+            _event_worker.start()
+    try:
+        _live_events.put_nowait((sid, lang, snapshot, _mask_pii(caller_text), booking.stamp()))
+    except queue.Full:
+        import logging
+        logging.warning('Live monitoring queue full; event dropped')
+
+
+def _write_live_event(sid, lang, result, caller_text, at):
     """Log privacy-safe metadata, sentiment radar & masked live chat preview."""
     if not sid or not isinstance(result, dict):
         return
@@ -227,7 +256,7 @@ def record_live_event(sid, lang, result, caller_text=''):
         import sentiment
         tok = desk.token(sid)
         prefix = tok[:8]
-        now = booking.stamp()
+        now = at
         reply_text = _mask_pii(str(result.get('reply') or ''))
         whisper_note = result.pop('_whisperNote', None)
         sentiment.observe(prefix, caller_text, result)
@@ -257,8 +286,9 @@ def record_live_event(sid, lang, result, caller_text=''):
             ))
         care.transact(write, guards=[])
         clear_cache('/api/desk','/api/records','queue_count')
-    except Exception:
-        pass
+    except Exception as exc:
+        import logging
+        logging.warning('Live monitoring write failed (%s)', type(exc).__name__)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -323,6 +353,9 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/public-dashboard':
             import public_dashboard
             return self.payload(cached_json('public-dashboard',15,public_dashboard.snapshot))
+        if path=='/api/live-activity':
+            import public_dashboard
+            return self.payload(cached_json('live-activity',3,public_dashboard.live_snapshot))
         if path=='/api/booking-form':
             from urllib.parse import parse_qs
             import booking_forms
@@ -506,7 +539,7 @@ class Handler(BaseHTTPRequestHandler):
                     elapsed_ms=int((time.monotonic()-t0)*1000)
                     import logging
                     logging.info('twilio_turn ms=%d step=%s',elapsed_ms,(result or {}).get('step') or 'info')
-                    threading.Thread(target=record_live_event,args=(sid,'en',result,user_text),daemon=True).start()
+                    record_live_event(sid,'en',result,user_text)
                     reply=(result or {}).get('reply') or 'Sorry, I did not catch that. How can I help you?'
                     if result.get('handoff'):
                         reply+=' Our team has received your call summary.'
@@ -542,7 +575,7 @@ class Handler(BaseHTTPRequestHandler):
                 ).encode('utf-8')
                 return self.send(fallback,'text/xml; charset=utf-8')
         webhook=self.path=='/api/razorpay/webhook'
-        patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/prefetch','/api/voice','/api/transcribe',
+        patient_routes=('/api/session','/api/call','/api/heartbeat','/api/end','/api/ask','/api/prefetch','/api/voice','/api/transcribe',
                         '/api/create-order','/api/verify-payment','/api/payment-status','/api/payment',
                           '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token','/api/checkin','/api/booking-form/submit')
         staff=public_api.admin(self.headers) if public else True
@@ -595,6 +628,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload({'error':'Too many requests. Please wait.'},429)
             if public and not public_api.permit('ip:'+self.client_address[0],count=180,seconds=60):
                 return self.payload({'error':'Too many requests. Please wait.'},429)
+            if self.path=='/api/heartbeat':
+                if not public_api.valid_session(sid):
+                    return self.payload({'error':'Session expired. Start a new call.'},401)
+                if production:desk.heartbeat(sid)
+                return self.payload({'ok':True})
             if self.path=='/api/transcribe':
                 import transcription
                 # Unlike text-only directory queries, audio requests always
@@ -835,8 +873,7 @@ class Handler(BaseHTTPRequestHandler):
                     answer['responseMs']=round((time.monotonic()-started)*1000,2)
                     if answer.get('booking') or answer.get('paidReference') or answer.get('receptionReference') or answer.get('handoff') or answer.get('link'):
                         clear_cache('/api/desk','/api/records','queue_count')
-                    if production and sid and any(answer.get(k) for k in
-                            ('step','booking','handoff','link','paidReference','receptionReference','safety','cancelled')):
+                    if production and sid:
                         record_live_event(sid,answer.get('detectedLang',lang),answer,q)
                     return self.payload(answer)
                 inbox_id=data.get('reminderMailbox')
@@ -902,6 +939,8 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,KeyError):
             self.send_error(400)
         except storage.TransactionRetryExhausted as exc:
+            import logging
+            logging.warning('Database transaction exhausted stage=%s cause=%s', exc.stage, type(exc.__cause__).__name__)
             self.payload({'error':'Database busy. Check booking or payment status before retrying.',
                           'outcomeUnknown':exc.outcome_unknown},503)
         except Exception as error:

@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react';
 import TwilioCallTest from './TwilioCallTest';
+import LiveActivity from './components/LiveActivity';
 import './dashboard.css';
 import './public-dashboard.css';
 
@@ -35,7 +36,7 @@ export default function PublicDashboard({view}:{view:string}){
         if(!next.upcoming||!Array.isArray(next.doctors))throw Error();
         setData(next);setOffline(false);
       }catch{if(!controller.signal.aborted)setOffline(true)}
-      finally{if(!controller.signal.aborted)timer=window.setTimeout(load,view==='live'?5000:15000)}
+      finally{if(!controller.signal.aborted)timer=window.setTimeout(load,15000)}
     }
     void load();return ()=>{controller.abort();clearTimeout(timer)};
   },[view,revision]);
@@ -51,11 +52,9 @@ export default function PublicDashboard({view}:{view:string}){
       <button onClick={()=>refresh(n=>n+1)}>↻ Refresh</button></div>
     {offline&&<p role="alert">Could not refresh. Retrying automatically.</p>}
     {(view==='live'||view==='console')&&<CallEntry/>}
+    {(view==='live'||view==='console')&&<LiveActivity/>}
     {data&&<>
       <div className="public-metrics">{Object.entries(metrics).map(([label,value])=><div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
-      {(view==='live'||view==='console')&&<div className="public-panel"><h2>Current call activity</h2>
-        {data.activity?.length?<div className="public-activity">{data.activity.map((a,i)=><div key={i}><span className="public-dot"/> <b>Call {i+1}</b><span>{a.category}</span><small>{a.status} · {Math.floor(a.durationSeconds/60)}m {a.durationSeconds%60}s</small></div>)}</div>:<p>No active calls right now.</p>}
-      </div>}
       {view==='console'&&<div className="public-panel"><h2>Handoff queues</h2>
         {(data.queues??[]).map(q=><div className="public-reason" key={q.name}><span>{q.name}</span><b>{q.count} open · {q.urgent} urgent</b></div>)}
         <a className="public-link" href="/?dashboard=routing">View patient routing →</a>

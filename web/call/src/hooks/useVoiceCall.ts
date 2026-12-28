@@ -873,6 +873,17 @@ export function useVoiceCall(){
     void ctx.current?.close();ctx.current=null;setStatus('ended');
   }
   useEffect(()=>{
+    if(status!=='active'&&status!=='escalated')return;
+    const timer=window.setInterval(()=>{
+      if(live.current&&!localV8.current&&session.current){
+        void fetch('/api/heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({session:session.current})}).catch(()=>{});
+      }
+    },20000);
+    return ()=>clearInterval(timer);
+  },[status]);
+
+  useEffect(()=>{
     if(typeof window!=='undefined'&&'speechSynthesis' in window){
       window.speechSynthesis.getVoices();
     }

@@ -41,3 +41,21 @@ class PublicDashboardTest(unittest.TestCase):
             serialized = json.dumps(result)
             for private in ('PRIVATE-SESSION', 'PRIVATE-REF', 'patient', 'mobile', 'token'):
                 self.assertNotIn(private, serialized)
+            live = public_dashboard.live_snapshot()
+            self.assertEqual(live['live'], 1)
+            self.assertEqual(live['activity'][0]['status'], 'Confirming details')
+            self.assertEqual(live['activity'][0]['responseMs'], 123)
+            self.assertNotIn('PRIVATE-SESSION', json.dumps(live))
+            self.assertNotIn('PRIVATE-REF', json.dumps(live))
+            self.assertEqual(live['activity'][0]['callRef'], result['activity'][0]['callRef'])
+
+    def test_heartbeat_does_not_reopen_an_ended_call(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'VANI_STORAGE':'sqlite'}), \
+                patch.object(care, 'db', Path(tmp) / 'test.sqlite'):
+            care.setup(); booking.setup(); desk.setup()
+            desk.call('private-session', 'start')
+            desk.heartbeat('private-session')
+            self.assertEqual(public_dashboard.live_snapshot()['live'], 1)
+            desk.call('private-session', 'end')
+            desk.heartbeat('private-session')
+            self.assertEqual(public_dashboard.live_snapshot()['live'], 0)

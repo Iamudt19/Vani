@@ -2,6 +2,14 @@
   "installCommand": "npm install",
   "rewrites": [
     {
+      "source": "/api/heartbeat",
+      "destination": "https://vani-rfih.onrender.com/api/heartbeat"
+    },
+    {
+      "source": "/api/live-activity",
+      "destination": "https://vani-rfih.onrender.com/api/live-activity"
+    },
+    {
       "source": "/staff",
       "destination": "/index.html"
     },

@@ -500,11 +500,11 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
                 question = doctor_booking
                 normalized = doctor_booking
                 clean = doctor_booking.lower().strip(' .!?')
-        if not draft and not doctor_booking:
+        if not draft and not doctor_booking and not all_bed_rates:
             directory = v8_directory.answer(question, lang, c, sid, doctor_navigation._selection)
             if directory:
                 return directory
-        contextual = None if doctor_booking else contextual_reply(sid, question, previous, draft, c)
+        contextual = None if doctor_booking or all_bed_rates else contextual_reply(sid, question, previous, draft, c)
         if contextual:
             return contextual
         # Instant fast-path for friendly self-introductions (no DB writes / no Gemini).

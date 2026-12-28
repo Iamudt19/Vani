@@ -50,7 +50,7 @@ def call(sid,event):
     now=booking.stamp()
     def record_call(c):
         if event=='end':
-            c.update('desk_calls', {'ended': now}, {'token': {'$eq': token(sid)}})
+            c.upsert('desk_calls', {'token': token(sid)}, {'ended': now}, dict(started=now,seen=now))
             try:
                 import notifications
                 notifications.queue_post_call_summary(c, token(sid))
@@ -59,6 +59,12 @@ def call(sid,event):
         else:
             c.upsert('desk_calls',{'token':token(sid)},{'seen':now},dict(started=now,ended=None))
     care.transact(record_call,guards=[])
+
+def heartbeat(sid):
+    if not sid:return
+    care.transact(lambda c: c.update('desk_calls', {'seen':booking.stamp()},
+                                    {'token':token(sid),'ended':None}), guards=[])
+
 
 def handoff_summary(c,sid,lang,department,reason):
     """Use known booking facts, never raw transcripts, codes or payment secrets."""

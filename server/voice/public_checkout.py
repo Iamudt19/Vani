@@ -15,6 +15,10 @@ import payment_email
 import services
 
 
+class _NeedsBookingGuard(Exception):
+    """Restart under the shared booking guard before reserving resources."""
+
+
 def handle(sid, question, lang, mailbox):
     owner = desk.token(sid)
     value = question.lower().strip(' .!?।')
@@ -71,6 +75,8 @@ def handle(sid, question, lang, mailbox):
         return ask('checkout',f'Would you like an online deposit link for {amount} rupees by email, or will you pay at reception?' if lang=='en' else f'{amount} रुपये का लिंक ईमेल पर भेजूँ? ऑनलाइन या रिसेप्शन कहें।')
 
     def reserve(c,d,counter):
+        if not guarded:
+            raise _NeedsBookingGuard()
         start=d.get('start') or d.get('arrival')
         if not counter and d.get('service') and start<=time.time()+1030:
             d['step']='checkout'
@@ -109,20 +115,18 @@ def handle(sid, question, lang, mailbox):
         return booking.result('Your slot is held pending payment.'+note,holdUntil=deadline,
                               linkReference=ref,amount=result['deposit'],job=job,deliveryState='queued')
 
-    answer=care.transact(save)
+    guarded=False
+    try:
+        answer=care.transact(save,guards=[])
+    except _NeedsBookingGuard:
+        guarded=True
+        answer=care.transact(save)
+    # The durable worker creates and emails the link after commit. Waiting for
+    # payment and email providers here blocks the caller's next turn.
     job=answer.pop('job',None)
     if job:
-        try:
-            durable_jobs.run_specific(job)
-            with care.connect(readonly=True) as c:
-                p=checkout.get(c,answer['linkReference'],owner)
-            if p['link_url']:
-                answer.update(link=p['link_url'],holdUntil=p['hold_until'])
-                answer['reply']+=' The link is on screen. Email delivery is queued.'
-            else:
-                answer['reply']+=' Link creation is pending. Check payment status shortly.'
-        except Exception:
-            answer['reply']+=' Link creation could not be verified. Check payment status before retrying.'
+        checkout.wake_worker()
+        answer['reply']+=' Your payment link is queued for email. Check payment status for updates.'
     if (job or answer.get('booking')) and not payment_email.configured():
         answer['reply']+=' Email delivery is currently unavailable.'
     return answer

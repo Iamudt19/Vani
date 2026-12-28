@@ -1,11 +1,42 @@
 """Read-only dashboard summaries. Never select patient or session identifiers."""
 from collections import Counter
 from datetime import datetime
+import hashlib
 import os
 import statistics
 
 import booking
 import care
+
+
+def live_activity(c, live, now):
+    recent = {}
+    for token, service, stage, lang, at, ms in c.select('desk_events', ['token','service','stage','language','at','latency'],
+            {'token': {'$in': [row[0] for row in live[:100]]}}, order=[('id', -1)], limit=1000):
+        if token not in recent:
+            category = {'doctor':'Doctor appointments', 'bed':'Beds', 'lab':'Lab tests',
+                        'ambulance':'Ambulance', 'payment':'Payments'}.get(str(service or '').strip().lower(), 'General information')
+            step = str(stage or '').lower()
+            status = ('Confirming details' if step in ('name','mobile','otp','confirm','arrival','email','email-confirm','checkout','payment-choice')
+                      else 'With reception' if step == 'staff request' else 'Booking updated' if step == 'booking updated' else 'Answering')
+            language = lang if lang in ('en','hi','kn','hinglish') else 'other'
+            recent[token] = (category, status, language, at, ms)
+    activity = []
+    for token, started, seen in live[:100]:
+        category, status, lang, at, ms = recent.get(token, ('General information','Answering','other',None,None))
+        activity.append(dict(callRef=hashlib.sha256(('public-call:'+str(token)).encode()).hexdigest()[:10],
+                             category=category,status=status,language=lang,lastTurnAt=at,lastSeen=seen,
+                             responseMs=ms if isinstance(ms,(int,float)) and ms>=0 else None,
+                             durationSeconds=max(0,now-int(started or now))))
+    return activity
+
+
+def live_snapshot():
+    now = booking.stamp()
+    with care.connect(readonly=True) as c:
+        live = c.select('desk_calls', ['token','started','seen'], {'ended':None,'seen':{'$gt':now-75}},
+                        order=[('seen',-1)]).fetchall()
+        return dict(now=now, live=len(live), activity=live_activity(c,live,now))
 
 
 def snapshot():
@@ -28,18 +59,7 @@ def snapshot():
             label = {'doctor':'Doctor appointments', 'bed':'Beds', 'lab':'Lab tests',
                      'ambulance':'Ambulance', 'payment':'Payments'}.get(category, 'General information')
             reasons[label] += 1
-        recent = {}
-        for token, service, stage in c.select('desk_events', ['token','service','stage'],
-                {'token': {'$in': [row[0] for row in live[:100]]}}, order=[('id', -1)], limit=1000):
-            if token not in recent:
-                category = {'doctor':'Doctor appointments', 'bed':'Beds', 'lab':'Lab tests',
-                            'ambulance':'Ambulance', 'payment':'Payments'}.get(str(service or '').strip().lower(), 'General information')
-                step = str(stage or '').lower()
-                status = 'Booking in progress' if step in ('name','mobile','otp','confirm','arrival','booking updated') else 'With reception' if step == 'staff request' else 'Answering'
-                recent[token] = (category, status)
-        activity = [dict(category=recent.get(token, ('General information','Answering'))[0],
-                         status=recent.get(token, ('General information','Answering'))[1],
-                         durationSeconds=max(0, now-int(started or now))) for token, started, _ in live[:100]]
+        activity = live_activity(c, live, now)
         handoffs = c.select('desk_handoffs', ['priority','department','status'], {'status': {'$ne': 'Resolved'}}).fetchall()
         allowed_queues = ('Triage nurse line','Billing desk','Diagnostics','OPD front desk','On-call team')
         queues = [dict(name=q, count=sum(d == q for _, d, _ in handoffs),

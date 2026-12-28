@@ -191,8 +191,9 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
         self.assertEqual(status,400,data)
         self.assertIn('recording',data['error'])
 
-    def test_greeting_and_information_do_not_write(self):
+    def test_greeting_and_information_only_write_monitoring(self):
         import sqlite3
+        import time
         sid=self.session()
         def totals():
             with closing(sqlite3.connect(self.database)) as db:
@@ -201,7 +202,12 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
         before=totals()
         self.assertIn('Hospital',self.ask(sid,'hello')['reply'])
         self.assertIn('400',self.ask(sid,'How much is ECG?')['reply'])
-        self.assertEqual(before,totals())
+        deadline=time.monotonic()+3
+        while totals()[2]<before[2]+2 and time.monotonic()<deadline:
+            time.sleep(.02)
+        after=totals()
+        self.assertEqual((before[0],before[3]),(after[0],after[3]))
+        self.assertGreaterEqual(after[2],before[2]+2)
 
     def test_persisted_booking_and_payment_ownership(self):
         import sqlite3
