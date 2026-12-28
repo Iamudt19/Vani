@@ -267,15 +267,49 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
             import symptom_match, booking_forms
             if not booking_forms.is_active(sid) and symptom_match.is_ambient(clean):
                 return symptom_match.ambient_reply(lang)
-            # If the caller says "yes" OR "ok book for me on Tuesday 10 am" right after
-            # Vani matched a doctor for their symptom, carry that doctor + day/time forward!
+            # If the caller says a mid-call greeting ("ok hello", "hello"), continue
+            # where we left off instead of replaying the welcome menu.
+            if symptom_match.is_mid_call_greeting(clean):
+                if booking_forms.is_active(sid):
+                    return booking.result(
+                        "Yes, I'm here! Would you like to give me the booking details here, or should I email you a form?"
+                        if lang == 'en' else 'जी, मैं सुन रही हूँ। क्या आप यहीं विवरण देंगे या ईमेल पर फॉर्म भेजूँ?',
+                        step='choose-mode', service='Doctor', detectedLang=lang,
+                    )
+                resumed = symptom_match.resume_prompt(sid, lang)
+                if resumed:
+                    return resumed
+            # Handle active symptom context follow-ups: "yes" (book with remembered doc + day/time),
+            # "no / another doctor" (offer next matching specialist), or a day/time ("On Monday at like 14").
             if not booking_forms.is_active(sid):
                 ctx = symptom_match.get_context(sid)
                 recent_doc = ctx.get('doctor_name') and (time.monotonic() - ctx.get('last_symptom_at', 0) < 900)
-                if recent_doc and clean in ('yes', 'yes please', 'yeah', 'yep', 'sure', 'ok', 'okay', 'please', 'go ahead', 'haan', 'han', 'ji', 'book it', 'yes book it'):
-                    normalized = f"book an appointment with doctor {ctx['doctor_name']}"
+                if recent_doc and clean in ('yes', 'yes please', 'yeah', 'yep', 'sure', 'ok', 'okay', 'please', 'go ahead', 'haan', 'han', 'ji', 'book it', 'yes book it', 'ok sure', 'okay sure'):
+                    parts = [f"book an appointment with doctor {ctx['doctor_name']}"]
+                    if ctx.get('preferred_day'):
+                        parts.append(f"on {ctx['preferred_day']}")
+                    if ctx.get('preferred_hour') is not None:
+                        parts.append(f"at {symptom_match._format_hour(ctx['preferred_hour']).lower()}")
+                    normalized = ' '.join(parts)
                     question = normalized
                     clean = normalized
+                elif recent_doc and re.search(
+                    r'^(?:no|nope|not (?:that|him|her)|no thanks|nahi)\b|\b(?:another|other|different|else)\s+doctor\b|\bsomeone\s+else\b',
+                    clean,
+                ) and not re.search(r'\b(bed|room|lab|ambulance|cancel|stop)\b', clean):
+                    docs_ctx = care._cached_rows(c, 'doctors', 60)
+                    alt = symptom_match.next_doctor_reply(sid, docs_ctx, normalized, lang)
+                    if alt:
+                        return alt
+                elif (recent_doc
+                      and not re.search(r'\b(bed|room|lab|blood test|mri|ct scan|x-?ray|ultrasound|ecg|ambulance|book|reserve|schedule|cancel|reschedule|open|fix|set\s*up|appointment|slot|consultation)\b', clean)):
+                    d_date = care.date_for(clean)
+                    d_hour = symptom_match.parse_flexible_hour(clean)
+                    if d_date or d_hour is not None:
+                        docs_ctx = care._cached_rows(c, 'doctors', 60)
+                        slot_res = symptom_match.match_slot_reply(sid, docs_ctx, normalized, d_date, d_hour, lang)
+                        if slot_res:
+                            return slot_res
                 elif (recent_doc
                       and re.search(r'\b(book|schedule|reserve|fix)\b', clean)
                       and not re.search(r'\b(bed|room|lab|blood test|mri|ct scan|x-?ray|ultrasound|ecg|ambulance|doctor|appointment|slot|consultation)\b', clean)):

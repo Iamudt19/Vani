@@ -244,8 +244,55 @@ def _format_doctor(doc) -> str:
     return f"Dr. {name} ({spec}) is available {day_str} from {hours} (consultation fee: {fee} rupees)"
 
 
+def parse_flexible_hour(text: str) -> float | None:
+    """Parse spoken times including 12h, 24h, and filler words like 'at like 14'."""
+    low = (text or '').lower()
+    m = re.search(r'\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(a\.?m\.?|p\.?m\.?|in the morning|in the afternoon|in the evening)\b', low)
+    if m:
+        hh = int(m[1]) % 12
+        mm = int(m[2] or 0)
+        suffix = m[3].replace('.', '')
+        if suffix in ('pm', 'in the afternoon', 'in the evening'):
+            hh += 12
+        return hh + mm / 60.0
+    m = re.search(r'\b([01]?\d|2[0-3]):([0-5]\d)\b', low)
+    if m:
+        return int(m[1]) + int(m[2]) / 60.0
+    m = re.search(r'\b(?:at|around|about|by)\s+(?:like\s+|maybe\s+|around\s+)?([01]?\d|2[0-3])\b', low)
+    if m:
+        hh = int(m[1])
+        if 1 <= hh <= 7:
+            hh += 12
+        return float(hh)
+    return None
+
+
+def _format_hour(h: float) -> str:
+    hh = int(h)
+    mm = round((h - hh) * 60)
+    ampm = 'AM' if hh < 12 else 'PM'
+    h12 = hh % 12 or 12
+    return f'{h12}:{mm:02d} {ampm}' if mm else f'{h12} {ampm}'
+
+
+def _doctor_works_at(doc, weekday: int | None, hour: float | None) -> bool:
+    _, _, _, weekdays, start, end, _ = doc
+    if weekday is not None and str(weekday) not in str(weekdays):
+        return False
+    if hour is not None and not (int(start) <= hour < int(end)):
+        return False
+    return True
+
+
+def _format_doctor_short(doc) -> str:
+    _, name, spec, weekdays, start, end, fee = doc
+    day_str = _format_days(str(weekdays))
+    hours = f"{_clock(int(start))} to {_clock(int(end))}"
+    return f"Dr. {name} ({spec}), available {day_str} from {hours} for {fee} rupees"
+
+
 def symptom_reply(sid: str | None, docs, question: str, lang: str = 'en', *, extra_hint: str = '') -> dict | None:
-    """Build an empathetic, DB-grounded reply for a symptom utterance."""
+    """Build an empathetic, DB-grounded reply suggesting ONE doctor at a time."""
     found = identify_specialty(question)
     if not found and not is_symptom_statement(question):
         return None
@@ -264,35 +311,41 @@ def symptom_reply(sid: str | None, docs, question: str, lang: str = 'en', *, ext
         update_context(
             sid,
             symptom_label=label,
+            specialty_key=spec_key if not fallback_gp else 'general',
             specialty=chosen[2] if chosen else spec_key,
             doctor_id=chosen[0] if chosen else None,
             doctor_name=chosen[1] if chosen else None,
+            rejected_ids=[],
+            preferred_day=None,
+            preferred_hour=None,
             last_symptom_at=time.monotonic(),
             repeat_count=(ctx.get('repeat_count', 0) + 1) if repeated else 1,
         )
 
+    has_more = len(matches) > 1
     if lang in ('hi', 'hinglish'):
         if chosen:
             _, name, spec, weekdays, start, end, fee = chosen
             day_str = _format_days(str(weekdays))
             hours = f"{_clock(int(start))} से {_clock(int(end))}"
+            alt_q = 'या कोई दूसरा डॉक्टर/दिन देखना चाहेंगे?' if has_more else 'या कोई दूसरा दिन?'
             if repeated:
                 text = (
                     f"जी, मैं समझ रही हूँ कि आपको {label} की परेशानी हो रही है। "
                     f"डॉक्टर {name} ({spec}) {day_str}, {hours} उपलब्ध हैं, शुल्क {fee} रुपये है। "
-                    "क्या मैं उनके साथ अपॉइंटमेंट बुक कर दूँ?"
+                    f"क्या आप उनके साथ अपॉइंटमेंट बुक करना चाहेंगे, {alt_q}"
                 )
             elif fallback_gp:
                 text = (
-                    f"हमें आपकी परेशानी के लिए खेद है। अभी हमारे डेटाबेस में इसका अलग विशेषज्ञ नहीं है, "
+                    f"आपकी परेशानी सुनकर खेद है। अभी इसका अलग विशेषज्ञ नहीं है, "
                     f"लेकिन डॉक्टर {name} ({spec}) {day_str}, {hours} उपलब्ध हैं (शुल्क {fee} रुपये)। "
-                    "मैं बीमारी का निदान नहीं कर सकती — क्या मैं उनके साथ अपॉइंटमेंट बुक करूँ?"
+                    f"मैं निदान नहीं कर सकती — क्या मैं उनके साथ बुक करूँ, {alt_q}"
                 )
             else:
                 text = (
                     f"आपकी परेशानी सुनकर खेद है। मैं निदान नहीं कर सकती, लेकिन इसके लिए "
-                    f"डॉक्टर {name} ({spec}) सही विकल्प हो सकते हैं — {day_str}, {hours}, शुल्क {fee} रुपये। "
-                    "क्या आप उनके साथ अपॉइंटमेंट बुक करना चाहेंगे?"
+                    f"डॉक्टर {name} ({spec}) {day_str}, {hours} उपलब्ध हैं (शुल्क {fee} रुपये)। "
+                    f"क्या आप इनके साथ अपॉइंटमेंट बुक करना चाहेंगे, {alt_q}"
                 )
         else:
             text = (
@@ -307,31 +360,29 @@ def symptom_reply(sid: str | None, docs, question: str, lang: str = 'en', *, ext
             'localized': True,
         }
 
-    # English humanized response
+    # English humanized response — always ONE doctor at a time
     if chosen:
-        if len(matches) > 1:
-            doc_lines = '; '.join(_format_doctor(d) for d in matches[:2])
-        else:
-            doc_lines = _format_doctor(chosen)
+        doc_line = _format_doctor_short(chosen)
+        alt_hint = ', or would you prefer another doctor or day?' if has_more else ', or would you prefer a different day?'
         if repeated:
             text = (
                 f"I'm still here with you — I understand you're dealing with {label}. "
-                f"{doc_lines}. "
+                f"{doc_line}. "
                 f"If the pain is severe or sudden, please seek urgent medical care right away. "
-                f"Would you like me to book an appointment with Dr. {chosen[1]}?"
+                f"Are you okay with Dr. {chosen[1]}{alt_hint}"
             )
         elif fallback_gp:
             text = (
                 f"I'm sorry you're dealing with {label}. I can't diagnose symptoms, "
-                f"and we don't currently list a dedicated specialist for that in our database. "
-                f"A good first step is {doc_lines}. "
-                f"Would you like me to help book a visit with Dr. {chosen[1]}, or connect you with reception?"
+                f"and we don't list a dedicated specialist for that right now. "
+                f"A good first step is {doc_line}. "
+                f"Are you okay booking with Dr. {chosen[1]}{alt_hint}"
             )
         else:
             text = (
                 f"I'm sorry to hear you're dealing with {label}. I can't diagnose symptoms, "
-                f"but {doc_lines}. "
-                f"Would you like me to book an appointment with Dr. {chosen[1]}?"
+                f"but {doc_line}. "
+                f"Are you okay with Dr. {chosen[1]}{alt_hint}"
             )
     else:
         text = (
@@ -346,6 +397,143 @@ def symptom_reply(sid: str | None, docs, question: str, lang: str = 'en', *, ext
         'detectedLang': lang, 'suggestedDoctor': chosen[0] if chosen else None,
         'localized': True,
     }
+
+
+def next_doctor_reply(sid: str | None, docs, question: str, lang: str = 'en') -> dict | None:
+    """Offer the next available doctor in the remembered specialty when caller declines."""
+    ctx = get_context(sid)
+    spec_key = ctx.get('specialty_key')
+    if not spec_key:
+        return None
+    rejected = list(ctx.get('rejected_ids') or [])
+    if ctx.get('doctor_id') and ctx['doctor_id'] not in rejected:
+        rejected.append(ctx['doctor_id'])
+    candidates = [d for d in doctors_for_specialty(docs, spec_key) if d[0] not in rejected]
+    label = ctx.get('symptom_label') or 'your visit'
+    if not candidates:
+        if sid:
+            update_context(sid, rejected_ids=[], last_symptom_at=time.monotonic())
+        msg = (
+            f"Dr. {ctx.get('doctor_name', 'that doctor')} is the only {ctx.get('specialty', 'matching')} specialist I see right now for {label}. "
+            "Would you like to try a different day with them, or should I connect you with reception?"
+            if lang == 'en' else
+            "अभी यही एक विशेषज्ञ उपलब्ध हैं। क्या आप दूसरा दिन देखना चाहेंगे या रिसेप्शन से बात करें?"
+        )
+        return {'reply': msg, 'topic': 'doctors', 'source': 'CarePlus', 'detectedLang': lang, 'localized': True}
+    chosen = candidates[0]
+    if sid:
+        update_context(
+            sid,
+            doctor_id=chosen[0],
+            doctor_name=chosen[1],
+            specialty=chosen[2],
+            rejected_ids=rejected,
+            last_symptom_at=time.monotonic(),
+        )
+    has_more = len(candidates) > 1
+    alt = ', or would you prefer another doctor or day?' if has_more else ', or would you prefer another day?'
+    if lang in ('hi', 'hinglish'):
+        msg = f"कोई बात नहीं। {_format_doctor_short(chosen)}। क्या आप डॉक्टर {chosen[1]} के साथ बुक करना चाहेंगे?"
+    else:
+        msg = f"No problem. How about {_format_doctor_short(chosen)}? Are you okay with Dr. {chosen[1]}{alt}"
+    return {
+        'reply': msg, 'topic': 'doctors', 'source': 'CarePlus',
+        'detectedLang': lang, 'suggestedDoctor': chosen[0], 'localized': True,
+    }
+
+
+def match_slot_reply(sid: str | None, docs, question: str, day_date, hour_val: float | None, lang: str = 'en') -> dict | None:
+    """When caller replies with a day/time after a symptom suggestion, match ONE doctor who actually works then."""
+    ctx = get_context(sid)
+    spec_key = ctx.get('specialty_key')
+    if not spec_key or not ctx.get('doctor_id'):
+        return None
+    matches = doctors_for_specialty(docs, spec_key)
+    if not matches:
+        return None
+    current_doc = next((d for d in matches if d[0] == ctx['doctor_id']), matches[0])
+    weekday = day_date.weekday() if day_date else None
+    day_name = day_date.strftime('%A') if day_date else None
+    when_bits = []
+    if day_name:
+        when_bits.append(f'on {day_name}')
+    if hour_val is not None:
+        when_bits.append(f'at {_format_hour(hour_val)}')
+    when_text = ' '.join(when_bits) or 'at that time'
+
+    if _doctor_works_at(current_doc, weekday, hour_val):
+        chosen = current_doc
+        switched = False
+    else:
+        others = [d for d in matches if d[0] != current_doc[0] and _doctor_works_at(d, weekday, hour_val)]
+        if others:
+            chosen = others[0]
+            switched = True
+        else:
+            day_str = _format_days(str(current_doc[3]))
+            hours = f"{_clock(int(current_doc[4]))} to {_clock(int(current_doc[5]))}"
+            if sid:
+                update_context(sid, preferred_day=str(day_date) if day_date else None,
+                               preferred_hour=hour_val, last_symptom_at=time.monotonic())
+            msg = (
+                f"None of our {current_doc[2]} doctors are scheduled {when_text}. "
+                f"Dr. {current_doc[1]} is available {day_str} from {hours} for {current_doc[6]} rupees. "
+                "Would you like to pick one of those days, or try a different time?"
+            )
+            return {
+                'reply': msg, 'topic': 'doctors', 'source': 'CarePlus',
+                'detectedLang': lang, 'suggestedDoctor': current_doc[0], 'localized': True,
+            }
+
+    if sid:
+        update_context(
+            sid,
+            doctor_id=chosen[0],
+            doctor_name=chosen[1],
+            specialty=chosen[2],
+            preferred_day=str(day_date) if day_date else None,
+            preferred_hour=hour_val,
+            last_symptom_at=time.monotonic(),
+        )
+    if switched:
+        msg = (
+            f"Dr. {current_doc[1]} isn't available {when_text}, but Dr. {chosen[1]} ({chosen[2]}) is available {when_text} "
+            f"(consultation fee: {chosen[6]} rupees). Are you okay with Dr. {chosen[1]}, or would you like another day?"
+        )
+    else:
+        msg = (
+            f"Yes, Dr. {chosen[1]} ({chosen[2]}) is available {when_text} for {chosen[6]} rupees. "
+            f"Would you like me to book that slot with Dr. {chosen[1]}?"
+        )
+    return {
+        'reply': msg, 'topic': 'doctors', 'source': 'CarePlus',
+        'detectedLang': lang, 'suggestedDoctor': chosen[0], 'localized': True,
+    }
+
+
+def is_mid_call_greeting(text: str) -> bool:
+    clean = re.sub(r'[.,!?।]+', '', (text or '').lower()).strip()
+    return bool(re.fullmatch(r'(?:ok(?:ay)?\s+|yeah\s+|uh\s+|um\s+)?(?:hello+|hi+|hey+|namaste|listening|are you there)', clean))
+
+
+def resume_prompt(sid: str | None, lang: str = 'en') -> dict | None:
+    """Continue naturally where the conversation left off instead of replaying the welcome menu."""
+    ctx = get_context(sid)
+    if not ctx.get('doctor_name'):
+        return None
+    doc_name = ctx['doctor_name']
+    label = ctx.get('symptom_label') or 'your visit'
+    when_bits = []
+    if ctx.get('preferred_day'):
+        when_bits.append(f"on {ctx['preferred_day']}")
+    if ctx.get('preferred_hour') is not None:
+        when_bits.append(f"at {_format_hour(ctx['preferred_hour'])}")
+    when_str = (' ' + ' '.join(when_bits)) if when_bits else ''
+    if lang in ('hi', 'hinglish'):
+        msg = f"जी, मैं सुन रही हूँ। हम {label} के लिए डॉक्टर {doc_name}{when_str} की बात कर रहे थे। क्या आप उनके साथ अपॉइंटमेंट बुक करना चाहेंगे या कोई दूसरा डॉक्टर/दिन देखें?"
+    else:
+        msg = f"Yes, I'm here! We were looking at Dr. {doc_name}{when_str} for {label}. Are you okay booking with Dr. {doc_name}, or would you like another doctor or day?"
+    return {'reply': msg, 'topic': 'doctors', 'source': 'CarePlus', 'detectedLang': lang, 'localized': True}
 
 
 def ambient_reply(lang: str = 'en') -> dict:

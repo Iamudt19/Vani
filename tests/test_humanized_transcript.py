@@ -59,7 +59,7 @@ class HumanizedTranscriptTests(unittest.TestCase):
         self.assertIn('900', r1['reply'])
         self.assertIn('sorry', r1['reply'].lower())
         self.assertIn("can't diagnose", r1['reply'].lower())
-        self.assertIn('book an appointment', r1['reply'].lower())
+        self.assertIn('are you okay with dr. das', r1['reply'].lower())
 
         # Turn 2: leg pain -> Orthopedic (Dr. Kumar), never "could not find"
         r2 = self.ask('I am having leg pain.')
@@ -242,6 +242,59 @@ class HumanizedTranscriptTests(unittest.TestCase):
             durable_jobs.run_once()
             self.assertEqual(mail.call_count, 1)
             self.assertEqual(mail.call_args.args[0]['To'], 'udit.kumar@gmail.com')
+
+    def test_hand_pain_one_doctor_slot_switch_and_mid_call_hello(self):
+        # Add a second Orthopedic doctor (Dr. Mishra, Mon-Sat 12 PM to 8 PM)
+        with care.connect() as c:
+            c.insert('doctors', dict(
+                id='D20', name='Mishra', specialty='Orthopedic',
+                weekdays='012345', start=12, end=20, fee=700,
+            ))
+        care._STATIC_CACHE.clear()
+
+        # 1. Suggests ONLY ONE doctor (Dr. Kumar, NOT both Kumar and Mishra!)
+        r1 = self.ask('I am having hand pain')
+        self.assertIn('Kumar', r1['reply'])
+        self.assertNotIn('Mishra', r1['reply'])
+        self.assertIn('another doctor', r1['reply'].lower())
+
+        # 2. "On Monday at like 14" switches automatically to Dr. Mishra (12 PM-8 PM)
+        #    and does NOT dump all doctors!
+        r2 = self.ask('On Monday at like 14')
+        self.assertIn('Mishra', r2['reply'])
+        self.assertIn('2 PM', r2['reply'])
+        self.assertNotIn('doctors scheduled', r2['reply'].lower())
+
+        # 3. "Okay hello" continues naturally instead of replaying welcome menu!
+        r3 = self.ask('Okay hello')
+        self.assertIn('Mishra', r3['reply'])
+        self.assertNotIn("you're speaking with careplus", r3['reply'].lower())
+
+        # 4. Saying "yes" starts booking Dr. Mishra with the remembered day/time
+        r4 = self.ask('yes')
+        self.assertEqual(r4.get('step'), 'choose-mode')
+        self.assertIn('Mishra', r4['reply'])
+
+        # 5. Declining first doctor ("another doctor") offers the next matching doctor
+        forms.clear(self.sid)
+        symptom_match.clear_context(self.sid)
+        first = self.ask('I am having hand pain')
+        self.assertIn('Kumar', first['reply'])
+        second = self.ask('no, another doctor')
+        self.assertIn('Mishra', second['reply'])
+        self.assertNotIn('Kumar', second['reply'])
+
+    def test_bare_date_never_dumps_fifteen_doctors(self):
+        with care.connect() as c:
+            for idx, name in enumerate(('A', 'B', 'C', 'D', 'E'), 30):
+                c.insert('doctors', dict(
+                    id=f'D{idx}', name=f'Doc{name}', specialty='Dermatologist',
+                    weekdays='012345', start=10, end=14, fee=600,
+                ))
+        care._STATIC_CACHE.clear()
+        r = care.answer('Who works on Monday?', public=True)['reply']
+        self.assertIn('which specialty or symptom', r.lower())
+        self.assertNotIn('DocE', r)
 
 
 if __name__ == '__main__':

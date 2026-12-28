@@ -260,6 +260,9 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
                 _,name,spec,w,a,b,fee=doc
                 return say(f'Doctor {name}, {spec}, works on '+', '.join(days[int(i)] for i in w)+f' from {clock(a)} to {clock(b)}. Consultation costs {fee} rupees.','doctors')
             if date:
+                if len(found) > 4:
+                    sample = ', '.join(f"Dr. {d[1]} ({d[2]})" for d in found[:3])
+                    return say(f"{len(found)} doctors are scheduled that day, including {sample}. Which specialty or symptom are you looking for?", 'doctors')
                 return say(f'{len(found)} doctors scheduled. '+' '.join(f'{d[1]} from {clock(d[4])} to {clock(d[5])}.' for d in found),'doctors')
             return say(f'{len(found)} doctors scheduled. '+', '.join(d[1] for d in found)+'.','doctors')
         if topic=='nurses':
