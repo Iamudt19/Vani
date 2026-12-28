@@ -2,10 +2,6 @@
   "installCommand": "npm install",
   "rewrites": [
     {
-      "source": "/api/transcribe",
-      "destination": "https://vani-rfih.onrender.com/api/transcribe"
-    },
-    {
       "source": "/phone",
       "destination": "/index.html"
     },
