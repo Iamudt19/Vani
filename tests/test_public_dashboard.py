@@ -11,9 +11,17 @@ import booking
 import care
 import desk
 import public_dashboard
+import public_api
 
 
 class PublicDashboardTest(unittest.TestCase):
+    def test_private_routes_never_open_without_staff_token(self):
+        with patch.dict(os.environ, {'VANI_ADMIN_TOKEN':'', 'VANI_REQUIRE_ADMIN_AUTH':'false'}):
+            self.assertFalse(public_api.admin({}))
+        with patch.dict(os.environ, {'VANI_ADMIN_TOKEN':'x'*32}):
+            self.assertFalse(public_api.admin({}))
+            self.assertTrue(public_api.admin({'Authorization':'Bearer '+'x'*32}))
+
     def test_snapshot_excludes_patient_and_session_data(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'VANI_STORAGE':'sqlite'}), \
                 patch.object(care, 'db', Path(tmp) / 'test.sqlite'):
