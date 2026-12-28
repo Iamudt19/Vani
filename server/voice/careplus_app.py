@@ -302,8 +302,22 @@ class Handler(BaseHTTPRequestHandler):
         self.send(json.dumps(obj).encode(),'application/json',status)
 
     def do_HEAD(self):
-        if self.path in ('/', '/health'):
+        path=self.path.split('?')[0]
+        if path in ('/', '/health'):
             self.send_response(200)
+            self.end_headers()
+        elif path=='/api/twilio/audio':
+            from urllib.parse import parse_qs
+            import gemini_live
+            qs=parse_qs(self.path.split('?',1)[1] if '?' in self.path else '')
+            clip_id=(qs.get('id') or [''])[0]
+            wav=gemini_live.get_audio(clip_id) if clip_id else None
+            if not wav:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Type','audio/wav')
+            self.send_header('Content-Length',str(len(wav)))
             self.end_headers()
         else:
             self.send_error(404)
