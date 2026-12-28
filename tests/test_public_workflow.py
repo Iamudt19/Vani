@@ -79,6 +79,14 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
         sid=self.session()
         self.assertEqual(self.request('/api/ask',{'session':sid[:-1]+'X','question':'hello'})[0],401)
 
+    def test_public_qr_is_visible_without_staff_token(self):
+        with closing(http.client.HTTPConnection('127.0.0.1',self.port,timeout=8)) as client:
+            client.request('GET','/api/qr')
+            response=client.getresponse()
+            self.assertEqual(response.status,200)
+            self.assertIn('image/svg+xml',response.getheader('Content-Type'))
+            self.assertIn(b'<svg',response.read())
+
     def test_reminder_capability_survives_session_renewal(self):
         mailbox=str(uuid.uuid4())
         first=self.request('/api/session',{'mailbox':mailbox})[1]['session']

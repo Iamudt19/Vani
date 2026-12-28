@@ -321,6 +321,11 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/public-dashboard':
             import public_dashboard
             return self.payload(cached_json('public-dashboard',15,public_dashboard.snapshot))
+        if path=='/api/qr':
+            # The public dialer URL contains no patient or session information.
+            import checkin
+            base=os.getenv('VANI_ALLOWED_ORIGINS','https://vani-sepia-five.vercel.app').split(',')[0].strip().rstrip('/')
+            return self.send(checkin.qr_svg(base+'/phone'),'image/svg+xml')
         if public and path=='/api/queue-count' and not public_api.admin(self.headers):
             return self.payload({'count':0,'available':False})
         if public and not public_api.admin(self.headers):
@@ -365,14 +370,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload(cached_json('evals',30,load_evals))
             except (OSError,ValueError):
                 return self.payload({'available':False,'outcomes':[],'live_reviews':[]},500)
-        if path=='/api/qr':
-            import io, qrcode, qrcode.image.svg
-            base=os.getenv('VANI_ALLOWED_ORIGINS','https://vani-sepia-five.vercel.app').split(',')[0].strip().rstrip('/')
-            target=base+'/phone'
-            img=qrcode.make(target,image_factory=qrcode.image.svg.SvgPathImage,border=2)
-            buf=io.BytesIO()
-            img.save(buf)
-            return self.send(buf.getvalue(),'image/svg+xml')
         if path=='/api/booking-form':
             from urllib.parse import parse_qs
             import booking_forms

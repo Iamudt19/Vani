@@ -1,5 +1,7 @@
 """Read-only dashboard summaries. Never select patient or session identifiers."""
 from collections import Counter
+from datetime import datetime
+import os
 import statistics
 
 import booking
@@ -11,10 +13,33 @@ def snapshot():
     today = care.now().date().isoformat()
     midnight = int(care.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     with care.connect(readonly=True) as c:
-        live = c.select('desk_calls', ['1'], {'ended': None, 'seen': {'$gt': now-75}}).fetchall()
+        live = c.select('desk_calls', ['token', 'started', 'seen'], {'ended': None, 'seen': {'$gt': now-75}},
+                        order=[('seen', -1)]).fetchall()
         calls = c.select('desk_calls', ['started'], {'started': {'$gte': midnight}}).fetchall()
-        events = c.select('desk_events', ['latency'], {'at': {'$gte': midnight}}).fetchall()
-        latency = [v for (v,) in events if isinstance(v, (int, float)) and v >= 0]
+        events = c.select('desk_events', ['at', 'latency', 'service', 'stage'], {'at': {'$gte': midnight}}).fetchall()
+        latency = [v for _, v, _, _ in events if isinstance(v, (int, float)) and v >= 0]
+        hourly = [0] * 24
+        reasons = Counter()
+        for at, _, service, stage in events:
+            if isinstance(at, (int, float)):
+                hourly[datetime.fromtimestamp(at, care.now().tzinfo).hour] += 1
+            # Only fixed categories leave the server, never free text or identifiers.
+            category = str(service or '').strip().lower()
+            label = {'doctor':'Doctor appointments', 'bed':'Beds', 'lab':'Lab tests',
+                     'ambulance':'Ambulance', 'payment':'Payments'}.get(category, 'General information')
+            reasons[label] += 1
+        recent = {}
+        for token, service, stage in c.select('desk_events', ['token','service','stage'],
+                {'token': {'$in': [row[0] for row in live[:100]]}}, order=[('id', -1)], limit=1000):
+            if token not in recent:
+                category = {'doctor':'Doctor appointments', 'bed':'Beds', 'lab':'Lab tests',
+                            'ambulance':'Ambulance', 'payment':'Payments'}.get(str(service or '').strip().lower(), 'General information')
+                step = str(stage or '').lower()
+                status = 'Booking in progress' if step in ('name','mobile','otp','confirm','arrival','booking updated') else 'With reception' if step == 'staff request' else 'Answering'
+                recent[token] = (category, status)
+        activity = [dict(category=recent.get(token, ('General information','Answering'))[0],
+                         status=recent.get(token, ('General information','Answering'))[1],
+                         durationSeconds=max(0, now-int(started or now))) for token, started, _ in live[:100]]
         handoffs = c.select('desk_handoffs', ['priority'], {'status': {'$ne': 'Resolved'}}).fetchall()
         beds = Counter((kind, status) for kind, status in c.select('beds', ['type', 'status']))
         doctors = [dict(name=n, specialty=s, weekdays=w, start=a, end=b, fee=f)
@@ -31,4 +56,6 @@ def snapshot():
                 medianMs=round(statistics.median(latency)) if latency else None,
                 openRequests=len(handoffs), urgentRequests=sum(p == 'Urgent' for (p,) in handoffs),
                 beds=[dict(type=k, status=s, count=n) for (k,s),n in sorted(beds.items())],
-                doctors=doctors, departments=departments, services=services, upcoming=upcoming)
+                doctors=doctors, departments=departments, services=services, upcoming=upcoming,
+                hourly=hourly, reasons=[dict(name=k,count=v) for k,v in reasons.most_common()], activity=activity,
+                twilioConfigured=bool(all(os.getenv('TWILIO_'+k) for k in ('ACCOUNT_SID','AUTH_TOKEN','PHONE_NUMBER'))))

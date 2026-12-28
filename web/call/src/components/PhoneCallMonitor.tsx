@@ -8,13 +8,15 @@ export default function PhoneCallMonitor({onVisible}:{onVisible:(value:boolean)=
  const [now,tick]=useState(Date.now());
  const box=useRef<HTMLDivElement>(null);
  useEffect(()=>{
+  // The Android bridge exists only on the local development host.
+  if(!['localhost','127.0.0.1','[::1]'].includes(location.hostname))return;
   let stopped=false;let timer:ReturnType<typeof setTimeout>;let controller:AbortController|undefined;
   const poll=async()=>{
    controller=new AbortController();const deadline=setTimeout(()=>controller?.abort(),4000);
    try{const result=await fetch('/api/phone/state',{signal:controller.signal});if(!result.ok)throw Error();const next=await result.json();if(!stopped)setState(next);}
    catch{if(!stopped)setState(previous=>({...previous,active:false,available:false,phase:'offline',partial:''}));}
    finally{clearTimeout(deadline);}
-   if(!stopped)timer=setTimeout(poll,200);
+   if(!stopped)timer=setTimeout(poll,1500);
   };
   void poll();const clock=setInterval(()=>tick(Date.now()),1000);
   return()=>{stopped=true;controller?.abort();clearTimeout(timer);clearInterval(clock)};

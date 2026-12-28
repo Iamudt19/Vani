@@ -1,10 +1,23 @@
 import {useEffect,useState} from 'react';
 import TwilioCallTest from './TwilioCallTest';
+import './dashboard.css';
+import './public-dashboard.css';
 
 type Snapshot={now:number;live:number;callsToday:number;turnsToday:number;medianMs:number|null;
   openRequests:number;urgentRequests:number;beds:{type:string;status:string;count:number}[];
   doctors:{name:string;specialty:string;weekdays:string;start:number;end:number;fee:number}[];
-  departments:{name:string;hours:string}[];services:{name:string;fee:number}[];upcoming:Record<string,number>};
+  departments:{name:string;hours:string}[];services:{name:string;fee:number}[];upcoming:Record<string,number>;
+  hourly?:number[];reasons?:{name:string;count:number}[];activity?:{category:string;status:string;durationSeconds:number}[];
+  twilioConfigured?:boolean};
+
+function CallEntry(){
+  const [failed,setFailed]=useState(false);
+  return <div className="public-call-entry">
+    {!failed?<img src="/api/qr" alt="QR code to open the Vani web dialer" width={116} height={116} onError={()=>setFailed(true)}/>:<span className="qr-fallback">Open /phone</span>}
+    <div><h2>Scan to call live</h2><p>Open the web dialer on your phone. Allow microphone access to speak with Vani.</p>
+      <a className="public-link" href="/phone">Open web dialer →</a></div>
+  </div>;
+}
 
 export default function PublicDashboard({view}:{view:string}){
   const [data,setData]=useState<Snapshot>();
@@ -31,14 +44,25 @@ export default function PublicDashboard({view}:{view:string}){
     'Median response':data.medianMs===null?'—':data.medianMs+' ms',
     'Open requests':data.openRequests,'Urgent requests':data.urgentRequests
   }:{};
-  return <main className="db">
-    <div className="db-title"><div><h1>{title}</h1><small role="status">Open read-only view · {offline?'Connection unavailable':data?'Updated '+new Date(data.now*1000).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'}):'Connecting…'}</small></div>
+  const peak=Math.max(1,...(data?.hourly??[]));
+  return <main className="db public-vani">
+    <div className="db-title"><div><h1>{title}</h1><small role="status">Open dashboard · {offline?'Connection unavailable':data?'Updated '+new Date(data.now*1000).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'}):'Connecting…'}</small></div>
       <button onClick={()=>refresh(n=>n+1)}>↻ Refresh</button></div>
     {offline&&<p role="alert">Could not refresh. Retrying automatically.</p>}
+    {(view==='live'||view==='console')&&<CallEntry/>}
     {data&&<>
-      <section>{Object.entries(metrics).map(([label,value])=><div key={label}>{label}<strong>{value}</strong></div>)}</section>
+      <div className="public-metrics">{Object.entries(metrics).map(([label,value])=><div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
+      {(view==='live'||view==='console')&&<div className="public-panel"><h2>Current call activity</h2>
+        {data.activity?.length?<div className="public-activity">{data.activity.map((a,i)=><div key={i}><span className="public-dot"/> <b>Call {i+1}</b><span>{a.category}</span><small>{a.status} · {Math.floor(a.durationSeconds/60)}m {a.durationSeconds%60}s</small></div>)}</div>:<p>No active calls right now.</p>}
+      </div>}
+      {view==='review'&&<div className="public-panel"><h2>Response activity by hour</h2><p>Recorded turns today, in IST.</p>
+        <div className="public-chart" role="img" aria-label={(data.hourly??[]).map((v,i)=>`${i}:00 ${v} turns`).join(', ')}>
+          {(data.hourly??[]).map((v,i)=><div key={i} title={`${i}:00 · ${v} turns`}><i style={{height:`${v/peak*100}%`}}/><small>{i%3===0?i:''}</small></div>)}
+        </div>
+        <h2>Common requests</h2>{data.reasons?.length?data.reasons.map(r=><div className="public-reason" key={r.name}><span>{r.name}</span><b>{r.count}</b></div>):<p>No requests recorded today.</p>}
+      </div>}
       {view==='reception'&&<article><h2>Active and upcoming bookings</h2>
-        <section>{Object.entries(data.upcoming).map(([name,count])=><div key={name}>{name}<strong>{count}</strong></div>)}</section>
+        <div className="public-metrics">{Object.entries(data.upcoming).map(([name,count])=><div key={name}><span>{name}</span><strong>{count}</strong></div>)}</div>
         <h2>Bed capacity</h2><div className="db-scroll"><table><thead><tr><th>Type</th><th>Status</th><th>Count</th></tr></thead>
           <tbody>{data.beds.map(b=><tr key={b.type+b.status}><td>{b.type}</td><td>{b.status}</td><td>{b.count}</td></tr>)}</tbody></table></div>
       </article>}
@@ -50,8 +74,8 @@ export default function PublicDashboard({view}:{view:string}){
         <h2>Departments</h2>{data.departments.map(d=><p key={d.name}>{d.name} · {d.hours}</p>)}
         <h2>Services</h2>{data.services.map(s=><p key={s.name}>{s.name} · ₹{s.fee}</p>)}
       </article>}
-      <p>Patient identities and call transcripts are excluded from this view.</p>
     </>}
     {(view==='live'||view==='console')&&<TwilioCallTest/>}
+    <p className="public-note">Patient identities and call transcripts are protected. Booking changes and detailed records are available in the <a href="/staff">staff workspace</a>.</p>
   </main>;
 }

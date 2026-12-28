@@ -34,6 +34,9 @@ class PublicDashboardTest(unittest.TestCase):
             result = public_dashboard.snapshot()
             self.assertEqual(result['live'], 1)
             self.assertEqual(result['medianMs'], 123)
+            self.assertEqual(sum(result['hourly']), 1)
+            self.assertEqual(result['activity'][0]['category'], 'Doctor appointments')
+            self.assertEqual(result['reasons'][0]['count'], 1)
             self.assertTrue(result['doctors'])
             serialized = json.dumps(result)
             for private in ('PRIVATE-SESSION', 'PRIVATE-REF', 'patient', 'mobile', 'token'):
