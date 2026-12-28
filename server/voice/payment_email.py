@@ -19,6 +19,20 @@ pending={}
 lock=threading.Lock()
 
 
+def confirm_prompt(email, lang='en'):
+    words = {'@':'at', '.':'dot', '_':'underscore', '-':'dash', '+':'plus', '%':'percent'}
+    spelled = ', '.join(words.get(ch, ch.upper()) for ch in email)
+    if lang == 'en':
+        return f'I heard {spelled}. Is that correct? Say yes, or spell your email again.'
+    return f'मैंने सुना {spelled}। क्या यह सही है? हाँ कहें या ईमेल दोबारा अक्षर-अक्षर बताएं।'
+
+
+def confirmed(text):
+    return bool(re.fullmatch(
+        r"(?:yes|yeah|yep|haan?|हाँ|हां|जी हाँ|जी हां)(?:[ ,]+(?:please|correct|that['\u2019]?s correct|send it|with feedback|सही है))?",
+        text.lower().strip(' .!?।,')))
+
+
 def address(text):
     if not isinstance(text,str):return
     text=text.strip().rstrip('.।,')
@@ -300,7 +314,7 @@ def route(owner,q,lang,sid=None):
         return route(owner,'pay at reception',lang)
     if not to and is_affirmative(value) and not chosen:
         return booking.result('Would you like the payment link by email, SMS, both, or will you pay at reception?' if en else 'ईमेल लिंक चाहिए, एसएमएस, दोनों, या रिसेप्शन पर भुगतान करेंगे?',step='payment-choice',service='Payment')
-    if to and is_affirmative(value):
+    if to and confirmed(value):
         with lock:
             if pending.pop(owner,None)!=current:return booking.result('Please request the link again.')
         if not configured():return unavailable_link(owner,ref,lang)
@@ -351,8 +365,8 @@ def route(owner,q,lang,sid=None):
     with lock:pending[owner]=(ref,(via_mode,number,candidate) if via_mode in ('whatsapp','both') else candidate,expiry)
     if candidate and en:
         destination='WhatsApp ending in '+number[-4:] if via_wa else ('email and SMS ending in '+number[-4:] if via_both else 'email')
-        return booking.result(f'Check the email on screen for your confirmation. Say yes to send the test link by {destination}, or yes with feedback to also receive a feedback email after this call.',step='email-confirm',service='Payment',emailPreview=candidate)
+        return booking.result(confirm_prompt(candidate,lang)+f' Say yes with feedback to also get a feedback email after delivery by {destination}.',step='email-confirm',service='Payment',emailPreview=candidate)
     if not candidate:
         return booking.result('Please type the full email address or say skip.' if en else 'पूरा ईमेल टाइप करें या स्किप कहें।',step='email',service='Payment')
-    return booking.result('Is the email address on screen correct? Say yes to send the link, or give me the correct address.' if en else 'स्क्रीन पर ईमेल जाँचें। भेजने के लिए हाँ बोलें या सही ईमेल डालें।',
+    return booking.result(confirm_prompt(candidate,lang),
                           step='email-confirm',service='Payment',emailPreview=candidate)

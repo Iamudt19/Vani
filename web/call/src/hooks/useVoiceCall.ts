@@ -533,7 +533,7 @@ export function useVoiceCall(){
     try{
       if(!replay){
         submitting.current=true;setWaiting(true);
-        message('user',step.startsWith('email')?'Email response':requestSms?'Send code by SMS':step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
+        message('user',step==='lookup-email'?'Booking lookup':step==='lookup-otp'?'Verification code':step.includes('email')?'Email response':requestSms?'Send code by SMS':step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
         const controller=new AbortController();pendingAsk.current=controller;
         const fillerTimer=window.setTimeout(()=>{
           if(id===turn.current&&submitting.current)setHint(language.current==='en'?'Checking that for you…':'जाँच रही हूँ…');
@@ -557,7 +557,7 @@ export function useVoiceCall(){
         setStep(result.step??'');setHold(result.holdUntil??0);
         if(result.step==='type'||result.step==='arrival'){verify('');setSms([])}
         if(!smsActive&&/^\d{6}$/.test(String(result.otp??'')))setSms([{id:'demo',sender:'CarePlus · Demo',message:'Mock verification code '+result.otp,ts:Date.now()}]);
-        if(result.verified){verify(smsActive?'SMS verified':'Demo caller');otpError('');setSms([])}
+        if(result.verified){verify(Array.isArray(result.bookings)?'Contact verified':smsActive?'SMS verified':'Demo caller');otpError('');setSms([])}
         if(Array.isArray(result.bookings))setVerifiedBookings(result.bookings);
         if(typeof result.afterHours==='boolean')setAfterHours(result.afterHours);
         if(result.detectedLang&&['en','hi','hinglish'].includes(result.detectedLang)&&result.detectedLang!==language.current){

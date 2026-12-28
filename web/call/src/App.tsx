@@ -215,7 +215,7 @@ export function App() {
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("cancel")}>Cancel</button>
           </div>}
           {step && step!=="checkout" && step!=="payment-choice" && !step.startsWith("email") && <div role="status" style={{background:"#e6f6f3",padding:12,borderRadius:10}}>
-            <strong>{service} booking · {step==="otp"?"Verify mobile":step}</strong>
+            <strong>{service==="Lookup" ? (step==="lookup-otp" ? "Enter your six-digit code" : "Find your booking") : <>{service} booking · {step==="otp"?"Verify mobile":step}</>}</strong>
             {holdUntil>0 && <> · Hold ends at {new Date(holdUntil*1000).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"})} IST</>}
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Cancel")}>Stop this request</button>
           </div>}
@@ -270,8 +270,8 @@ export function App() {
               type="text"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              inputMode={step.startsWith("email")?"email":"text"}
-              placeholder={step.startsWith("email")?"name@example.com":isLive ? "Type your question or answer…" : "Start call first..."}
+              inputMode={step==="lookup-otp"?"numeric":step==="email"||step==="form-email"?"email":"text"}
+              placeholder={step==="lookup-otp"?"Six-digit code":step==="lookup-email"?"Booking ID, phone or email":step==="email-confirm"?"Yes or corrected email":step.includes("email")?"name@example.com":isLive ? "Type your question or answer…" : "Start call first..."}
               disabled={!isLive}
             />
             <button type="submit" disabled={waiting || !isLive || !draft.trim()}>

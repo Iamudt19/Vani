@@ -136,7 +136,9 @@ def route(sid,q,lang,*,payments=True,live_transfer=False,draft_loaded=False,draf
         # Fast-path: skip payment DB lookups when there is no draft and the query
         # is clearly not about payments or emails.
         ql=q.lower()
-        maybe_payment=bool(re.search(r'\b(pay|payment|paid|deposit|link|email|e-?mail|mail|whatsapp|sms|reception|counter|cash|resend|bhugtan|paisa|paise)\b|@|पेमेंट|भुगतान|रिसेप्शन|ईमेल|लिंक',ql))
+        with payment_email.lock:
+            awaiting_payment = token(sid) in payment_email.pending
+        maybe_payment=awaiting_payment or bool(re.search(r'\b(pay|payment|paid|deposit|link|email|e-?mail|mail|whatsapp|sms|reception|counter|cash|resend|bhugtan|paisa|paise)\b|@|पेमेंट|भुगतान|रिसेप्शन|ईमेल|लिंक',ql))
         answer=((None if (active_step or not maybe_payment) else payment_email.route(token(sid),q,lang,sid)) or (payment_question(sid,q,lang) if maybe_payment else None)) if payments else None
         if answer:return answer
     if not urgent and not re.search(r'\b(human|receptionist|talk to a person|call ?back|billing help|pre.approval|speak to staff|transfer me|(?:speak|talk|connect|transfer).{0,30}(?:reception|person|staff))\b|इंसान से|रिसेप्शनिस्ट|रिसेप्शन.{0,15}बात|reception se baat',q,re.I):

@@ -20,6 +20,7 @@ import threading
 import time
 
 import booking
+import booking_forms
 import care
 import delivery
 import payment_email
@@ -32,6 +33,7 @@ MAX_ATTEMPTS = 5
 
 _lock = threading.Lock()
 _sessions = {}
+_recent = {}
 _ephemeral_key = secrets.token_bytes(32)
 
 _TRIGGER_RE = re.compile(
@@ -39,10 +41,21 @@ _TRIGGER_RE = re.compile(
     r'my bed|my lab|my trip|my ambulance|my reservation|my payment|'
     r'find (?:my |the )?booking|show (?:my |the )?booking|lookup booking|look up booking|'
     r'status of (?:my |the )?booking|when can i come|when is my|i have a booking)\b|'
+    r'\b(existing appointment|already booked|booking (?:status|details|number|id)|check (?:an? |for )?booking)\b|'
     r'मेरी बुकिंग|मेरा अपॉइंटमेंट|कब आना',
     re.I,
 )
 _CANCEL_RE = re.compile(r'^(cancel|stop|never ?mind|exit|skip|रद्द|छोड़ो)$', re.I)
+
+
+def requested(text):
+    return bool(_TRIGGER_RE.search(text) and re.search(
+        r'booking|appointment|reservation|already booked|बुकिंग|अपॉइंटमेंट',text,re.I) and not re.search(
+        r'\b(cancel|reschedule|move|change|book a|new booking)\b|रद्द', text, re.I))
+
+
+def _reference(text):
+    return None if '@' in text else booking_forms.extract_id(text)
 
 
 def _secret():
@@ -87,7 +100,7 @@ def is_active(sid):
     with _lock:
         _sweep(now)
         state = _sessions.get(sid)
-        return bool(state and state.get('step') in ('contact', 'otp'))
+        return bool(state and state.get('step') in ('contact', 'confirm_email', 'otp'))
 
 
 def _send_email_otp(to_email, code, ref=None):
@@ -135,6 +148,14 @@ def _booking_record(c, ref):
         return None
     when_str = booking.display(active['original']) + ' IST' if active else 'not active'
     resource = active.get('resource') if active else 'released'
+    status = 'Inactive'
+    if active:
+        row = c.select(tbl, ['status'], {'id':ref}).fetchone()
+        status = row[0] if row else 'Inactive'
+        if svc == 'Doctor':
+            doctor = c.select('doctors', ['name'], {'id':resource}).fetchone()
+            if doctor:
+                resource = doctor[0]
     if pstate in ('Test paid', 'Paid'):
         pay_str = f'₹{amount} deposit verified'
     elif pref == 'Reception':
@@ -144,7 +165,7 @@ def _booking_record(c, ref):
     return dict(
         reference=ref, service=svc, resource=resource, patient=patient_name,
         when=when_str, payment=pay_str, state=pstate,
-        status=active.get('status', 'Confirmed') if active else 'Inactive',
+        status=status,
         mobile=mobile, email=(email or '').strip().lower() or None,
     )
 
@@ -173,7 +194,7 @@ def _fetch_for_verified(channel, contact, target_ref=None, question=''):
                     items.append(_strip_private(rec))
             return items
         if channel == 'email':
-            rows = c.select('desk_payments', ['reference', 'notify_email'], order=[('_order', -1)], limit=200).fetchall()
+            rows = c.select('desk_payments', ['reference', 'notify_email'], {'notify_email':contact}, order=[('_order', -1)]).fetchall()
             for ref, notify_email in rows:
                 if ref in seen or not notify_email or notify_email.strip().lower() != contact:
                     continue
@@ -238,7 +259,7 @@ def route(sid, question, lang='en'):
         _sweep(now)
         state = _sessions.get(sid)
 
-    if state and state.get('step') in ('contact', 'otp') and _CANCEL_RE.match(clean):
+    if state and state.get('step') in ('contact', 'confirm_email', 'otp') and _CANCEL_RE.match(clean):
         clear(sid)
         return booking.result('Booking lookup cancelled.' if en else 'बुकिंग जाँच रद्द की गई।')
 
@@ -293,64 +314,77 @@ def route(sid, question, lang='en'):
 
     # Starting a new lookup
     if not state:
-        ref = services.reference(clean)
+        ref = _reference(clean) if requested(clean) or clean.startswith('req') else services.reference(clean)
         if not (_TRIGGER_RE.search(clean) or ref):
             return None
-        email_cand = payment_email.address(question)
-        mob_cand = _extract_mobile(question)
-        if not email_cand and not mob_cand:
-            with _lock:
-                _sessions[sid] = {'step': 'contact', 'target_ref': ref or None, 'expires': now + OTP_TTL}
-            msg = (
-                f'To verify you are authorized for {ref}, please say or type the registered email address or 10-digit mobile number.'
-                if ref else
-                'To check your existing booking, please say or type the registered email address or 10-digit mobile number.'
-            )
-            return booking.result(msg if en else 'अपनी बुकिंग सत्यापित करने के लिए पंजीकृत ईमेल या 10 अंकों का मोबाइल नंबर बताएं।',
-                                  step='lookup-email', service='Lookup')
-        state = {'step': 'contact', 'target_ref': ref or None, 'expires': now + OTP_TTL}
+        state = {'step':'contact', 'expires':now + OTP_TTL}
+        with _lock:
+            _sessions[sid] = state
 
     step = state['step']
-
-    # Step 1: Receive registered email OR mobile, verify ownership silently, send OTP
-    if step == 'contact':
+    if step in ('contact', 'confirm_email'):
         target_ref = state.get('target_ref')
-        email_cand = payment_email.address(question)
-        mob_cand = None if email_cand else _extract_mobile(question)
-        if not email_cand and not mob_cand:
+        supplied_ref = _reference(clean)
+        if supplied_ref:
+            target_ref = supplied_ref
+            if target_ref.startswith('REQ-'):
+                with care.connect(readonly=True) as c:
+                    row = c.select('booking_forms',['reference'],{'id':target_ref}).fetchone()
+                    if row and row[0]:
+                        target_ref = row[0]
+            state['target_ref'] = target_ref
+        confirmed = step == 'confirm_email' and payment_email.confirmed(clean)
+        previous = state.pop('candidate', None)
+        state['step'] = 'contact'
+        email = previous if confirmed else booking_forms._extract_inline_email(question) or payment_email.address(question)
+        mobile = None if email else _extract_mobile(question)
+        if email and not confirmed:
+            state.update(step='confirm_email',candidate=email)
+            return booking.result(payment_email.confirm_prompt(email, lang),
+                                  step='email-confirm', service='Lookup', emailPreview=email)
+        if step == 'confirm_email' and not email and not mobile and not supplied_ref:
+            return booking.result('Please spell your registered email again.' if en else 'अपना ईमेल दोबारा बताएं।',
+                                  step='lookup-email', service='Lookup')
+        if not email and not mobile and not supplied_ref:
             return booking.result(
-                'Please say or type a valid registered email address or 10-digit mobile number, or say cancel.'
-                if en else 'कृपया सही ईमेल पता या 10 अंकों का मोबाइल नंबर बताएं, या cancel कहें।',
-                step='lookup-email', service='Lookup',
-            )
-        channel = 'email' if email_cand else 'sms'
-        contact = email_cand or mob_cand
-        # If a specific reference was requested, confirm the supplied contact matches it
+                'Sure. What is your booking number or the 10-digit mobile number used to book? You can also give your registered email.'
+                if en else 'अपना बुकिंग नंबर, पंजीकृत 10 अंकों का मोबाइल नंबर या ईमेल बताएं।',
+                step='lookup-email', service='Lookup')
+        channel = 'email' if email else 'sms'
+        contact = email or mobile
         if target_ref:
             with care.connect(readonly=True) as c:
                 rec = _booking_record(c, target_ref)
-            if not rec or ((channel == 'email' and rec.get('email') != contact) or (channel == 'sms' and rec.get('mobile') != contact)):
+            registered = (rec or {}).get('email' if email else 'mobile')
+            if not registered or (contact and contact != registered):
+                if not rec:
+                    state.pop('target_ref',None)
                 return booking.result(
-                    f'That { "email" if channel=="email" else "mobile number" } does not match the registered contact for {target_ref}. '
-                    'Please try the registered email or mobile number, or say cancel.'
-                    if en else 'यह संपर्क इस बुकिंग से मेल नहीं खाता। कृपया सही ईमेल या मोबाइल नंबर बताएं।',
-                    step='lookup-email', service='Lookup',
-                )
-        last_sent = state.get('last_sent', 0)
-        if now - last_sent < COOLDOWN and state.get('contact') == contact:
-            wait_s = max(1, COOLDOWN - (now - last_sent))
-            return booking.result(f'Please wait {wait_s} seconds before requesting another code.', step='lookup-otp', service='Lookup')
+                    'I could not verify those details. Check the booking number or provide the registered phone or email.'
+                    if en else 'कृपया बुकिंग नंबर जाँचें या पंजीकृत मोबाइल नंबर या ईमेल बताएं।',
+                    step='lookup-email', service='Lookup')
+            contact = registered
+        if channel == 'email' and not payment_email.configured():
+            return booking.result('Email OTP is unavailable. Please provide your registered 10-digit mobile number instead.', step='lookup-email', service='Lookup')
+        with _lock:
+            for key in list(_recent):
+                if _recent[key] <= now:
+                    del _recent[key]
+            key = _digest('contact',contact)
+            if key in _recent:
+                return booking.result(f'Please wait {_recent[key]-now} seconds, then give your booking number or contact again.', step='lookup-email', service='Lookup')
+            _recent[key] = now + COOLDOWN
         code = str(100000 + secrets.randbelow(900000))
         try:
             if channel == 'email':
-                if not payment_email.configured():
-                    return booking.result('Email OTP is unavailable. Please provide your registered 10-digit mobile number instead.', step='lookup-email', service='Lookup')
                 _send_email_otp(contact, code, target_ref)
                 masked = _mask_email(contact)
             else:
                 _send_sms_otp(contact, code, target_ref)
-                masked = _mask_mobile(contact)
+                masked = (('the registered mobile' if en else 'पंजीकृत मोबाइल') if target_ref else _mask_mobile(contact))
         except Exception:
+            with _lock:
+                _recent.pop(key,None)
             return booking.result(
                 f'Could not send OTP via { "email" if channel=="email" else "SMS" }. Try the other contact method or retry shortly.'
                 if en else 'ओटीपी नहीं भेजा जा सका। कृपया दूसरा तरीका अपनाएं या थोड़ी देर में कोशिश करें।',

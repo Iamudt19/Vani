@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 root=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(root/'server/voice'),str(root)]
+import email_lookup
 import care,booking,desk,booking_forms as forms,checkout,durable_jobs,demo_capacity,public_api
 
 class FormFlow(unittest.TestCase):
@@ -19,6 +20,8 @@ class FormFlow(unittest.TestCase):
         care.setup();booking.setup();desk.setup()
         self.sid=public_api.new_session()['session']
         self.addCleanup(forms.clear,self.sid)
+        self.addCleanup(email_lookup.clear,self.sid)
+        self.enterContext(patch.dict(email_lookup._recent,clear=True))
 
     def test_timeout_recovers_original_link(self):
         import public_checkout
@@ -43,7 +46,9 @@ class FormFlow(unittest.TestCase):
         first=ask('Book a general bed, my email is demo@example.org')
         self.assertIn('email you a form',first['reply'])
         self.mail.assert_not_called()
-        self.assertTrue(ask('email me the form')['formRequestId'])
+        self.assertIn('D, E, M, O, at',ask('email me the form')['reply'])
+        self.mail.assert_not_called()
+        self.assertTrue(ask('yes')['formRequestId'])
         self.mail.assert_called_once()
         self.assertEqual(self.mail.call_args.args[0]['To'],'demo@example.org')
         self.assertIn('/book?token=',self.mail.call_args.args[0].get_content())
@@ -52,9 +57,75 @@ class FormFlow(unittest.TestCase):
         for answer in ['demo@example.org','email the form to demo@example.org','demo at example dot org','email the form to demo at example dot org']:
             self.mail.reset_mock()
             forms.route(self.sid,'Book an appointment')
-            self.assertTrue(forms.route(self.sid,answer)['formRequestId'])
+            self.assertEqual(forms.route(self.sid,answer)['step'],'email-confirm')
+            self.mail.assert_not_called()
+            self.assertTrue(forms.route(self.sid,'yes')['formRequestId'])
             self.mail.assert_called_once()
             self.assertEqual(self.mail.call_args.args[0]['To'],'demo@example.org')
+
+    def test_correct_email(self):
+        ask=lambda q:public_api.answer(self.sid,q)
+        ask('Book an appointment')
+        ask('wrong@example.org')
+        self.assertEqual(ask('no')['step'],'form-email')
+        self.assertEqual(ask('yes')['step'],'form-email')
+        self.assertEqual(ask('j o e at example dot org')['emailPreview'],'joe@example.org')
+        self.assertEqual(ask('j a y @example.org')['emailPreview'],'jay@example.org')
+        self.mail.assert_not_called()
+        ask('हाँ')
+        self.mail.assert_called_once()
+        self.assertEqual(self.mail.call_args.args[0]['To'],'jay@example.org')
+
+    def test_cancel_email(self):
+        forms.route(self.sid,'Book a bed')
+        self.assertIn('हाँ',forms.route(self.sid,'jo@example.org','hi')['reply'])
+        forms.route(self.sid,'cancel')
+        forms.route(self.sid,'yes')
+        self.mail.assert_not_called()
+
+    @patch('delivery.send')
+    def test_lookup(self,sms):
+        import re
+        with care.connect() as c:
+            c.insert('appointments',dict(id='A909',patient='Example Patient',doctor='D01',date='2030-01-01',time='09:00',status='Awaiting payment'))
+            c.insert('appointment_contacts',dict(id='A909',mobile='9876543210',fee=500))
+        ask=lambda q:public_api.answer(self.sid,q)
+        for value in ['A909','9876543210','check my booking A909']:
+            email_lookup.clear(self.sid)
+            email_lookup._recent.clear()
+            if not value.startswith('check'):
+                self.assertIn('booking number',ask('I want to check for existing booking')['reply'])
+            prompt=ask(value)
+            self.assertEqual(prompt['step'],'lookup-otp')
+            self.assertNotIn('Example Patient',str(prompt))
+            self.assertEqual(sms.call_args.args[0],'9876543210')
+            code=re.search(r'\d{6}',sms.call_args.args[1])[0]
+            self.assertNotIn('Example Patient',str(ask('000000')))
+            verified=ask(' '.join(code))
+            self.assertTrue(verified['verified'])
+            self.assertIn('Example Patient',verified['reply'])
+            self.assertIn('Awaiting payment',verified['reply'])
+            self.assertNotIn('9876543210',str(verified))
+
+    @patch('delivery.send')
+    def test_lookup_retry_and_cancel(self,sms):
+        ask=lambda q:public_api.answer(self.sid,q)
+        self.assertEqual(ask('Show my booking')['step'],'lookup-email')
+        self.assertEqual(ask('A99999')['step'],'lookup-email')
+        sms.assert_not_called()
+        self.assertEqual(ask('9876543210')['step'],'lookup-otp')
+        self.assertIn('wait',ask('resend')['reply'])
+        sms.assert_called_once()
+        self.assertIn('cancelled',ask('cancel')['reply'])
+        self.assertFalse(email_lookup.is_active(self.sid))
+
+    def test_lookup_by_email(self):
+        ask=lambda q:public_api.answer(self.sid,q)
+        ask('Check my booking')
+        self.assertEqual(ask('demo@example.org')['step'],'email-confirm')
+        self.mail.assert_not_called()
+        self.assertEqual(ask('yes')['step'],'lookup-otp')
+        self.mail.assert_called_once()
 
     def test_voice(self):
         ask=lambda q:public_api.answer(self.sid,q)
@@ -70,7 +141,9 @@ class FormFlow(unittest.TestCase):
         ask=lambda q:public_api.answer(self.sid,q)
         self.assertEqual(ask('Book an appointment with Dr Roy')['step'],'choose-mode')
         self.assertEqual(ask('fill on my phone')['step'],'form-email')
-        ref=ask('demo@example.org')['formRequestId']
+        self.assertEqual(ask('demo@example.org')['step'],'email-confirm')
+        self.mail.assert_not_called()
+        ref=ask('yes')['formRequestId']
         with care.connect(readonly=True) as c:
             token=c.select('booking_forms',['token'],{'id':ref}).fetchone()[0]
         info=forms.load_form(token)

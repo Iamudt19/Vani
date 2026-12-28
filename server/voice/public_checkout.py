@@ -48,14 +48,15 @@ def handle(sid, question, lang, mailbox):
             draft.pop('email',None)
             draft['counter']=counter
             return ask('email','What email address should receive your payment link or counter confirmation? You can say it like name at gmail dot com, or type it.' if lang=='en' else 'पेमेंट लिंक या बुकिंग की पुष्टि के लिए ईमेल बोलें या टाइप करें।')
-        if stage=='email' or (stage=='email-confirm' and not yes and not counter):
+        email_yes = payment_email.confirmed(value)
+        if stage=='email' or (stage=='email-confirm' and not email_yes and not counter):
             address=payment_email.address(question)
             if not address:
                 return ask('email','I didn’t catch a complete email address. Please say it like name at gmail dot com, type it, or say cancel.' if lang=='en' else 'पूरा ईमेल समझ नहीं आया। कृपया दोबारा बोलें, टाइप करें या cancel कहें।')
             draft['email']=address
-            return ask('email-confirm',f'I heard {address}. Say yes if correct, or give the correct address.' if lang=='en' else f'मैंने {address} सुना। सही है तो हाँ कहें या सही ईमेल बताएं।',emailPreview=address)
+            return ask('email-confirm',payment_email.confirm_prompt(address,lang),emailPreview=address)
         if stage=='email-confirm':
-            if not yes:
+            if not email_yes:
                 draft['counter']=counter
                 return ask(stage,'Please say yes to confirm this email address, or give the correct address.',emailPreview=draft['email'])
             draft['feedback']='feedback' in value

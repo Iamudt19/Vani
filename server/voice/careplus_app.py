@@ -234,6 +234,12 @@ def record_live_event(sid, lang, result, caller_text=''):
         prefix = tok[:8]
         now = booking.stamp()
         reply_text = _mask_pii(str(result.get('reply') or ''))
+        if result.get('step') == 'email-confirm':
+            caller_text, reply_text = 'Email provided', 'Asked caller to confirm the spelling.'
+        elif 'bookings' in result or result.get('service') == 'Lookup':
+            caller_text = 'Booking lookup'
+            if 'bookings' in result:
+                reply_text = 'Verified booking lookup completed.'
         whisper_note = result.pop('_whisperNote', None)
         sentiment.observe(prefix, caller_text, result)
         with _tx_lock:

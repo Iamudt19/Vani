@@ -211,6 +211,8 @@ def _extract_inline_email(text: str) -> str | None:
     """Extract an email address embedded inside a longer natural sentence."""
     if not text:
         return None
+    if re.match(r'^(?:[a-z0-9]\s+){2,}',text,re.I):
+        return payment_email.address(text)
     # Match a typed address before normalizing speech so command words never
     # become part of the local address.
     direct = re.search(r'(?<![\w.+%-])([a-zA-Z0-9_+%-][a-zA-Z0-9._+%-]{0,63}@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63})\b',text)
@@ -380,7 +382,8 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                     step='lookup-id', service='Lookup',
                 )
             clear(sid)
-            return lookup_status(found, lang)
+            import email_lookup
+            return email_lookup.route(sid, found.lower(), lang)
 
         if step == 'choose_mode':
             supplied = _extract_inline_email(clean)
@@ -408,8 +411,14 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                 return {'_continue_voice': True, 'original_query': orig}
             return choice_prompt(en,state['service'])
 
+        if step == 'sending':
+            return booking.result('The form email is being sent.', service=state['service'])
+        if step == 'confirm_email' and not payment_email.confirmed(low):
+            with _LOCK:
+                state.pop('candidate', None)
+                state['step'] = step = 'collect_email'
         if step == 'collect_email':
-            if '@' not in clean and (_VOICE_CHOICE_RE.fullmatch(low) or low in ('on the call','on this call','continue here','yes')):
+            if '@' not in clean and (_VOICE_CHOICE_RE.fullmatch(low) or low in ('on the call','on this call','continue here')):
                 clear(sid)
                 return {'_continue_voice':True,'original_query':state['original_query']}
             # Allow caller to add extra details alongside email or in between.
@@ -431,11 +440,23 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                      if en else 'कृपया पूरा ईमेल पता बताएं या टाइप करें, या cancel कहें।'),
                     step='form-email', service=state['service'],
                 )
+            with _LOCK:
+                state.update(step='confirm_email', candidate=addr, expires=now_m + _VOICE_TTL)
+            return booking.result(payment_email.confirm_prompt(addr,lang), step='email-confirm',
+                                  service=state['service'], emailPreview=addr)
+        if step == 'confirm_email':
+            with _LOCK:
+                if _VOICE_SESSIONS.get(sid) is not state or state['step'] != step:
+                    return booking.result('Please check the current form request.')
+                addr = state.pop('candidate')
+                state['step'] = 'sending'
             try:
                 created = create_and_email(addr, state['service'], state.get('prefill') or {})
             except Exception:
+                with _LOCK:
+                    state['step'] = 'choose_mode'
                 return booking.result(
-                    'Could not send the form email right now. Would you like to continue on this call instead?'
+                    'Could not send the form email right now. Say here to continue on this call, or email to try again.'
                     if en else 'अभी ईमेल नहीं भेजा जा सका। क्या आप कॉल पर ही विवरण बताना चाहेंगे?',
                     step='choose-mode', service=state['service'],
                 )
@@ -454,7 +475,8 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
     # Fresh Unique ID status check ("I already have a booking" / "I paid" / direct REQ-XXXX)
     direct_id = extract_id(clean)
     if direct_id and (direct_id.startswith('REQ-') or re.search(r'\b(paid|payment|status|confirmed|check|already|have)\b', low)):
-        return lookup_status(direct_id, lang)
+        import email_lookup
+        return email_lookup.route(sid, direct_id.lower(), lang)
     if _ID_LOOKUP_TRIGGER.search(low):
         with _LOCK:
             recent_req = _LAST_REQ.get(sid)
