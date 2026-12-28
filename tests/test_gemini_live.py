@@ -204,6 +204,39 @@ class GeminiLiveTests(unittest.TestCase):
             self.assertEqual(mail.call_args.args[0]['To'], 'iamudt19@gmail.com')
             self.assertIn('https://rzp.io/das11', mail.call_args.args[0].get_content())
 
+    def test_converse_turn_tool_loop_emergency_and_fallback(self):
+        # 1. Deterministic emergency short-circuits WITHOUT calling Gemini HTTP
+        with patch.object(gemini_live.requests, 'post') as mock_post:
+            em = gemini_live.converse_turn(self.sid, 'I am having severe chest pain')
+        mock_post.assert_not_called()
+        self.assertTrue(em.get('safety'))
+        self.assertIn('108', em['reply'])
+
+        # 2. Multi-step function-calling loop (find_doctors -> final spoken reply)
+        r1 = MagicMock(status_code=200)
+        r1.json.return_value = {
+            'candidates': [{'content': {'parts': [
+                {'functionCall': {'name': 'find_doctors', 'args': {'query': 'hand pain', 'weekday': 'Monday', 'hour': 14}}}
+            ]}}]
+        }
+        r2 = MagicMock(status_code=200)
+        r2.json.return_value = {
+            'candidates': [{'content': {'parts': [
+                {'text': 'Dr. Mishra is available on Monday at 2 PM for 700 rupees. Would you like to book?'}
+            ]}}]
+        }
+        with patch.object(gemini_live.requests, 'post', side_effect=[r1, r2]):
+            res = gemini_live.converse_turn(self.sid, 'hand pain Monday at 2 PM')
+        self.assertIn('Mishra', res['reply'])
+        self.assertEqual(res['source'], 'Vani HD')
+        gemini_live.clear_chat(self.sid)
+
+        # 3. Graceful fallback to deterministic engine if API errors
+        err_resp = MagicMock(status_code=503, text='Service Unavailable')
+        with patch.object(gemini_live.requests, 'post', return_value=err_resp):
+            fb = gemini_live.converse_turn(self.sid, 'I am having leg pain')
+        self.assertIn('Kumar', fb['reply'])
+
 
 if __name__ == '__main__':
     unittest.main()

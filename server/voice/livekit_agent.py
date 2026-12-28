@@ -38,14 +38,17 @@ log = logging.getLogger('vani.livekit')
 
 
 def _answer_sync(room_name: str, text: str, lang: str = 'en') -> dict:
-    """Run Vani's booking & safety engine synchronously inside an executor."""
+    """Run Vani's Gemini tool-calling brain (with deterministic fallback) inside an executor."""
     import desk
+    import gemini_live
     import public_api
     sid = f'lk-{room_name}'
     try:
         desk.call(sid, 'turn')
     except Exception:
         pass
+    if gemini_live.configured():
+        return gemini_live.converse_turn(sid, text, lang)
     return public_api.answer(sid, text, '', lang)
 
 

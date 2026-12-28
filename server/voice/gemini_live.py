@@ -13,6 +13,8 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import os
+import threading
+import time
 from typing import Any
 
 import requests
@@ -25,7 +27,14 @@ import symptom_match
 
 BASE_URL = 'https://generativelanguage.googleapis.com/v1beta'
 DEFAULT_MODEL = 'gemini-live-1'
+DEFAULT_CHAT_MODEL = 'gemini-3.5-flash-lite'
+CHAT_FALLBACK_MODELS = ('gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-3.8-flash')
 DEFAULT_VOICE = 'Fola'
+_CHAT_LOCK = threading.Lock()
+_CHAT_HISTORY: dict[str, dict[str, Any]] = {}
+_CHAT_TTL = 900
+_MAX_CHAT_TURNS = 16
+_MAX_CHAT_SESSIONS = 512
 
 TOOL_DECLARATIONS: list[dict[str, Any]] = [
     {
@@ -644,3 +653,152 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
         return {'result': res, 'ui': ui}
 
     return {'result': {'error': f'Unknown tool: {name}'}}
+
+
+def _sweep_chat(now: float) -> None:
+    for key in [k for k, v in _CHAT_HISTORY.items() if v.get('expires', 0) <= now]:
+        _CHAT_HISTORY.pop(key, None)
+    if len(_CHAT_HISTORY) > _MAX_CHAT_SESSIONS:
+        oldest = sorted(_CHAT_HISTORY.items(), key=lambda item: item[1].get('expires', 0))
+        for k, _ in oldest[:len(_CHAT_HISTORY) - _MAX_CHAT_SESSIONS]:
+            _CHAT_HISTORY.pop(k, None)
+
+
+def clear_chat(sid: str | None) -> None:
+    if not sid:
+        return
+    with _CHAT_LOCK:
+        _CHAT_HISTORY.pop(sid, None)
+
+
+def _gc_function_declarations() -> list[dict[str, Any]]:
+    """Convert Live Interactions tool declarations into generateContent format."""
+    return [
+        {
+            'name': t['name'],
+            'description': t['description'],
+            'parameters': t['parameters'],
+        }
+        for t in TOOL_DECLARATIONS
+    ]
+
+
+def converse_turn(sid: str, user_text: str, lang: str = 'en', *, timeout: float = 8.0, mailbox: str | None = None) -> dict[str, Any]:
+    """Run a stateful Gemini tool-calling turn for Twilio phone and LiveKit calls.
+
+    Uses ``GEMINI_API_KEY`` with the exact same live hospital snapshot and
+    deterministic DB tools (including ``book_and_email_payment_link``).
+    Falls back cleanly to ``public_api.answer()`` if Gemini is unconfigured or errors.
+    """
+    text = str(user_text or '').strip()
+    if not text:
+        return public_api.answer(sid, text, '', lang, mailbox, async_otp=True)
+
+    # 1. Deterministic emergency check first (<1 ms, zero API dependency)
+    import desk
+    if desk.checker.check_sync(text).matched:
+        out = execute_tool(sid, 'emergency_guidance', {'reason': text[:120]}, lang=lang, mailbox=mailbox)
+        clear_chat(sid)
+        return dict(out['ui'], topic='safety', source='Safety')
+
+    key = os.getenv('GEMINI_API_KEY', '').strip()
+    if not key:
+        return public_api.answer(sid, text, '', lang, mailbox, async_otp=True)
+
+    now = time.monotonic()
+    with _CHAT_LOCK:
+        _sweep_chat(now)
+        sess = _CHAT_HISTORY.setdefault(sid, {'turns': [], 'expires': now + _CHAT_TTL})
+        turns = list(sess['turns'])
+        sess['expires'] = now + _CHAT_TTL
+
+    turns.append({'role': 'user', 'parts': [{'text': text}]})
+    if len(turns) > _MAX_CHAT_TURNS:
+        turns = turns[-_MAX_CHAT_TURNS:]
+
+    env_model = os.getenv('GEMINI_MODEL', '').strip()
+    models = [env_model] if env_model else list(CHAT_FALLBACK_MODELS)
+    sys_prompt = _system_instruction(lang)
+    tools_payload = [{'functionDeclarations': _gc_function_declarations()}]
+    merged_ui: dict[str, Any] = {}
+    used_model = models[0]
+
+    try:
+        work_turns = list(turns)
+        for _hop in range(3):
+            resp = None
+            for model in models:
+                used_model = model
+                url = f'{BASE_URL}/models/{model}:generateContent'
+                body = {
+                    'system_instruction': {'parts': [{'text': sys_prompt}]},
+                    'contents': work_turns,
+                    'tools': tools_payload,
+                    'generationConfig': {
+                        'temperature': 0.2,
+                        'maxOutputTokens': 240,
+                        'thinkingConfig': {'thinkingBudget': 0},
+                    },
+                }
+                resp = requests.post(url, params={'key': key}, json=body, timeout=timeout)
+                if resp.status_code == 400:
+                    body['generationConfig'].pop('thinkingConfig', None)
+                    resp = requests.post(url, params={'key': key}, json=body, timeout=timeout)
+                if resp.status_code == 404:
+                    continue
+                break
+            if resp is None or resp.status_code != 200:
+                code = resp.status_code if resp is not None else 'none'
+                logging.warning('converse_turn HTTP %s (%s)', code, used_model)
+                return public_api.answer(sid, text, '', lang, mailbox, async_otp=True)
+            data = resp.json()
+            cands = data.get('candidates') or []
+            if not cands:
+                break
+            content = cands[0].get('content') or {}
+            parts = content.get('parts') or []
+            fn_calls = [p['functionCall'] for p in parts if isinstance(p, dict) and 'functionCall' in p]
+            if not fn_calls:
+                reply = ' '.join(p.get('text', '') for p in parts if isinstance(p, dict) and p.get('text')).strip()
+                if not reply:
+                    break
+                work_turns.append({'role': 'model', 'parts': [{'text': reply}]})
+                # Persist only clean user/model text turns (compact history)
+                clean_history = [
+                    t for t in work_turns
+                    if t.get('role') in ('user', 'model')
+                    and any('text' in p for p in t.get('parts', []) if isinstance(p, dict))
+                ][-_MAX_CHAT_TURNS:]
+                with _CHAT_LOCK:
+                    _CHAT_HISTORY[sid] = {'turns': clean_history, 'expires': time.monotonic() + _CHAT_TTL}
+                out_res = {
+                    'reply': reply,
+                    'topic': merged_ui.get('topic') or 'doctors',
+                    'source': 'Vani HD',
+                    'detectedLang': lang,
+                }
+                for k, v in merged_ui.items():
+                    if k != 'reply':
+                        out_res[k] = v
+                return out_res
+
+            # Execute requested tool(s) and continue the loop
+            work_turns.append({'role': 'model', 'parts': parts})
+            fn_responses = []
+            for fc in fn_calls:
+                t_name = str(fc.get('name') or '')
+                t_args = fc.get('args') if isinstance(fc.get('args'), dict) else {}
+                tool_out = execute_tool(sid, t_name, t_args, lang=lang, mailbox=mailbox)
+                if isinstance(tool_out.get('ui'), dict):
+                    merged_ui.update(tool_out['ui'])
+                fn_responses.append({
+                    'functionResponse': {
+                        'name': t_name,
+                        'response': {'result': tool_out.get('result')},
+                    }
+                })
+            work_turns.append({'role': 'user', 'parts': fn_responses})
+    except Exception as exc:
+        logging.warning('converse_turn failed (%s): %s', type(exc).__name__, str(exc)[:160])
+
+    return public_api.answer(sid, text, '', lang, mailbox, async_otp=True)

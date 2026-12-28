@@ -468,10 +468,11 @@ class Handler(BaseHTTPRequestHandler):
                 if call_status in ('completed','canceled','failed','busy','no-answer'):
                     def _end_twilio(s=sid):
                         try:
-                            import sentiment
+                            import sentiment, gemini_live
                             desk.recover_dropped_call(s)
                             desk.call(s,'end')
                             booking.end(s)
+                            gemini_live.clear_chat(s)
                             sentiment.clear(desk.token(s)[:8])
                             clear_cache('/api/desk','/api/records','queue_count')
                         except Exception:
@@ -502,11 +503,14 @@ class Handler(BaseHTTPRequestHandler):
                     threading.Thread(target=_start_twilio,daemon=True).start()
                     reply='Hello, CarePlus Hospital Patna. Tell me what you want to book and any details you have.'
                 else:
+                    import gemini_live
                     t0=time.monotonic()
-                    result=public_api.answer(sid,user_text,'','en',async_otp=True) or {}
+                    result=(gemini_live.converse_turn(sid,user_text,'en')
+                            if gemini_live.configured()
+                            else public_api.answer(sid,user_text,'','en',async_otp=True)) or {}
                     elapsed_ms=int((time.monotonic()-t0)*1000)
                     import logging
-                    logging.info('twilio_turn ms=%d step=%s',elapsed_ms,result.get('step') or 'info')
+                    logging.info('twilio_turn ms=%d step=%s source=%s',elapsed_ms,result.get('step') or 'info',result.get('source') or '')
                     threading.Thread(target=record_live_event,args=(sid,'en',result,user_text),daemon=True).start()
                     reply=str(result.get('reply') or 'Sorry, I did not catch that. How can I help you?')
                     if result.get('handoff'):
@@ -607,9 +611,10 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path=='/api/end':
                     front_call.end(sid)
                     if production:
-                        import sentiment
+                        import sentiment, gemini_live
                         desk.recover_dropped_call(sid)
                         booking.end(sid)
+                        gemini_live.clear_chat(sid)
                         desk.call(sid,'end')
                         sentiment.clear(desk.token(sid)[:8])
                         clear_cache('/api/desk','/api/records','queue_count')
