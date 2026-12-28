@@ -58,8 +58,12 @@ class GeminiLiveTests(unittest.TestCase):
         payload = first_call.kwargs['json']
         self.assertEqual(payload['model'], 'gemini-live-1')
         self.assertIs(payload['store'], False)
-        self.assertEqual(payload['generation_config']['thinking_level'], 'low')
+        self.assertEqual(payload['generation_config']['thinking_level'], 'minimal')
         self.assertIsInstance(payload['generation_config']['speech_config'], list)
+        # Preloaded hospital snapshot is embedded for zero-latency doctor answers
+        self.assertIn('Dr. Mishra', payload['system_instruction'])
+        self.assertIn('Dr. Kumar', payload['system_instruction'])
+        self.assertIn('NEVER mention Gemini', payload['system_instruction'])
 
     def test_find_doctors_switches_on_time_and_excludes_declined(self):
         # Single orthopedic doctor recommendation
@@ -101,6 +105,48 @@ class GeminiLiveTests(unittest.TestCase):
         self.assertIn('108', out['result']['guidance'])
         self.assertTrue(out['ui']['safety'])
         self.assertFalse(booking_forms.is_active(self.sid))
+
+    def test_send_booking_form_email_clears_sms_draft_and_emails_form(self):
+        with patch('payment_email.configured', return_value=True), \
+                patch('payment_email.transmit') as mail:
+            # Put a stuck SMS booking draft in booking_calls
+            with care.connect() as c:
+                c.insert('booking_calls', {
+                    'session': self.sid,
+                    'state': '{"service":"Doctor","resource":"D20","step":"mobile","name":"Alex Carey","age":26}',
+                    'expires': booking.stamp() + 600,
+                }, replace=True)
+            out = gemini_live.execute_tool(
+                self.sid, 'send_booking_form_email',
+                {
+                    'email': 'iamudt19@gmail.com',
+                    'service': 'Doctor',
+                    'doctor_name': 'Mishra',
+                    'preferred_day': 'Tuesday',
+                    'preferred_time': '11:00 AM',
+                },
+            )
+            self.assertTrue(out['result']['ok'])
+            self.assertTrue(out['result']['req_id'].startswith('REQ-'))
+            self.assertEqual(out['ui']['emailPreview'], 'iamudt19@gmail.com')
+            self.assertEqual(mail.call_count, 1)
+            self.assertEqual(mail.call_args.args[0]['To'], 'iamudt19@gmail.com')
+            with care.connect(readonly=True) as c:
+                self.assertIsNone(c.select('booking_calls', ['1'], {'session': self.sid}).fetchone())
+
+    def test_public_api_mobile_step_escape_hatch_sends_email_form(self):
+        with patch('payment_email.configured', return_value=True), \
+                patch('payment_email.transmit') as mail:
+            with care.connect() as c:
+                c.insert('booking_calls', {
+                    'session': self.sid,
+                    'state': '{"service":"Doctor","resource":"D20","step":"mobile","name":"Alex Carey"}',
+                    'expires': booking.stamp() + 600,
+                }, replace=True)
+            res = public_api.answer(self.sid, 'send the form to iamudt19@gmail.com')
+            self.assertTrue(res.get('formRequestId', '').startswith('REQ-'))
+            self.assertEqual(mail.call_count, 1)
+            self.assertEqual(mail.call_args.args[0]['To'], 'iamudt19@gmail.com')
 
 
 if __name__ == '__main__':

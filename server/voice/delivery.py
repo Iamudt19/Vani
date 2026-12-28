@@ -270,6 +270,11 @@ def notify(sid,r,lang,*,async_send=False):
             else:
                 send(state['mobile'],f'Vani verification code: {code}. Expires in 5 minutes. Enter only in Vani. Do not share.')
         except Exception as exc:
+            import logging
+            tw_code = getattr(exc, 'code', None)
+            tw_status = getattr(exc, 'status', None)
+            logging.warning('Twilio OTP send failed code=%s status=%s type=%s use_verify=%s',
+                            tw_code, tw_status, type(exc).__name__, bool(state.get('use_verify')))
             _release_rate_limit(state.get('mobile'))
             expected_code=digest(sid,code)
             def _revert_mobile(c):
@@ -280,17 +285,18 @@ def notify(sid,r,lang,*,async_send=False):
                     c.update('booking_calls',{'state':json.dumps(state_copy)},{'session':sid})
             care.transact(_revert_mobile,guards=[])
             reason={
-                60238:'Twilio blocked verification for this destination. Check Verify permissions.',
+                60238:'Twilio blocked verification for this destination. Remove TWILIO_VERIFY_SERVICE_SID or check Verify permissions.',
                 60203:'Too many code requests. Please wait before retrying.',
                 21608:'Ask the Twilio account owner to verify this mobile number in the Twilio Console before trying again.',
-                21408:'Twilio SMS is disabled for this destination.',
+                21408:'Twilio SMS is disabled for India (+91). Enable it in Messaging Geo Permissions.',
                 21211:'Check the mobile number.',
-                20003:'Twilio authentication failed.',
-            }.get(getattr(exc,'code',None),'Check Twilio trial restrictions and the number.')
+                20003:'Twilio authentication failed. Check Account SID and Auth Token.',
+            }.get(tw_code, f'Check Twilio trial restrictions and Geo Permissions (error {tw_code or type(exc).__name__}).')
             if not en:
                 reason=('दोबारा कोशिश करने से पहले खाते के मालिक से यह मोबाइल नंबर ट्विलियो कंसोल में सत्यापित करवाएँ।'
-                        if getattr(exc,'code',None)==21608 else 'नंबर और ट्विलियो खाते की सेटिंग जाँचें।')
-            r.update(step='mobile',reply=('SMS could not be sent. ' if en else 'एसएमएस नहीं भेजा गया। ')+reason)
+                        if tw_code==21608 else 'नंबर और ट्विलियो खाते की सेटिंग जाँचें।')
+            r.update(step='mobile', smsErrorCode=tw_code or type(exc).__name__,
+                     reply=('SMS could not be sent. ' if en else 'एसएमएस नहीं भेजा गया। ')+reason+(' Would you like me to email you the booking form instead?' if en else ' क्या मैं आपको ईमेल पर बुकिंग फॉर्म भेज दूँ?'))
             return
         r['reply']='Check your SMS. You can say the six-digit code out loud or type it on the keypad within five minutes.' if en else 'पाँच मिनट में एसएमएस का छह अंकों का कोड बोलें या कीपैड पर डालें।'
     elif not r.get('detour'):

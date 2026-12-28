@@ -164,7 +164,7 @@ export function App() {
               disabled={isLive || connecting}
               onClick={() => setVoiceEngine('gemini')}
             >
-              Use Gemini Live (HD)
+              Use HD Voice
             </button>
             <button
               type="button"

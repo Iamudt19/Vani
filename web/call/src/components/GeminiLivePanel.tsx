@@ -27,7 +27,12 @@ export function GeminiLivePanel({ onSwitchStandard }: Props) {
   } = useGeminiLiveCall();
 
   const [draft, setDraft] = useState("");
+  const [emailDraft, setEmailDraft] = useState("");
   const transcriptRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (uiMeta.emailPreview) setEmailDraft(uiMeta.emailPreview);
+  }, [uiMeta.emailPreview]);
 
   useEffect(() => {
     const el = transcriptRef.current;
@@ -55,7 +60,7 @@ export function GeminiLivePanel({ onSwitchStandard }: Props) {
             </>
           ) : !isLive ? (
             <button type="button" className="btn-primary" onClick={() => void startCall()}>
-              Start Gemini Live Call
+              Start Voice Call
             </button>
           ) : (
             <button type="button" className="btn-danger" onClick={() => void endCall()}>
@@ -81,7 +86,7 @@ export function GeminiLivePanel({ onSwitchStandard }: Props) {
           <button type="button" className="btn-chip" disabled={isLive || connecting} onClick={onSwitchStandard}>
             Switch to Standard
           </button>
-          <div className="vad-meter" title="Gemini Live HD WebRTC voice">
+          <div className="vad-meter" title="Vani HD voice">
             <span className={`vad-dot ${speaking ? "speaking" : isLive && !micMuted ? "ready" : ""}`} />
             <span>
               {micMuted
@@ -91,9 +96,9 @@ export function GeminiLivePanel({ onSwitchStandard }: Props) {
                   : playing
                     ? "Vani speaking"
                     : waiting
-                      ? "Checking hospital DB…"
+                      ? "Checking…"
                       : isLive
-                        ? "Gemini Live Listening"
+                        ? "Listening"
                         : "HD Voice Ready"}
             </span>
           </div>
@@ -116,7 +121,7 @@ export function GeminiLivePanel({ onSwitchStandard }: Props) {
         <div ref={transcriptRef} className="transcript-box">
           {transcripts.length === 0 ? (
             <p className="placeholder">
-              Tap <strong>Start Gemini Live Call</strong> for natural HD voice (English, Hindi &amp; Hinglish) powered by Gemini Live + your live CarePlus Hospital database.
+              Tap <strong>Start Voice Call</strong> for natural HD voice (English, Hindi &amp; Hinglish) connected to CarePlus Hospital.
             </p>
           ) : (
             transcripts.map((t) => (
@@ -155,17 +160,49 @@ export function GeminiLivePanel({ onSwitchStandard }: Props) {
         <div className="phone-frame">
           <div className="phone-notch" />
           <div className="phone-header">
-            <span>Gemini Live HD</span>
+            <span>Vani HD Voice</span>
             <span style={{ fontSize: "0.72rem", color: isLive ? "#34d399" : "#94a3b8" }}>
-              {isLive ? "WebRTC Live" : "Standby"}
+              {isLive ? "Live" : "Standby"}
             </span>
           </div>
           <div className="sms-bubble">
-            <strong>What’s improved</strong>
+            <strong>Natural Voice Calling</strong>
             <p style={{ margin: "6px 0 0", fontSize: "0.84rem" }}>
-              Native Gemini voice understands Indian English, Hindi, Hinglish, emails, times, and interruptions directly — no glitchy browser SpeechRecognition.
+              Speak naturally in English, Hindi, or Hinglish. You can also type or fix your email below anytime.
             </p>
           </div>
+          <form
+            className="sms-bubble"
+            style={{ display: "flex", flexDirection: "column", gap: "6px" }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!isLive || !emailDraft.trim()) return;
+              void sendTextTurn(`My exact email address is ${emailDraft.trim()}`);
+            }}
+          >
+            <strong style={{ fontSize: "0.8rem" }}>Quick Email Check / Edit</strong>
+            <div style={{ display: "flex", gap: "6px" }}>
+              <input
+                type="email"
+                value={emailDraft}
+                onChange={(e) => setEmailDraft(e.target.value)}
+                placeholder="name@gmail.com"
+                disabled={!isLive}
+                style={{
+                  flex: 1,
+                  padding: "6px 8px",
+                  borderRadius: "8px",
+                  border: "1px solid #334155",
+                  background: "#1e293b",
+                  color: "#f8fafc",
+                  fontSize: "0.82rem",
+                }}
+              />
+              <button type="submit" className="btn-mini" disabled={!isLive || !emailDraft.trim()}>
+                Confirm
+              </button>
+            </div>
+          </form>
           {(uiMeta.booking || uiMeta.paidReference || uiMeta.receptionReference) && (
             <div className="sms-bubble" style={{ background: "#f0fdf4", borderColor: "#86efac", color: "#14532d" }}>
               <strong>Booking ID</strong>

@@ -503,12 +503,12 @@ class Handler(BaseHTTPRequestHandler):
                     reply='Hello, CarePlus Hospital Patna. Tell me what you want to book and any details you have.'
                 else:
                     t0=time.monotonic()
-                    result=public_api.answer(sid,user_text,'','en',async_otp=True)
+                    result=public_api.answer(sid,user_text,'','en',async_otp=True) or {}
                     elapsed_ms=int((time.monotonic()-t0)*1000)
                     import logging
-                    logging.info('twilio_turn ms=%d step=%s',elapsed_ms,(result or {}).get('step') or 'info')
+                    logging.info('twilio_turn ms=%d step=%s',elapsed_ms,result.get('step') or 'info')
                     threading.Thread(target=record_live_event,args=(sid,'en',result,user_text),daemon=True).start()
-                    reply=(result or {}).get('reply') or 'Sorry, I did not catch that. How can I help you?'
+                    reply=str(result.get('reply') or 'Sorry, I did not catch that. How can I help you?')
                     if result.get('handoff'):
                         reply+=' Our team has received your call summary.'
                 safe_reply=escape(reply)
@@ -536,7 +536,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(twiml,'text/xml; charset=utf-8')
             except Exception as exc:
                 import logging
-                logging.warning('Twilio voice webhook error (%s)',type(exc).__name__)
+                logging.warning('Twilio voice webhook error (%s): %s',type(exc).__name__,str(exc)[:180])
+                logging.exception('Twilio voice webhook traceback')
                 fallback=(
                     '<?xml version="1.0" encoding="UTF-8"?>'
                     '<Response><Say>Sorry, CarePlus Hospital assistant is temporarily unavailable. Please try again shortly.</Say></Response>'
@@ -545,7 +546,9 @@ class Handler(BaseHTTPRequestHandler):
         webhook=self.path=='/api/razorpay/webhook'
         patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/prefetch','/api/voice',
                         '/api/create-order','/api/verify-payment','/api/payment-status','/api/payment',
-                        '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token','/api/checkin','/api/booking-form/submit')
+                        '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me',
+                        '/api/livekit/token','/api/gemini/live-session','/api/gemini/live-tool',
+                        '/api/checkin','/api/booking-form/submit')
         staff=public_api.admin(self.headers) if public else True
         if public and not webhook and self.path not in patient_routes and not staff:
             return self.payload({'error':'Staff authorization required.'},403)

@@ -51,6 +51,7 @@ export function useGeminiLiveCall() {
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const stoppedRef = useRef(false);
   const activeTranscriptsRef = useRef<Map<string, string>>(new Map());
+  const transcriptRolesRef = useRef<Map<string, "user" | "assistant">>(new Map());
 
   const upsertTranscript = useCallback(
     (key: string, role: "user" | "assistant", text: string, partial: boolean, safety?: boolean) => {
@@ -127,7 +128,8 @@ export function useGeminiLiveCall() {
     setTranscripts([]);
     setUiMeta({});
     activeTranscriptsRef.current.clear();
-    setConnectionNote("Starting Gemini Live voice session…");
+    transcriptRolesRef.current.clear();
+    setConnectionNote("Starting HD voice session…");
 
     try {
       // 1. Obtain a signed Vani session for grounded DB tools & bookings
@@ -144,7 +146,7 @@ export function useGeminiLiveCall() {
       const sid = String(sessData.session || "");
       sessionIdRef.current = sid;
 
-      // 2. Ask Render to create the gemini-live-1 interaction & mint an ephemeral auth token
+      // 2. Ask server to create the live voice interaction & mint an ephemeral auth token
       const liveRes = await fetch("/api/gemini/live-session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -152,7 +154,7 @@ export function useGeminiLiveCall() {
       });
       const liveJson = await liveRes.json().catch(() => ({}));
       if (!liveRes.ok || !liveJson.interactionId || !liveJson.authToken) {
-        throw new Error(liveJson.error || `Gemini Live unavailable (HTTP ${liveRes.status}).`);
+        throw new Error(liveJson.error || `HD voice unavailable (HTTP ${liveRes.status}).`);
       }
 
       if (stoppedRef.current) return;
@@ -215,8 +217,15 @@ export function useGeminiLiveCall() {
           }
 
           if (type === "output.transcript.start" || type === "output.transcript.delta" || type === "output.transcript.stop") {
-            const role: "user" | "assistant" = ev.source === "user" ? "user" : "assistant";
-            const id = `${role}-${ev.transcript_id || "live"}`;
+            const tid = ev.transcript_id || "live";
+            let role: "user" | "assistant";
+            if (type === "output.transcript.start" && ev.source) {
+              role = ev.source.toLowerCase() === "user" ? "user" : "assistant";
+              transcriptRolesRef.current.set(tid, role);
+            } else {
+              role = transcriptRolesRef.current.get(tid) ?? (ev.source?.toLowerCase() === "user" ? "user" : "assistant");
+            }
+            const id = `${role}-${tid}`;
             const isFinal = type === "output.transcript.stop" || ev.transcription_type === "final";
             if (type === "output.transcript.start") {
               activeTranscriptsRef.current.set(id, ev.text || "");
@@ -307,7 +316,7 @@ export function useGeminiLiveCall() {
       await connectAndListen(liveJson.interactionId);
     } catch (err) {
       cleanupMedia();
-      setErrorMsg(err instanceof Error ? err.message : "Could not start Gemini Live call.");
+      setErrorMsg(err instanceof Error ? err.message : "Could not start voice call.");
       setStatus("idle");
       setConnectionNote("");
     }

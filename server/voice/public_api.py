@@ -472,6 +472,32 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
                 _bound_sessions[sid] = time.time() + 3600
     if draft and not demo:
         state=json.loads(draft[0])
+        # Escape hatch: if the caller is stuck on mobile/OTP and asks to receive
+        # the booking form by email instead, smoothly hand off to booking_forms!
+        if (state.get('step') in ('mobile', 'otp')
+                and re.search(r'\b(send|email|mail|form)\b', clean)
+                and re.search(r'\b(e-?mail|gmail|form|mail)\b|@', clean)
+                and not re.fullmatch(r'(?:91)?[6-9]\d{9}', re.sub(r'\D', '', clean))):
+            import booking_forms, payment_email as _pe
+            if _pe.configured():
+                addr = _pe.extract_email(question) or state.get('email')
+                if addr:
+                    prefill = {k: state[k] for k in ('name', 'age', 'mobile', 'kind', 'days') if state.get(k) is not None}
+                    if state.get('resource') and state.get('service') == 'Doctor':
+                        prefill['doctor'] = state['resource']
+                    if state.get('start'):
+                        import datetime as _dt
+                        prefill['arrival'] = _dt.datetime.fromtimestamp(state['start'], care.now().tzinfo).strftime('%Y-%m-%dT%H:%M')
+                    svc = state.get('service', 'Bed')
+                    booking.end(sid)
+                    created = booking_forms.create_and_email(addr, svc, prefill)
+                    rid = created['id']
+                    masked = booking_forms.mask_email(addr)
+                    return booking.result(
+                        f'Sent your {svc.lower()} booking form to {masked}. Your unique ID is {booking_forms.speak_id(rid)}. Open the email to finish booking without SMS verification.'
+                        if lang == 'en' else f'{masked} पर बुकिंग फॉर्म भेज दिया गया है। आपकी यूनिक आईडी {rid} है।',
+                        step='', service=svc, formRequestId=rid, emailPreview=addr,
+                    )
         if (state.get('step') in ('confirm','email','email-confirm','checkout')
                 and state.get('action','book')=='book' and not state.get('key')
                 and state.get('kind') not in ('ICU','Emergency')):

@@ -107,6 +107,29 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     },
     {
         'type': 'function',
+        'name': 'send_booking_form_email',
+        'description': (
+            'Send a pre-filled booking form link with a unique ID directly to the caller\'s email address. '
+            'Use this whenever the caller asks to receive the form by email, OR immediately after SMS OTP fails once. '
+            'ALWAYS spell back the email letter-by-letter and get the caller\'s confirmation BEFORE calling this tool.'
+        ),
+        'parameters': {
+            'type': 'object',
+            'properties': {
+                'email': {'type': 'string', 'description': 'Exact confirmed email address (e.g. iamudt19@gmail.com).'},
+                'service': {'type': 'string', 'description': 'Doctor, Bed, Lab, or Ambulance (default Doctor).'},
+                'doctor_name': {'type': 'string', 'description': 'Optional doctor surname (e.g. "Das", "Kumar", "Mishra").'},
+                'preferred_day': {'type': 'string', 'description': 'Optional preferred day (e.g. "Tuesday", "tomorrow").'},
+                'preferred_time': {'type': 'string', 'description': 'Optional preferred time (e.g. "11:00 AM", "2 PM").'},
+                'patient_name': {'type': 'string', 'description': 'Optional patient full name.'},
+                'age': {'type': 'integer', 'description': 'Optional patient age.'},
+                'mobile': {'type': 'string', 'description': 'Optional 10-digit Indian mobile number.'},
+            },
+            'required': ['email'],
+        },
+    },
+    {
+        'type': 'function',
         'name': 'hospital_booking_turn',
         'description': (
             'Forward a booking, slot selection, patient details, OTP code, confirmation, single-field edit, '
@@ -131,25 +154,58 @@ def configured() -> bool:
     return bool(os.getenv('GEMINI_API_KEY', '').strip())
 
 
+def _build_hospital_snapshot() -> str:
+    """Build a compact read-only directory snapshot once at call start so
+    symptom matching, doctor schedules, and basic info answer with ZERO tool latency."""
+    lines: list[str] = []
+    try:
+        with care.connect(readonly=True) as c:
+            info = dict(care._cached_rows(c, 'hospital', 60))
+            if info:
+                lines.append(
+                    f"Hospital: {info.get('Hospital', 'CarePlus Hospital')}, {info.get('Location', 'Patna, Bihar')}. "
+                    f"OPD: {info.get('OPD days', 'Mon-Sat')}, {info.get('OPD hours', '8 AM to 9 PM')}. "
+                    f"Lunch: {info.get('Lunch', '1 PM to 2 PM')}. Visitors: {info.get('Visitors', '4 PM to 6 PM')}. "
+                    f"Emergency: {info.get('Emergency', '24 hours')}."
+                )
+            docs = care._cached_rows(c, 'doctors', 60)
+            if docs:
+                doc_lines = []
+                for _, name, spec, weekdays, start, end, fee in docs:
+                    days = ', '.join(care.days[int(i)][:3] for i in str(weekdays) if i.isdigit() and 0 <= int(i) < 7)
+                    doc_lines.append(f"Dr. {name} ({spec}): {days} {care.clock(int(start))}-{care.clock(int(end))}, Rs {fee}")
+                lines.append('Doctors:\n- ' + '\n- '.join(doc_lines))
+            svcs = care._cached_rows(c, 'services', 60)
+            if svcs:
+                lines.append('Lab/Service Fees: ' + ', '.join(f'{n} Rs {p}' for n, p in svcs[:20]))
+    except Exception as exc:
+        logging.warning('Snapshot preload skipped (%s)', type(exc).__name__)
+    return '\n'.join(lines)
+
+
 def _system_instruction(lang: str = 'en') -> str:
     lang_note = (
         'Speak naturally in English (Indian English friendly). Switch smoothly to Hindi or Hinglish if the caller does.'
         if lang == 'en' else
         'Speak naturally in warm, clear Hindi or Hinglish matching the caller.'
     )
+    snapshot = _build_hospital_snapshot()
     return (
         'You are Vani, the warm, empathetic, concise AI voice receptionist for CarePlus Hospital in Patna, Bihar.\n'
         f'{lang_note}\n\n'
         'STRICT RULES (never break these):\n'
-        '1. Keep spoken replies SHORT (1 to 3 concise sentences) like a real helpful hospital receptionist.\n'
-        '2. NEVER diagnose diseases, prescribe medicines, or invent doctors, schedules, fees, bed counts, lab prices, or booking IDs.\n'
-        '3. If the caller mentions ANY emergency symptom (chest pain, trouble breathing, severe bleeding, fainting/unconsciousness, stroke signs, or self-harm), IMMEDIATELY call emergency_guidance and calmly tell them to call 108 or go to CarePlus Hospital\'s 24-hour Emergency desk right away.\n'
-        '4. For symptoms (stomach pain, leg pain, hand pain, fever, headache, etc.): briefly empathize, mention you cannot diagnose, call find_doctors, and recommend ONLY ONE doctor at a time with their schedule and fee. Ask: "Are you okay with Dr. <name>, or would you prefer another doctor or day?" If they say no or ask for someone else, call find_doctors again with exclude_names containing the declined doctor.\n'
-        '5. If the caller gives a day or time (like "Monday at 2 PM" or "Monday at 14"), call find_doctors with weekday and hour to find a doctor of that specialty who is actually working then — never list all doctors in the hospital.\n'
-        '6. When the caller says hello or ok hello mid-conversation, DO NOT restart or repeat the welcome greeting. Briefly confirm you are listening and continue from where you left off.\n'
-        '7. When booking an appointment: ask for patient full name, age, 10-digit mobile number, and email address together in ONE go (accept them in any order!). Repeat the email carefully when confirming, allow changing just ONE field (e.g., age, email, name, or time) without restarting, and always pass booking steps/details/OTP/confirmations through hospital_booking_turn so bookings, OTP verification, Razorpay payment links, and confirmation emails happen in the real database.\n'
-        '8. For hospital timings, lab prices, bed availability, or general info, call hospital_info.\n'
-        '9. Start by warmly greeting the caller: "Hello, this is CarePlus Hospital in Patna. How can I help you today?"'
+        '1. Keep spoken replies SHORT (1 to 2 concise sentences), natural, and snappy — no awkward filler like "hmm... let\'s see...".\n'
+        '2. NEVER mention Gemini or any AI vendor name. You are simply Vani from CarePlus Hospital.\n'
+        '3. NEVER diagnose diseases, prescribe medicines, or invent doctors, schedules, fees, bed counts, lab prices, or booking IDs.\n'
+        '4. ZERO-LATENCY RULE: Use the LIVE HOSPITAL DIRECTORY below to IMMEDIATELY answer symptom-to-doctor matches, doctor schedules/fees, OPD hours, and lab prices WITHOUT calling a tool! Call find_doctors/hospital_info ONLY if something is missing from the snapshot (like live bed vacancy).\n'
+        '5. If the caller mentions ANY emergency symptom (chest pain, trouble breathing, severe bleeding, fainting/unconsciousness, stroke signs, or self-harm), IMMEDIATELY call emergency_guidance and calmly tell them to call 108 or go to CarePlus Hospital\'s 24-hour Emergency desk right away.\n'
+        '6. For symptoms (stomach pain, leg pain, hand pain, fever, headache, etc.): briefly empathize, say you cannot diagnose, and recommend ONLY ONE doctor at a time from the directory with their days, hours, and fee. Ask: "Are you okay with Dr. <name>, or would you prefer another doctor or day?" If they say no or ask for someone else, suggest the next matching doctor. If they give a day/time (like "Monday at 2 PM" or "Monday at 14"), pick ONE matching specialist who works at that time.\n'
+        '7. When the caller says hello or ok hello mid-conversation, DO NOT restart or repeat the welcome greeting. Briefly confirm you are listening and continue right where you left off.\n'
+        '8. EMAIL ACCURACY RULE: Whenever the caller gives OR edits an email address, ALWAYS spell back the exact username character-by-character (for example: "I heard I-A-M-U-D-T-1-9 at gmail dot com — is that right?") and wait for confirmation BEFORE calling send_booking_form_email or confirming. If the caller corrects a letter (e.g. "replace p with t" or "add an a after i"), reconstruct the FULL corrected email string, spell it back to confirm, and pass that EXACT full email into the tool — NEVER claim it was updated without actually calling the tool with the corrected email.\n'
+        '9. SMS FAILURE FALLBACK: If SMS OTP fails ONCE (for any reason), DO NOT keep nagging for another phone number — immediately mention the error briefly and offer to email the pre-filled booking form via send_booking_form_email right away!\n'
+        '10. When booking: collect full name, age, 10-digit mobile number, and email address together in ONE go (accept them in any order!). Use get_available_slots to verify open times, send_booking_form_email to email a pre-filled booking form (works even without mobile verification!), and hospital_booking_turn for SMS-verified bookings, OTP checks, single-field edits, and confirmations.\n'
+        '11. When the call starts, greet warmly in one sentence: "Hello, this is CarePlus Hospital in Patna. How can I help you today?"\n\n'
+        + (f'LIVE HOSPITAL DIRECTORY (authoritative snapshot):\n{snapshot}' if snapshot else '')
     )
 
 
@@ -168,7 +224,7 @@ def create_session(sid: str, lang: str = 'en') -> dict[str, Any]:
         'system_instruction': _system_instruction(lang),
         'tools': TOOL_DECLARATIONS,
         'generation_config': {
-            'thinking_level': 'low',  # Must be lowercase on Live Interactions
+            'thinking_level': 'minimal',  # Lowest latency on Live Interactions (must be lowercase)
             'speech_config': [{'voice': voice, 'language': speech_lang}],
         },
     }
@@ -327,6 +383,85 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
         question = str(args.get('question') or '').strip()
         res = care.answer(question, readonly=True, public=True)
         return {'result': {'answer': res.get('reply', ''), 'topic': res.get('topic', '')}}
+
+    if name == 'send_booking_form_email':
+        import booking_forms, payment_email
+        raw_email = str(args.get('email') or '').strip()
+        addr = payment_email.address(raw_email) or payment_email.extract_email(raw_email)
+        if not addr:
+            return {
+                'result': {'ok': False, 'error': f'Invalid email address "{raw_email}". Ask the caller to spell it again.'},
+            }
+        if not payment_email.configured():
+            return {
+                'result': {'ok': False, 'error': 'Email delivery is not configured on the server right now.'},
+            }
+        svc = str(args.get('service') or 'Doctor').strip().title()
+        if svc not in ('Doctor', 'Bed', 'Lab', 'Ambulance'):
+            svc = 'Doctor'
+        prefill: dict[str, Any] = {}
+        # Carry over any fields already collected in an active draft before clearing it
+        try:
+            with care.connect(readonly=True) as c:
+                d_row = c.select('booking_calls', ['state'], {'session': sid}).fetchone()
+                if d_row:
+                    import json as _json
+                    d_obj = _json.loads(d_row[0])
+                    for k in ('name', 'age', 'mobile', 'kind', 'days'):
+                        if d_obj.get(k) is not None:
+                            prefill[k] = d_obj[k]
+                    if d_obj.get('resource') and d_obj.get('service') == 'Doctor':
+                        prefill['doctor'] = d_obj['resource']
+                    if d_obj.get('start'):
+                        prefill['arrival'] = dt.datetime.fromtimestamp(d_obj['start'], care.now().tzinfo).strftime('%Y-%m-%dT%H:%M')
+                doc_name = str(args.get('doctor_name') or '').strip()
+                if doc_name:
+                    docs = care._cached_rows(c, 'doctors', 60)
+                    doc = symptom_match.match_doctor(docs, doc_name)
+                    if doc:
+                        prefill['doctor'] = doc[0]
+        except Exception:
+            pass
+        if args.get('patient_name'):
+            prefill['name'] = str(args['patient_name']).strip().title()
+        if isinstance(args.get('age'), (int, float)) and 0 <= int(args['age']) <= 120:
+            prefill['age'] = int(args['age'])
+        if args.get('mobile'):
+            import re as _re
+            mob = _re.sub(r'\D', '', str(args['mobile']))
+            if _re.fullmatch(r'(?:91)?[6-9]\d{9}', mob):
+                prefill['mobile'] = mob[-10:]
+        day_str = str(args.get('preferred_day') or '').strip()
+        time_str = str(args.get('preferred_time') or '').strip()
+        if day_str:
+            day_dt = care.date_for(day_str.lower())
+            if day_dt:
+                hh = symptom_match.parse_flexible_hour(time_str) if time_str else 10.0
+                if hh is None:
+                    hh = 10.0
+                h_int = int(hh)
+                m_int = round((hh - h_int) * 60)
+                prefill['arrival'] = f'{day_dt}T{h_int:02d}:{m_int:02d}'
+        # Clear stuck SMS draft cleanly
+        booking_forms.clear(sid)
+        try:
+            booking.end(sid)
+        except Exception:
+            pass
+        try:
+            created = booking_forms.create_and_email(addr, svc, prefill)
+        except Exception as exc:
+            logging.warning('send_booking_form_email failed (%s)', type(exc).__name__)
+            return {
+                'result': {'ok': False, 'error': f'Could not send email right now ({type(exc).__name__}).'},
+            }
+        rid = created['id']
+        masked = booking_forms.mask_email(addr)
+        reply = f'Sent the pre-filled {svc.lower()} booking form to {masked}. Your unique ID is {booking_forms.speak_id(rid)}.'
+        return {
+            'result': {'ok': True, 'req_id': rid, 'email_masked': masked, 'email': addr, 'message': reply},
+            'ui': {'reply': reply, 'formRequestId': rid, 'emailPreview': addr, 'step': ''},
+        }
 
     if name == 'hospital_booking_turn':
         message = str(args.get('message') or '').strip()

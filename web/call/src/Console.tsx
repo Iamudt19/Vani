@@ -343,7 +343,7 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
      {name:'Gmail API',ok:Boolean(health?.emailConfigured),label:health?.emailConfigured?'Connected':'Not configured'},
      {name:'Twilio SMS',ok:Boolean(health?.smsConfigured),label:health?.smsConfigured?'Connected':'Not configured'},
      {name:'LiveKit Cloud',ok:Boolean(health?.livekitConfigured),label:health?.livekitConfigured?'Connected':'Not configured'},
-     {name:'Gemini NLU',ok:Boolean(health?.geminiConfigured),label:health?.geminiConfigured?'Connected (2.5 Flash)':'Optional'},
+     {name:'Smart NLU',ok:Boolean(health?.geminiConfigured),label:health?.geminiConfigured?'Connected':'Optional'},
      {name:'Voice / TTS',ok:Boolean(health?.voiceConfigured||health?.tts==='browser'),label:health?`${health.tts??'browser'} mode`:'Checking…'},
      {name:'OPD Hours',ok:!health?.afterHours,label:health?(health.afterHours?'After-hours mode':'Open (IST)'):'Checking…'},
    ];
