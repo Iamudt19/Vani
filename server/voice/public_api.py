@@ -56,17 +56,14 @@ def contextual_reply(sid, question, previous='', draft=None, connection=None):
                     return contextual_reply(sid, question, previous, draft, current)
             doc = connection.select('doctors', None, {'id': state['resource']}).fetchone()
             if doc:
-                parts = []
-                if detail in ('fee', 'fees', 'both'):
-                    parts.append(f'Dr {doc[1]}\u2019s consultation fee is {doc[6]} rupees.')
-                if detail not in ('fee', 'fees'):
-                    selected = state.get('start') or state.get('offer')
-                    if selected and selected > booking.stamp() and services.available(connection, dict(state), selected):
-                        parts.append(f'Appointment time with Dr {doc[1]} is {services.when(selected)}.')
-                    else:
-                        slot = services.next_slot(connection, dict(service='Doctor', resource=doc[0]), booking.stamp())
-                        parts.append(f'Next opening with Dr {doc[1]} is {services.when(slot)}.' if slot
-                                     else 'No opening was found in the next 15 days.')
+                parts = [f'Dr {doc[1]}\u2019s consultation fee is {doc[6]} rupees.']
+                selected = state.get('start') or state.get('offer')
+                if selected and selected > booking.stamp() and services.available(connection, dict(state), selected):
+                    parts.append(f'Appointment time with Dr {doc[1]} is {services.when(selected)}.')
+                else:
+                    slot = services.next_slot(connection, dict(service='Doctor', resource=doc[0]), booking.stamp())
+                    parts.append(f'Next opening with Dr {doc[1]} is {services.when(slot)}.' if slot
+                                 else 'No opening was found in the next 15 days.')
                 return booking.result(' '.join(parts), topic='doctors', step=state['step'], service='Doctor')
     if not desk.checker.check_sync(question).matched:
         navigation = doctor_navigation.answer(question, connection, sid)

@@ -225,18 +225,16 @@ class GroundedConversationTests(unittest.TestCase):
         self.assertIn('arranging care', result['reply'])
         self.assertNotIn('payment', result['reply'])
 
-    def test_doctor_followups_only_answer_requested_detail(self):
-        import doctor_navigation
+    def test_doctor_followups_include_fees_and_timings(self):
         with patch('gemini_router.configured', return_value=False):
             public_api._answer('specific-details', 'Which doctor handles heart issues?')
             timings = public_api._answer('specific-details', 'timings')
             self.assertIn('Next opening', timings['reply'])
-            self.assertNotIn('800', timings['reply'])
-            with patch('services.next_slot', side_effect=AssertionError('Fee lookup must not query slots')):
-                fees = public_api._answer('specific-details', 'fees')
+            self.assertIn('800', timings['reply'])
+            fees = public_api._answer('specific-details', 'fees')
             self.assertIn('800', fees['reply'])
-            self.assertNotIn('opening', fees['reply'])
-            self.assertNotIn('book it', fees['reply'])
+            self.assertIn('Next opening', fees['reply'])
+            self.assertIn('book it', fees['reply'])
 
     def test_change_appointment_time_while_collecting_patient_details(self):
         import datetime as dt
@@ -248,7 +246,7 @@ class GroundedConversationTests(unittest.TestCase):
             public_api._answer('change-time', 'Book an appointment')
             public_api._answer('change-time', 'heart related issue')
             timings = public_api._answer('change-time', 'timings')
-            self.assertNotIn('800', timings['reply'])
+            self.assertIn('800', timings['reply'])
             self.assertIn('Sharma', timings['reply'])
             self.assertNotIn('OPD hours', timings['reply'])
             self.assertEqual(public_api._answer('change-time', 'book it')['step'], 'name')
