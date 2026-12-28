@@ -80,6 +80,26 @@ class GroundedConversationTests(unittest.TestCase):
             self.assertIn('800',result['reply'])
             self.assertEqual(result.get('replyModel'),'vani-v8-cached')
 
+    def test_v8_separate_connection_and_generation_deadlines(self):
+        import v8_directory
+        payload = dict(lang='en',name='Dr. Sharma',fee=800)
+        with patch.dict(os.environ, VANI_V8_HOST='directory.example.org', VANI_V8_TOKEN='x'*48), \
+                patch('v8_directory.http.client.HTTPSConnection') as https:
+            connection = https.return_value
+            response = connection.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"reply":"The fee for Dr. Sharma is 800 rupees."}'
+            self.assertEqual(v8_directory.live('/fee',payload),'The fee for Dr. Sharma is 800 rupees.')
+            https.assert_called_once_with('directory.example.org', timeout=2.5)
+            connection.sock.settimeout.assert_called_once_with(15)
+            self.assertEqual(connection.request.call_args.args[3]['Authorization'],'Bearer '+'x'*48)
+            connection.getresponse.side_effect = TimeoutError
+            self.assertIsNone(v8_directory.live('/fee',payload))
+            connection.connect.side_effect = OSError
+            self.assertIsNone(v8_directory.live('/fee',payload))
+            self.assertEqual(connection.close.call_count,3)
+            self.assertFalse(v8_directory._busy.locked())
+
     def test_counts_follow_live_database_and_do_not_dump_bed_ids(self):
         first = self.ask('info', 'how many beds are vacant now')['reply']
         self.assertIn('5 beds are vacant', first)

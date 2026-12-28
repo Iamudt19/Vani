@@ -31,10 +31,14 @@ def live(path, payload):
     if not re.fullmatch(r'[A-Za-z0-9.-]+', host) or len(token) < 32 or not _busy.acquire(False):
         return None
     try:
-        conn = http.client.HTTPSConnection(host, timeout=.8)
+        # Fail fast while offline. The laptop needs several seconds for generation.
+        conn = http.client.HTTPSConnection(host, timeout=2.5)
         try:
+            conn.connect()
+            conn.sock.settimeout(15)
             conn.request('POST', path, json.dumps(payload), {
-                'Content-Type':'application/json', 'Authorization':'Bearer '+token})
+                'Content-Type':'application/json', 'Authorization':'Bearer '+token,
+                'Cache-Control':'no-store'})
             response = conn.getresponse()
             if response.status == 200:
                 data = json.loads(response.read(1024))
