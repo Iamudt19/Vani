@@ -24,6 +24,63 @@ import language
 
 
 class PublicBookingTest(unittest.TestCase):
+    def test_spoken_month_dates_and_morning_times(self):
+        import datetime as dt
+        fixed = dt.datetime(2026, 12, 28, 8, tzinfo=care.now().tzinfo)
+        with patch.object(care, 'now', return_value=fixed):
+            for phrase in ('1 st jan at 10 am', '1 st january at 10 am',
+                           'January 1st at 10 a.m.', '1st of January 2027 at 10 AM'):
+                with self.subTest(phrase=phrase):
+                    arrival = booking.parse_arrival(phrase)
+                    self.assertEqual(dt.datetime.fromtimestamp(arrival, fixed.tzinfo),
+                                     fixed.replace(year=2027, month=1, day=1, hour=10))
+            for phrase in ('tommrow morning 10', 'tomorrow morning at 10',
+                           'tomorrow morning 10:30'):
+                with self.subTest(phrase=phrase):
+                    arrival = booking.parse_arrival(phrase)
+                    self.assertEqual(dt.datetime.fromtimestamp(arrival, fixed.tzinfo),
+                                     fixed.replace(day=29, hour=10, minute=30 if ':30' in phrase else 0))
+            for phrase in ('31st February at 10 am', '1st January 2026 at 10 am',
+                           '1st January at 13 pm', '1st January', 'tomorrow at 10'):
+                with self.subTest(invalid=phrase):
+                    self.assertIsNone(booking.parse_arrival(phrase))
+            self.assertIsNone(booking.parse_arrival('31 February at 10 am', '2027-01-01'))
+            slots = booking._extract_bed_slots('tommrow morning 10 ,5 days ,aman ,9876543210')
+            self.assertEqual(slots['arrival'], int(fixed.replace(day=29, hour=10).timestamp()))
+            self.assertEqual(slots['days'], 5)
+            self.assertEqual(slots['mobile'], '9876543210')
+
+    def test_date_only_then_time_and_days_remembers_named_date(self):
+        import datetime as dt
+        import json
+        fixed = dt.datetime(2026, 12, 28, 8, tzinfo=care.now().tzinfo)
+        with patch.object(care, 'now', return_value=fixed):
+            booking.turn('split-date', 'book icu bed', '', readonly=True)
+            booking.turn('split-date', '1 st january', '', readonly=True)
+            result = booking.turn('split-date', '10 am for 5 days', '', readonly=True)
+            self.assertEqual(result['step'], 'name')
+            with care.connect(readonly=True) as c:
+                state = json.loads(c.select('booking_calls', ['state'], {'session': 'split-date'}).fetchone()[0])
+            self.assertEqual(booking.display(state['arrival']), '01 Jan 2027 10:00 AM')
+            self.assertEqual(state['days'], 5)
+
+    def test_grouped_bed_intake_accepts_named_date_and_retains_details(self):
+        import datetime as dt
+        import json
+        fixed = dt.datetime(2026, 12, 28, 8, tzinfo=care.now().tzinfo)
+        with patch.object(care, 'now', return_value=fixed):
+            booking.turn('spoken-date', 'book icu bed', '', readonly=True)
+            partial = booking.turn('spoken-date', '5 days my number is 9876543210', '', readonly=True)
+            self.assertNotIn("I didn't catch", partial['reply'])
+            result = booking.turn('spoken-date', '1 st january at 10 am', '', readonly=True)
+            self.assertEqual(result['step'], 'name')
+            self.assertNotIn('Please share the arrival', result['reply'])
+            with care.connect(readonly=True) as c:
+                state = json.loads(c.select('booking_calls', ['state'], {'session': 'spoken-date'}).fetchone()[0])
+            self.assertEqual(state['days'], 5)
+            self.assertEqual(state['mobile'], '9876543210')
+            self.assertEqual(booking.display(state['arrival']), '01 Jan 2027 10:00 AM')
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db_patch = patch.object(care, 'db', Path(self.tmp.name)/'test.sqlite')

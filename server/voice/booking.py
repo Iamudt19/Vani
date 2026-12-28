@@ -182,7 +182,25 @@ def prompt(d):
       'otp':'Please enter the six-digit code shown in the caller panel.'
     }[step]
 
+_MONTHS = {name: number for number, names in enumerate((
+    ('january', 'jan'), ('february', 'feb'), ('march', 'mar'), ('april', 'apr'),
+    ('may',), ('june', 'jun'), ('july', 'jul'), ('august', 'aug'),
+    ('september', 'sep', 'sept'), ('october', 'oct'), ('november', 'nov'),
+    ('december', 'dec'),
+), 1) for name in names}
+_MONTH_PATTERN = '(?:' + '|'.join(sorted(_MONTHS, key=len, reverse=True)) + ')'
+
+
+def _arrival_text(q):
+    q = ' '.join(q.casefold().split())
+    q = re.sub(r'\b(?:tommrow|tommorow|tommorrow|tomorow|tmrw)\b', 'tomorrow', q)
+    q = re.sub(r'\b(\d{1,2})\s*(?:st|nd|rd|th)\b', r'\1', q)
+    q = re.sub(r'\b([ap])\s*\.?\s*m\.?\b', r'\1m', q)
+    return q
+
+
 def arrival_date(q):
+    q = _arrival_text(q)
     date=care.date_for(q)
     if 'day after tomorrow' in q:
         date=care.now().date()+dt.timedelta(days=2)
@@ -190,15 +208,35 @@ def arrival_date(q):
     if match:
         try:return dt.date.fromisoformat(match[0])
         except ValueError:return None
+    named = re.search(r'\b(\d{1,2})\s+(?:of\s+)?(' + _MONTH_PATTERN + r')\b'
+                      r'(?:[ ,]+(\d{4})\b)?', q)
+    if named:
+        day, month, year = named.groups()
+    else:
+        named = re.search(r'\b(' + _MONTH_PATTERN + r')\s+(\d{1,2})\b'
+                          r'(?:[ ,]+(\d{4})\b)?', q)
+        if named:
+            month, day, year = named.groups()
+    if named:
+        today = care.now().date()
+        try:
+            chosen = dt.date(int(year) if year else today.year, _MONTHS[month], int(day))
+            if not year and chosen < today:
+                chosen = chosen.replace(year=today.year + 1)
+            return chosen
+        except ValueError:
+            return None
     return date
 
 
 def parse_arrival(q,default_date=None):
+    q = _arrival_text(q)
     now=care.now()
     if re.search(r'\byesterday\b',q):return None
     if q in ('now','right now','immediately','today now','as soon as possible'): return stamp()
     date=arrival_date(q)
-    if re.search(r'\d{4}-\d\d-\d\d',q) and date is None:
+    if (re.search(r'\d{4}-\d\d-\d\d|\b' + _MONTH_PATTERN + r'\b',q)
+            and date is None):
         return None
     if date is None and default_date:
         try:date=dt.date.fromisoformat(default_date)
@@ -209,8 +247,8 @@ def parse_arrival(q,default_date=None):
         m=re.search(r'\b([01]?\d|2[0-3]):([0-5]\d)\b',q)
         if m: h=int(m[1])+int(m[2])/60
         else:
-            m=re.search(r'\b(morning|evening|afternoon) at (\d{1,2})\b',q)
-            if m: h=care.hour(m[2]+(' am' if m[1]=='morning' else ' pm'))
+            m=re.search(r'\b(morning|evening|afternoon)\s+(?:at\s+)?(\d{1,2})(?::([0-5]\d))?\b',q)
+            if m: h=care.hour(m[2]+(':'+m[3] if m[3] else '')+(' am' if m[1]=='morning' else ' pm'))
     if h is None:return None
     arrival=dt.datetime.combine(date,dt.time(),now.tzinfo)+dt.timedelta(minutes=round(h*60))
     return int(arrival.timestamp()) if arrival>now else None
@@ -325,7 +363,7 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
     if r is not None:return r
     return care.answer(question,previous,readonly=readonly or public,public=readonly or public)
 
-def _extract_bed_slots(q, hinted=None):
+def _extract_bed_slots(q, hinted=None, *, default_date=None):
     """Extract multiple bed-booking fields from a single natural utterance."""
     out={}
     hinted=hinted if isinstance(hinted,dict) else {}
@@ -336,7 +374,7 @@ def _extract_bed_slots(q, hinted=None):
     if kind:
         out['kind']=kind
     # Arrival time/date (supports "for tomorrow at 10 am", "right now", "starting today 5 pm")
-    arr=parse_arrival(q)
+    arr=parse_arrival(q, default_date)
     if arr is None and re.search(r'\b(now|immediately|right now|as soon as possible)\b',q):
         arr=stamp()
     if arr is None and isinstance(hinted.get('arrival'),str) and hinted['arrival'].strip():
@@ -429,8 +467,12 @@ def _available_summary(c, *, exclude=None, start=None, end=None):
 
 
 def advance(c,sid,d,q,approved=None,*,slots=None):
+    before = {key: d.get(key) for key, _ in _MISSING_LABELS}
     def ask(prefix='',grouped=False,**extra):
         body=_grouped_prompt(d) if grouped else prompt(d)
+        if any(d.get(key) != value for key, value in before.items()):
+            d.pop('last_step', None)
+            d.pop('tries', None)
         text=conversation.remember(d,prefix+body)
         c.insert('booking_calls', {'session': sid, 'state': json.dumps(d), 'expires': d.get('expires',stamp()+TTL)}, replace=True)
         return result(text,step=d['step'],holdUntil=d.get('expires'),**extra)
@@ -438,7 +480,7 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
     if re.fullmatch(r'(please )?(cancel|stop|never mind|nevermind|no|no thanks)( (my |the |this )?(reservation|booking|it|please))?',q):
         cancel(c,sid)
         return result('Booking cancelled. No bed is held.')
-    extracted=_extract_bed_slots(q,slots)
+    extracted=_extract_bed_slots(q,slots,default_date=d.get('arrival_date'))
     kind=extracted.get('kind')
     # Handle natural ANY-format multi-slot requests in 1 hop — extract everything
     # given and ask for ALL remaining missing details in a single grouped question!

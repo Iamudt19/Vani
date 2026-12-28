@@ -55,7 +55,7 @@ stopping an email request alone leaves its booking unchanged.
 `reply_policy` compacts approved equivalent wording without an extra model call
 or arbitrary truncation. Routine prompts ask one question, form-email replies
 are brief, and safety instructions and full booking reviews can remain longer.
-The Voice Call footer marker is green for this revision.
+The Voice Call footer marker is red for this revision.
 
 Run `python -m pytest tests/test_request_cancellation.py tests/test_grounded_conversation.py tests/test_multilingual_replies.py -q`
 for the regression checks.
