@@ -76,6 +76,6 @@ export default function PublicDashboard({view}:{view:string}){
       </article>}
     </>}
     {(view==='live'||view==='console')&&<TwilioCallTest/>}
-    <p className="public-note">Patient identities and call transcripts are protected. Booking changes and detailed records are available in the <a href="/staff">staff workspace</a>.</p>
+    <p className="public-note">Patient identities and call transcripts are protected. <a href="/book">Open the booking form</a>.</p>
   </main>;
 }
