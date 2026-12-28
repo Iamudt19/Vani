@@ -1,5 +1,6 @@
 import {command, resemblesPlayback} from "./conversation";
 import {reminderMailbox} from './reminderMailbox';
+import {MultilingualMicrophone} from './multilingualMicrophone';
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type VoiceMode = "optimized" | "naive";
@@ -202,6 +203,11 @@ export function useVoiceCall(){
   const [micWaveformReady,setMicWaveformReady]=useState(false);
   const source=useRef<AudioBufferSourceNode|null>(null);
   const mic=useRef<BrowserSpeechRecognition|null>(null);
+  const multilingualMic=useRef<MultilingualMicrophone|null>(null);
+  const multilingualStt=useRef(false);
+  const sttFallbackTried=useRef(false);
+  const netRetries=useRef(0);
+  const netRetryTimer=useRef<number|undefined>(undefined);
   const [playing,setPlaying]=useState(false);
   const [hint,setHint]=useState('');
   const [barge,setBarge]=useState(false);
@@ -295,8 +301,11 @@ export function useVoiceCall(){
     }
   }
   function pause(){
+    window.clearTimeout(netRetryTimer.current);netRetryTimer.current=undefined;
     const r=mic.current;mic.current=null;
     if(r){r.onresult=r.onend=r.onerror=null;r.stop()}
+    const m=multilingualMic.current;multilingualMic.current=null;
+    m?.stop();
     volume(1);setSpeaking(false);setActive(false);
   }
   function quiet(){
@@ -320,8 +329,38 @@ export function useVoiceCall(){
     turn.current++;quiet();busy.current=false;setHint('');listen();
   }
   function listen(){
-    if(!live.current||submitting.current||muted.current||mic.current||!Recognition)return;
+    const slowEntry=['otp','mobile','email','name','pickup','destination'].some(field=>step.includes(field));
+    if(!live.current||submitting.current||muted.current||mic.current||multilingualMic.current)return;
     if(busy.current&&(!(source.current||browserUtterance.current)||!allowInterrupt.current))return;
+    if(multilingualStt.current&&MultilingualMicrophone.supported()){
+      // Don't transcribe the assistant's own playback as a patient request.
+      if(busy.current)return;
+      stopMicMeter();
+      const recorder=new MultilingualMicrophone(session.current,{
+        silenceMs:slowEntry?900:450,
+        transcript:(text)=>{
+          if(multilingualMic.current!==recorder||!live.current)return;
+          const hasDevanagari=/[\u0900-\u097F]/.test(text);
+          const hasKannada=/[\u0C80-\u0CFF]/.test(text);
+          if(hasKannada){language.current='kn';setLang('kn');}
+          else if(hasDevanagari){language.current='hi';setLang('hi');}
+          netRetries.current=0;
+          interrupt();
+          void latest.current(text,language.current);
+        },
+        speech:active=>{if(multilingualMic.current===recorder){setSpeaking(active);setHint(active?'Listening…':'Transcribing…');}},
+        waveform:samples=>{
+          if(multilingualMic.current!==recorder)return;
+          setMicWaveformReady(samples!==null);
+          setMicWaveform(samples??Array(48).fill(0));
+        },
+        error:message=>{if(multilingualMic.current===recorder){pause();muted.current=true;setMuted(true);error(message);}},
+      });
+      multilingualMic.current=recorder;setActive(true);error('');
+      void recorder.start();
+      return;
+    }
+    if(!Recognition)return;
     const r=new Recognition();
     mic.current=r;r.lang=language.current==='en'?'en-IN':'hi-IN';
     r.continuous=false;r.interimResults=true;
@@ -340,6 +379,7 @@ export function useVoiceCall(){
     r.addEventListener('speechstart',speechStarted);
     r.onresult=e=>{
       if(mic.current!==r)return;
+      netRetries.current=0;
       const result=e.results[e.resultIndex];
       if(!result)return;
       const text=result[0].transcript.trim();
@@ -388,6 +428,31 @@ export function useVoiceCall(){
       if(e.error==='aborted'||e.error==='no-speech'){
         volume(1);
         if(!busy.current)setHint('Still listening. Say “repeat that” to hear the last answer.');
+        return;
+      }
+      if(e.error==='network'){
+        // Many browsers (Brave/Edge/firewalls) block browser SpeechRecognition.
+        // Fall back to server Deepgram STT automatically, or retry briefly before muting.
+        if(MultilingualMicrophone.supported()&&!sttFallbackTried.current){
+          sttFallbackTried.current=true;
+          multilingualStt.current=true;
+          pause();error('');
+          setHint('Switching microphone to server transcription…');
+          listen();
+          return;
+        }
+        if(netRetries.current<2){
+          const attempt=++netRetries.current;
+          pause();
+          setHint('Reconnecting microphone…');
+          netRetryTimer.current=window.setTimeout(()=>{
+            netRetryTimer.current=undefined;
+            if(live.current&&!muted.current)listen();
+          },attempt===1?500:1200);
+          return;
+        }
+        pause();muted.current=true;setMuted(true);
+        error('Speech recognition service unreachable (network). Check your browser/connection or use text.');
         return;
       }
       pause();muted.current=true;setMuted(true);
@@ -762,6 +827,9 @@ export function useVoiceCall(){
       const res=await post('call',{session:sid},request.signal);
       if(opening.current!==request)return;
       const openingData=await res.json();
+      multilingualStt.current=openingData.multilingualSttConfigured===true;
+      sttFallbackTried.current=false;
+      netRetries.current=0;
       const label=openingData.session;
       if(opening.current!==request)return;
       if(!label)throw Error('Invalid call response');
@@ -780,10 +848,10 @@ export function useVoiceCall(){
       verify('');
       otpError('');
       setSms([]);
-      error(Recognition?'':'Use Chrome for voice input. Text is available.');
+      error(Recognition||(multilingualStt.current&&MultilingualMicrophone.supported())?'':'Voice input is unavailable on this device. Text is available.');
       live.current=true;
       const isMobile=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)||matchMedia('(pointer: coarse)').matches;
-      if(ctx.current&&!isMobile)void startMicMeter(ctx.current);
+      if(ctx.current&&!isMobile&&!multilingualStt.current)void startMicMeter(ctx.current);
       setStatus('active');
       const greeting=typeof openingData?.reply==='string'?openingData.reply:text;
       lastReply.current=greeting;message('assistant',greeting);
@@ -823,11 +891,12 @@ export function useVoiceCall(){
   return {connectionNote,emailPreview,activeVoice,context,deposit,verifiedBookings,afterHours,checkinPass,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
     browserVoice,browserVoiceSupported,toggleBrowserVoice,
     transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,micWaveform,micWaveformReady,
-    providerInfo:{stt:'browser-speech',tts:ttsLabel},speechRecognitionSupported:!!Recognition,
+    providerInfo:{stt:multilingualStt.current?'deepgram-multilingual':'browser-speech',tts:ttsLabel},speechRecognitionSupported:!!Recognition||MultilingualMicrophone.supported(),
     startCall,endCall,toggleMode,sendTextTurn,voice,setVoice,speed,setSpeed,records,
     toggleMicMute(){
       muted.current=!muted.current;
       setMuted(muted.current);
+      if(!muted.current){netRetries.current=0;sttFallbackTried.current=false;error('');}
       micStream.current?.getAudioTracks().forEach(track=>track.enabled=!muted.current);
       if(muted.current)pause();else listen();
     },

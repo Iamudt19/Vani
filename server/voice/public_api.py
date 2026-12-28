@@ -90,10 +90,12 @@ def is_after_hours():
 def capabilities():
     import gemini_router
     import livekit_token
+    import transcription
     return dict(workflow=workflow(), bookingEnabled=workflow() == 'booking',
                 smsConfigured=bool(sms_configured()), emailConfigured=payment_email.configured(),
                 paymentsConfigured=checkout.enabled(), afterHours=is_after_hours(),
                 livekitConfigured=livekit_token.configured(),
+                multilingualSttConfigured=transcription.configured(),
                 geminiConfigured=gemini_router.configured(),
                 geminiStatus=gemini_router.status())
 
