@@ -42,6 +42,14 @@
       "destination": "https://vani-rfih.onrender.com/api/call-detail"
     },
     {
+      "source": "/api/gemini/live-session",
+      "destination": "https://vani-rfih.onrender.com/api/gemini/live-session"
+    },
+    {
+      "source": "/api/gemini/live-tool",
+      "destination": "https://vani-rfih.onrender.com/api/gemini/live-tool"
+    },
+    {
       "source": "/api/livekit/token",
       "destination": "https://vani-rfih.onrender.com/api/livekit/token"
     },

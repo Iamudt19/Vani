@@ -6,6 +6,7 @@ import PhoneCallMonitor from './components/PhoneCallMonitor';
 import {Intro,Payment} from './Workspace';
 import {PhoneView} from './components/PhoneView';
 import {BookForm} from './components/BookForm';
+import {GeminiLivePanel} from './components/GeminiLivePanel';
 const route=()=>{
   if(location.pathname==='/phone')return 'phone';
   if(location.pathname==='/book')return 'book';
@@ -62,6 +63,7 @@ export function App() {
 
   const [tab,setTab]=useState(route);
   const [phoneVisible,setPhoneVisible]=useState(false);
+  const [voiceEngine,setVoiceEngine]=useState<'gemini'|'standard'>('gemini');
   React.useEffect(()=>{
     if(tab!=='call') return;
     let stopped=false, timer=0;
@@ -138,7 +140,8 @@ export function App() {
         onExit={()=>navigate('call')}
       />:tab==="architecture"?<Architecture/>:tab!=="call"&&<Dashboard view={tab} key={tab}/>}
       <div style={{display:tab==='call'?'block':'none'}}><PhoneCallMonitor onVisible={setPhoneVisible}/></div>
-      <main className="layout" style={{display:tab==="call"&&!phoneVisible?"grid":"none"}}>
+      {tab==="call"&&!phoneVisible&&voiceEngine==="gemini"&&<GeminiLivePanel onSwitchStandard={()=>setVoiceEngine('standard')}/>}
+      <main className="layout" style={{display:tab==="call"&&!phoneVisible&&voiceEngine==="standard"?"grid":"none"}}>
         <section className="call-panel">
           <div className="call-controls">
             {connecting ? (
@@ -155,6 +158,14 @@ export function App() {
                 End Call
               </button>
             )}
+            <button
+              type="button"
+              className="btn-chip"
+              disabled={isLive || connecting}
+              onClick={() => setVoiceEngine('gemini')}
+            >
+              Use Gemini Live (HD)
+            </button>
             <button
               type="button"
               className="btn-warn"

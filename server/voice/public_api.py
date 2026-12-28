@@ -95,6 +95,7 @@ def capabilities():
                 paymentsConfigured=checkout.enabled(), afterHours=is_after_hours(),
                 livekitConfigured=livekit_token.configured(),
                 geminiConfigured=gemini_router.configured(),
+                geminiLiveConfigured=gemini_router.configured(),
                 geminiStatus=gemini_router.status())
 
 

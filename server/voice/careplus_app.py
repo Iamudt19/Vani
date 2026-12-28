@@ -613,6 +613,37 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload(dict(session=desk.token(sid)[:8],tts=runtime.mode,
                                          browserSpeechAllowed=runtime.browser_speech_allowed,
                                          **public_api.capabilities()))
+            if self.path=='/api/gemini/live-session':
+                import gemini_live
+                if not gemini_live.configured():
+                    return self.payload({'error':'GEMINI_API_KEY is not configured on Render.'},503)
+                lang=str(data.get('lang') or 'en')
+                if lang not in ('en','hi','hinglish'):lang='en'
+                try:
+                    issued=gemini_live.create_session(sid,lang)
+                    if production and sid:
+                        desk.call(sid,'start')
+                    return self.payload(issued)
+                except Exception as exc:
+                    return self.payload({'error':str(exc) or 'Gemini Live session failed.'},502)
+            if self.path=='/api/gemini/live-tool':
+                import gemini_live
+                name=str(data.get('name') or '').strip()
+                arguments=data.get('arguments') if isinstance(data.get('arguments'),dict) else {}
+                lang=str(data.get('lang') or 'en')
+                if lang not in ('en','hi','hinglish'):lang='en'
+                if not name:
+                    return self.payload({'error':'Missing tool name.'},400)
+                try:
+                    out=gemini_live.execute_tool(sid,name,arguments,lang=lang,mailbox=data.get('reminderMailbox'))
+                    ui=out.get('ui') or {}
+                    if production and sid and ui.get('reply'):
+                        threading.Thread(target=record_live_event,args=(sid,lang,ui,str(arguments.get('message') or arguments.get('query') or name)),daemon=True).start()
+                    if ui.get('booking') or ui.get('paidReference') or ui.get('receptionReference') or ui.get('handoff') or ui.get('link'):
+                        clear_cache('/api/desk','/api/records','queue_count')
+                    return self.payload(out)
+                except Exception as exc:
+                    return self.payload({'result':{'error':f'Tool error ({type(exc).__name__}).'}},500)
             if self.path=='/api/livekit/token':
                 import livekit_token, uuid as _uuid
                 if not livekit_token.configured():
