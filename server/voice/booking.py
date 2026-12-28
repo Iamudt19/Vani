@@ -380,6 +380,14 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
     if r is not None:return r
     return care.answer(question,previous,readonly=readonly or public,public=readonly or public)
 
+_KIND_SYNONYMS = {
+    'General': re.compile(r'\b(?:general|regular|normal|ordinary|common|standard|ward)\b|जनरल|सामान्य|वार्ड|ಸಾಮಾನ್ಯ', re.I),
+    'Private': re.compile(r'\b(?:private|single|separate|deluxe|cabin|ac room)\b|प्राइवेट|निजी|ಖಾಸಗಿ', re.I),
+    'ICU': re.compile(r'\b(?:icu|intensive(?: care)?|critical(?: care)?|ventilator)\b|आईसीयू|ಐಸಿಯು', re.I),
+    'Emergency': re.compile(r'\b(?:emergency|casualty|trauma|urgent)\b|इमरजेंसी|आपात|ತುರ್ತು', re.I),
+}
+
+
 def _extract_bed_slots(q, hinted=None, *, default_date=None):
     """Extract multiple bed-booking fields from a single natural utterance."""
     out={}
@@ -387,7 +395,11 @@ def _extract_bed_slots(q, hinted=None, *, default_date=None):
     kind=next((k for k in KINDS if re.search(r'\b'+k.lower()+r'\b',q)),None)
     if not kind and isinstance(hinted.get('kind'),str):
         hk=hinted['kind'].strip().lower()
-        kind=next((k for k in KINDS if k.lower()==hk),None)
+        cand=next((k for k in KINDS if k.lower()==hk),None)
+        # Only trust an LLM-suggested bed type if the caller actually mentioned it
+        # or a clear synonym — never silently default to General.
+        if cand and _KIND_SYNONYMS[cand].search(q):
+            kind=cand
     if kind:
         out['kind']=kind
     # Arrival time/date (supports "for tomorrow at 10 am", "right now", "starting today 5 pm")
@@ -501,7 +513,10 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
     kind=extracted.get('kind')
     # Handle natural ANY-format multi-slot requests in 1 hop — extract everything
     # given and ask for ALL remaining missing details in a single grouped question!
-    if step in ('type','arrival','days','name','age','mobile') and not (kind and 'id' in d and re.search('switch|change|instead',q)):
+    # If the caller explicitly names a DIFFERENT bed type than their current hold,
+    # fall through to the switch handler below even without "switch/change/instead".
+    switching_kind = bool(kind and 'id' in d and kind != d.get('kind'))
+    if step in ('type','arrival','days','name','age','mobile') and not switching_kind:
         if extracted or step=='type':
             notes=[]
             if not d.get('kind') and extracted.get('kind'):
@@ -564,7 +579,7 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
                 return ask((' '.join(notes)+' ') if notes else '',otp=code)
             d['step']='mobile'
             return ask((' '.join(notes)+' ') if notes else '')
-    if step=='type' or (kind and re.search('switch|change|instead|bed|room',q)):
+    if step=='type' or (kind and (switching_kind or re.search('switch|change|instead|bed|room',q))):
         if not kind:
             avail,full=_available_summary(c)
             if not avail:
@@ -574,12 +589,16 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
             return ask(f"{', '.join(avail)} beds are available. ")
         if 'id' in d:
             changed=dict(d,kind=kind)
+            if extracted.get('arrival') and extracted['arrival']!=d.get('arrival'):
+                changed['arrival']=extracted['arrival']
+            if extracted.get('days') and extracted['days']!=d.get('days'):
+                changed['days']=extracted['days']
             if not allocate(c,sid,changed):
-                avail,_=_available_summary(c,exclude=kind,start=d['arrival'],end=d['arrival']+d['days']*86400)
+                avail,_=_available_summary(c,exclude=kind,start=changed['arrival'],end=changed['arrival']+changed['days']*86400)
                 alt=f" Only {', '.join(avail)} available for your stay." if avail else ' No other bed types are available for those dates.'
                 return ask(f'{kind} beds are full for your dates.{alt} Your original hold remains. ')
             d.update(changed)
-            return ask(f"Switched to {kind} for {d['total']} rupees. ")
+            return ask(f"Switched to {kind} ({d['bed']}, {d['total']} rupees). ",grouped=True)
         d.update(kind=kind,step='arrival')
         rate_row=c.select('beds', ['daily'], where={'type': {'$eq': kind}}).fetchone()
         if not rate_row:

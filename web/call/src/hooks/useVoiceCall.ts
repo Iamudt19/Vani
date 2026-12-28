@@ -803,9 +803,11 @@ export function useVoiceCall(){
       setHint('');
       const timedOut=exc instanceof DOMException&&exc.name==='AbortError';
       const unknownOutcome=exc instanceof ApiError&&exc.detail.outcomeUnknown===true;
-      if(failedAsk)message('assistant',failedReplyMessage(language.current,timedOut||unknownOutcome));
+      const serverBusy=exc instanceof ApiError&&(exc.status===502||exc.status===503||exc.status===504||exc.detail.retryable===true);
+      if(failedAsk)message('assistant',failedReplyMessage(language.current,timedOut||unknownOutcome,serverBusy));
       const askError=timedOut||unknownOutcome
         ? 'The request could not be confirmed. Your last action may have completed; check booking or payment status before trying again.'
+        : serverBusy?'The server is busy or updating right now. Please wait a moment and try again.'
         : exc instanceof ApiError?exc.message:'Could not get a reply. Check your connection and try again.';
       error(failedAsk ? askError : 'Audio unavailable or delayed. Your reply is available in chat; you can continue typing.');
       finish();

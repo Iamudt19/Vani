@@ -941,12 +941,14 @@ class Handler(BaseHTTPRequestHandler):
         except storage.TransactionRetryExhausted as exc:
             import logging
             logging.warning('Database transaction exhausted stage=%s cause=%s', exc.stage, type(exc.__cause__).__name__)
-            self.payload({'error':'Database busy. Check booking or payment status before retrying.',
+            self.payload({'error':'The server is busy right now. Please wait a moment and try again.' if not exc.outcome_unknown else 'Database busy. Check booking or payment status before retrying.',
+                          'retryable':not exc.outcome_unknown,
                           'outcomeUnknown':exc.outcome_unknown},503)
         except Exception as error:
             import logging
             logging.error('Request failed route=%s type=%s',self.path if self.path in patient_routes else 'other',type(error).__name__)
-            self.payload({'error':'A required service is temporarily unavailable. Please try again later.'},503)
+            self.payload({'error':'The server is temporarily unavailable or updating. Please wait a moment and try again.',
+                          'retryable':True},503)
 
 def _warm_desk_cache():
     try:

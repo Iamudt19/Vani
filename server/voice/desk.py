@@ -150,7 +150,17 @@ def route(sid,q,lang,*,payments=True,live_transfer=False,draft_loaded=False,draf
         if payments and not active_step and not maybe_payment:
             with payment_email.lock:
                 maybe_payment=token(sid) in payment_email.pending
-        answer=((None if (active_step or not maybe_payment) else payment_email.route(token(sid),q,lang,sid)) or (payment_question(sid,q,lang) if maybe_payment else None)) if payments else None
+        # During an active booking draft before checkout, don't let a casual mention
+        # of "pay" (e.g. "I will try to pay for two days, tomorrow at 10AM") hijack
+        # the turn into "There is no deposit for this call yet."
+        active_obj=json.loads(active[0]) if active else None
+        in_booking_intake=bool(active_obj and active_obj.get('step') in ('type','arrival','days','name','age','mobile','date','time'))
+        has_booking_details=bool(in_booking_intake and (
+            active_obj.get('service','Bed')=='Bed' and booking._extract_bed_slots(ql)
+        ))
+        payment_status_query=bool(re.search(r'\b(payment status|already paid|i paid|have paid|deposit status|resend(?: payment| the)? link|send(?: me)?(?: the)?(?: payment)? link)\b',ql))
+        answer=((None if (active_step or not maybe_payment) else payment_email.route(token(sid),q,lang,sid))
+                or (payment_question(sid,q,lang) if (maybe_payment and (not has_booking_details or payment_status_query)) else None)) if payments else None
         if answer:return answer
     if not urgent and not re.search(r'\b(human|receptionist|talk to a person|call ?back|billing help|pre.approval|speak to staff|transfer me|(?:speak|talk|connect|transfer).{0,30}(?:reception|person|staff))\b|इंसान से|रिसेप्शनिस्ट|रिसेप्शन.{0,15}बात|reception se baat',q,re.I):
         return None

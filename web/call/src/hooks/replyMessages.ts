@@ -6,7 +6,12 @@ export function requireAssistantReply(result:unknown):string {
   return result.reply;
 }
 
-export function failedReplyMessage(lang:string,outcomeUnknown:boolean):string {
+export function failedReplyMessage(lang:string,outcomeUnknown:boolean,serverBusy=false):string {
+  if(serverBusy&&!outcomeUnknown){
+    if(lang==='kn')return 'ಸರ್ವರ್ ಈ ಕ್ಷಣದಲ್ಲಿ ಕಾರ್ಯನಿರತವಾಗಿದೆ ಅಥವಾ ನವೀಕರಣಗೊಳ್ಳುತ್ತಿದೆ. ದಯವಿಟ್ಟು ಸ್ವಲ್ಪ ಸಮಯ ಕಾದು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.';
+    if(lang==='hi'||lang==='hinglish')return 'सर्वर अभी व्यस्त है या अपडेट हो रहा है। कृपया कुछ सेकंड रुककर दोबारा कोशिश करें।';
+    return 'The server is busy or updating right now. Please wait a moment and try again.';
+  }
   if(lang==='kn')return outcomeUnknown
     ? 'ನಿಮ್ಮ ವಿನಂತಿಯ ಸ್ಥಿತಿಯನ್ನು ಖಚಿತಪಡಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸುವ ಮೊದಲು ಬುಕಿಂಗ್ ಅಥವಾ ಪಾವತಿಯ ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಿ.'
     : 'ಕ್ಷಮಿಸಿ, ಈ ಬಾರಿ ಉತ್ತರವನ್ನು ಪಡೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಹೇಳಿ ಅಥವಾ ನಿಮ್ಮ ಪ್ರಶ್ನೆಯನ್ನು ಟೈಪ್ ಮಾಡಿ.';
