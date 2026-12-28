@@ -203,6 +203,43 @@ class GeminiLiveTests(unittest.TestCase):
             self.assertEqual(mail.call_count, 1)
             self.assertEqual(mail.call_args.args[0]['To'], 'iamudt19@gmail.com')
             self.assertIn('https://rzp.io/das11', mail.call_args.args[0].get_content())
+            self.assertEqual(good['result']['status'], 'held_awaiting_payment')
+            self.assertFalse(good['result']['confirmed'])
+            self.assertEqual(good['result']['hold_minutes'], 10)
+            self.assertIn('held for you for 10 minutes', good['result']['message'].lower())
+            self.assertIn('released', good['result']['message'].lower())
+
+            # Before payment: check_payment_status reports pending + minutes remaining
+            created_params = api.return_value.payment_link.create.call_args.args[0]
+            api.return_value.payment_link.fetch.return_value = dict(
+                created_params, id='plink_das', status='created', amount_paid=0, payments=[]
+            )
+            pend = gemini_live.execute_tool(self.sid, 'check_payment_status', {})
+            self.assertTrue(pend['result']['ok'])
+            self.assertFalse(pend['result']['paid'])
+            self.assertFalse(pend['result']['confirmed'])
+            self.assertGreater(pend['result']['minutes_remaining'], 0)
+            self.assertEqual(mail.call_count, 1)  # no confirmation email yet!
+
+            # After payment captured in Razorpay: promotes to Confirmed & emails confirmation!
+            api.return_value.payment_link.fetch.return_value = dict(
+                created_params, id='plink_das', status='paid', amount_paid=50000,
+                payments=[{'payment_id': 'pay_das_1', 'amount': 50000, 'status': 'captured'}]
+            )
+            api.return_value.payment.fetch.return_value = {
+                'id': 'pay_das_1', 'amount': 50000, 'currency': 'INR',
+                'status': 'captured', 'captured': True, 'amount_refunded': 0,
+            }
+            paid = gemini_live.execute_tool(self.sid, 'check_payment_status', {})
+            self.assertTrue(paid['result']['paid'])
+            self.assertTrue(paid['result']['confirmed'])
+            self.assertTrue(paid['result']['confirmation_email_sent'])
+            self.assertIn('permanently confirmed', paid['result']['message'].lower())
+            self.assertEqual(mail.call_count, 2)  # 1 payment link + 1 confirmation email!
+            self.assertEqual(mail.call_args.args[0]['To'], 'iamudt19@gmail.com')
+            ref = good['result']['reference']
+            with care.connect(readonly=True) as c:
+                self.assertEqual(c.select('appointments', ['status'], {'id': ref}).fetchone()[0], 'Confirmed')
 
     def test_converse_turn_tool_loop_emergency_and_fallback(self):
         # 1. Deterministic emergency short-circuits WITHOUT calling Gemini HTTP

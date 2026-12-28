@@ -139,6 +139,25 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     },
     {
         'type': 'function',
+        'name': 'check_payment_status',
+        'description': (
+            'Check the LIVE Razorpay payment status in the backend database and with Razorpay. '
+            'MUST be called immediately whenever the caller asks "payment status", "is it paid?", '
+            '"I made the payment", "can you check confirmation?", or mentions completing payment. '
+            'When verified as paid, confirms the appointment permanently and sends the confirmation email.'
+        ),
+        'parameters': {
+            'type': 'object',
+            'properties': {
+                'reference': {
+                    'type': 'string',
+                    'description': 'Optional booking reference (e.g. A05, VAN-1001). Leave empty to check the caller\'s latest hold in this call.',
+                },
+            },
+        },
+    },
+    {
+        'type': 'function',
         'name': 'send_booking_form_email',
         'description': (
             'Send a pre-filled booking form link with a unique ID directly to the caller\'s email address. '
@@ -235,8 +254,9 @@ def _system_instruction(lang: str = 'en') -> str:
         '7. When the caller says hello or ok hello mid-conversation, DO NOT restart or repeat the welcome greeting. Briefly confirm you are listening and continue right where you left off.\n'
         '8. EMAIL ACCURACY RULE: Whenever the caller gives OR edits an email address, ALWAYS spell back the exact username character-by-character (for example: "I heard I-A-M-U-D-T-1-9 at gmail dot com — is that right?") and wait for confirmation BEFORE calling send_booking_form_email or confirming. If the caller corrects a letter (e.g. "replace p with t" or "add an a after i"), reconstruct the FULL corrected email string, spell it back to confirm, and pass that EXACT full email into the tool — NEVER claim it was updated without actually calling the tool with the corrected email.\n'
         '9. SMS FAILURE FALLBACK: If SMS OTP fails ONCE (for any reason), DO NOT keep nagging for another phone number — immediately proceed with book_and_email_payment_link (if you already have all details) or send_booking_form_email!\n'
-        '10. DIRECT BOOKING & PAYMENT LINK: Once you have doctor, requested day & time, full name, age, 10-digit mobile, and CONFIRMED letter-by-letter email, call book_and_email_payment_link directly! NEVER silently change a requested weekday (e.g. if the caller asks for Wednesday and Dr. Das only works Tue/Thu/Sat, tell them honestly and suggest the nearest open slot). Use send_booking_form_email ONLY if the caller specifically asks for a form link or if book_and_email_payment_link reports online payment is unavailable.\n'
-        '11. When the call starts, greet warmly in one sentence: "Hello, this is CarePlus Hospital in Patna. How can I help you today?"\n\n'
+        '10. DIRECT BOOKING, 10-MIN HOLD & PAYMENT LINK: Once you have doctor, valid requested day & time, full name, age, 10-digit mobile, and CONFIRMED letter-by-letter email, call book_and_email_payment_link directly! NEVER silently change a requested weekday. If a slot is unavailable, offer ONLY the single nearest available slot from nearest_available_slots. BEFORE payment is verified, NEVER say the appointment is "booked" or "confirmed" — ALWAYS say: "Your slot is held for you for 10 minutes. Please complete the payment within 10 minutes, otherwise it will be released to someone else."\n'
+        '11. LIVE PAYMENT VERIFICATION: Whenever the caller asks about payment status, says "I made the payment", or asks to check confirmation, IMMEDIATELY call check_payment_status! NEVER say "I can\'t check the live payment status." Report honestly whether payment is verified (permanently confirmed + confirmation email sent), still pending (minutes left on the 10-minute hold), or expired.\n'
+        '12. When the call starts, greet warmly in one sentence: "Hello, this is CarePlus Hospital in Patna. How can I help you today?"\n\n'
         + (f'LIVE HOSPITAL DIRECTORY (authoritative snapshot):\n{snapshot}' if snapshot else '')
     )
 
@@ -390,24 +410,29 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
             if not doc:
                 return {'result': {'found': False, 'message': f'No doctor matched "{doc_name}".'}}
             d = {'service': 'Doctor', 'resource': doc[0]}
-            after = booking.stamp()
+            # Enforce the same lead time as online Razorpay holds (no double-bounce!)
+            min_start = booking.stamp() + 1080
+            after = min_start
             if pref_day:
                 day = care.date_for(pref_day.lower())
                 if day:
-                    after = max(after, services.epoch(str(day), '00:00') - 1)
+                    after = max(min_start, services.epoch(str(day), '00:00') - 1)
             slots = []
             cursor = after
             for _ in range(4):
                 nxt = services.next_slot(c, d, cursor)
                 if not nxt:
                     break
-                slots.append(services.when(nxt))
+                if services.available(c, dict(d), nxt):
+                    slots.append(services.when(nxt))
                 cursor = nxt
         return {
             'result': {
                 'found': True,
                 'doctor': _doc_dict(doc),
+                'nearest_available_slot': slots[0] if slots else None,
                 'open_slots_ist': slots,
+                'instruction': 'Offer ONLY nearest_available_slot first.',
             },
         }
 
@@ -449,7 +474,27 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
         start_ts = services.epoch(str(day_dt), f'{h_int:02d}:{m_int:02d}')
         now_ts = booking.stamp()
         if start_ts <= now_ts + 1080:
-            return {'result': {'ok': False, 'error': 'That time is too soon or in the past. Please pick a slot at least 20 minutes from now.'}}
+            # Return the single nearest actually-bookable slot so the caller never hits a double-bounce
+            nearest = []
+            with care.connect(readonly=True) as c:
+                docs = c.select('doctors', order=[('id', 1)]).fetchall()
+                doc = symptom_match.match_doctor(docs, doc_name)
+                if doc:
+                    cursor = now_ts + 1080
+                    for _ in range(2):
+                        nxt = services.next_slot(c, {'service': 'Doctor', 'resource': doc[0]}, cursor)
+                        if not nxt:
+                            break
+                        nearest.append(services.when(nxt))
+                        cursor = nxt
+            return {
+                'result': {
+                    'ok': False,
+                    'error': 'That time has already passed or is too soon for an online hold.',
+                    'nearest_available_slots': nearest,
+                    'nearest_available_slot': nearest[0] if nearest else None,
+                },
+            }
 
         def _reserve_and_queue(c):
             docs = c.select('doctors', order=[('id', 1)]).fetchall()
@@ -459,14 +504,16 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
             # Check requested weekday & shift strictly — never silently substitute another day!
             if str(day_dt.weekday()) not in str(doc[3]) or not (int(doc[4]) <= h_int < int(doc[5])):
                 d_temp = {'service': 'Doctor', 'resource': doc[0]}
-                nxt = services.next_slot(c, d_temp, now_ts + 1200)
+                nxt = services.next_slot(c, d_temp, now_ts + 1080)
                 days_text = symptom_match._format_days(str(doc[3]))
                 return {
                     'ok': False,
+                    'nearest_available_slot': services.when(nxt) if nxt else None,
+                    'nearest_available_slots': [services.when(nxt)] if nxt else [],
                     'error': (
                         f'Dr. {doc[1]} ({doc[2]}) does NOT work on {day_dt.strftime("%A")} at {symptom_match._format_hour(h_int + m_int / 60)}. '
                         f'Available {days_text} from {care.clock(int(doc[4]))} to {care.clock(int(doc[5]))}.'
-                        + (f' Next open slot is {services.when(nxt)}.' if nxt else '')
+                        + (f' Nearest open slot is {services.when(nxt)}.' if nxt else '')
                     ),
                 }
             cand = {
@@ -474,18 +521,28 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
                 'start': start_ts, 'name': pname, 'mobile': mobile,
             }
             if not services.available(c, cand, start_ts):
-                nxt = services.next_slot(c, {'service': 'Doctor', 'resource': doc[0]}, start_ts)
+                nxt = services.next_slot(c, {'service': 'Doctor', 'resource': doc[0]}, max(now_ts + 1080, start_ts))
                 return {
                     'ok': False,
-                    'error': f'That slot is already taken. ' + (f'Next open slot with Dr. {doc[1]} is {services.when(nxt)}.' if nxt else 'Ask for another day/time.'),
+                    'nearest_available_slot': services.when(nxt) if nxt else None,
+                    'nearest_available_slots': [services.when(nxt)] if nxt else [],
+                    'error': f'That slot is already taken. ' + (f'Nearest open slot with Dr. {doc[1]} is {services.when(nxt)}.' if nxt else 'Ask for another day/time.'),
                 }
             ref = services.apply(c, cand)
             if not ref:
-                return {'ok': False, 'error': 'That slot was just taken. Please pick another time.'}
+                nxt = services.next_slot(c, {'service': 'Doctor', 'resource': doc[0]}, max(now_ts + 1080, start_ts))
+                return {
+                    'ok': False,
+                    'nearest_available_slot': services.when(nxt) if nxt else None,
+                    'error': 'That slot was just taken. ' + (f'Nearest open slot is {services.when(nxt)}.' if nxt else 'Please pick another time.'),
+                }
             c.update('appointments', {'status': 'Awaiting payment'}, {'id': ref})
             fee = int(cand['fee'])
             deposit = min(fee, 500)
-            hold_until = min(now_ts + 1200, start_ts - 60)
+            # Razorpay API requires >= 901s link expiry; store soft_hold_until = now + 600 (10 min)
+            # for caller guidance and payment check messaging.
+            hold_until = min(now_ts + 960, start_ts - 60)
+            soft_hold_until = now_ts + 600
             owner = f'form-LIVE-{ref}'
             c.insert('desk_payments', {
                 'reference': ref, 'token': owner, 'amount': deposit, 'state': 'Pending',
@@ -498,26 +555,34 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
                 'ok': True, 'reference': ref, 'owner': owner, 'job': job,
                 'doctor': f'Dr. {doc[1]}', 'specialty': doc[2],
                 'when': services.when(start_ts), 'deposit': deposit, 'fee': fee,
-                'email': addr, 'holdUntil': hold_until,
+                'email': addr, 'holdUntil': hold_until, 'softHoldUntil': soft_hold_until,
             }
 
         saved = care.transact(_reserve_and_queue, timeout=18, max_attempts=16)
         if not saved.get('ok'):
             return {'result': saved}
 
-        # Clear any old drafts and immediately trigger Razorpay link creation + Gmail delivery
+        # Clear any old drafts and remember pending payment ref/owner for check_payment_status
         booking_forms.clear(sid)
-        symptom_match.clear_context(sid)
         try:
             booking.end(sid)
         except Exception:
             pass
         ref = saved['reference']
         owner = saved['owner']
+        symptom_match.update_context(
+            sid,
+            pending_ref=ref,
+            pending_owner=owner,
+            pending_email=addr,
+            pending_doctor=saved['doctor'],
+            pending_when=saved['when'],
+            soft_hold_until=saved['softHoldUntil'],
+            last_symptom_at=symptom_match.time.monotonic(),
+        )
         link_url = None
         delivery_state = 'queued'
         try:
-            # Create the Razorpay payment link immediately and queue/send the email
             res_link = checkout.request(owner, dict(action='link', reference=ref))
             link_url = res_link.get('link')
             import notifications
@@ -532,12 +597,16 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
                 pass
         masked = booking_forms.mask_email(addr)
         reply = (
-            f"Booked {saved['doctor']} on {saved['when']} IST (reference {booking_forms.speak_id(ref)}). "
-            f"Your {saved['deposit']} rupee payment link has been {'emailed' if delivery_state == 'sent' else 'queued for email'} to {masked}."
+            f"Your slot with {saved['doctor']} on {saved['when']} IST is held for you for 10 minutes (reference {booking_forms.speak_id(ref)}). "
+            f"I've {'emailed' if delivery_state == 'sent' else 'queued'} the {saved['deposit']} rupee payment link to {masked}. "
+            "Please complete the payment within 10 minutes, otherwise the slot will be released to someone else."
         )
         return {
             'result': {
                 'ok': True,
+                'status': 'held_awaiting_payment',
+                'confirmed': False,
+                'hold_minutes': 10,
                 'reference': ref,
                 'doctor': saved['doctor'],
                 'when': saved['when'],
@@ -553,9 +622,100 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
                 'booking': ref,
                 'link': link_url,
                 'emailPreview': addr,
-                'holdUntil': saved['holdUntil'],
-                'step': '',
+                'holdUntil': saved['softHoldUntil'],
+                'step': 'checkout',
             },
+        }
+
+    if name == 'check_payment_status':
+        import checkout, durable_jobs, notifications, booking_forms
+        ctx = symptom_match.get_context(sid)
+        req_ref = str(args.get('reference') or '').strip().upper()
+        ref = req_ref or ctx.get('pending_ref') or ''
+        owner = '' if req_ref and req_ref != ctx.get('pending_ref') else (ctx.get('pending_owner') or '')
+        with care.connect(readonly=True) as c:
+            if ref and not owner:
+                row = c.select('desk_payments', ['token'], {'reference': ref}, limit=1).fetchone()
+                if not row:
+                    return {'result': {'ok': False, 'message': f'I could not find a payment record for reference {ref}.'}}
+                owner = row[0]
+            if not ref:
+                # Fallback: check desk_payments under this call's desk token
+                import desk
+                tok = desk.token(sid)
+                row = c.select('desk_payments', ['reference', 'token'], {'token': tok}, order=[('_order', -1)], limit=1).fetchone()
+                if not row:
+                    return {'result': {'ok': False, 'message': 'No pending payment hold found for this call yet.'}}
+                ref, owner = row[0], row[1]
+            p = checkout.get(c, ref, owner)
+        if not p:
+            return {'result': {'ok': False, 'message': f'No payment record found for {ref}.'}}
+        try:
+            checked = checkout.reconcile(p)
+        except Exception as exc:
+            logging.warning('check_payment_status reconcile failed (%s)', type(exc).__name__)
+            return {'result': {'ok': False, 'message': 'Could not reach the payment gateway right now. Please try checking again in a moment.'}}
+
+        if checked.get('paid'):
+            # Ensure ONE confirmation email is queued and sent immediately
+            conf_sent = False
+            try:
+                def _queue_conf(c):
+                    return notifications.enqueue_due(c)
+                queued_jobs = care.transact(_queue_conf, guards=[]) or []
+                for jid in queued_jobs:
+                    durable_jobs.run_specific(jid)
+                conf_sent = True
+            except Exception as exc:
+                logging.warning('Confirmation email send warning (%s)', type(exc).__name__)
+            masked = booking_forms.mask_email(p.get('notify_email') or ctx.get('pending_email') or '')
+            doc_label = ctx.get('pending_doctor') or 'your doctor'
+            when_label = ctx.get('pending_when') or ''
+            when_txt = f' on {when_label} IST' if when_label else ''
+            msg = (
+                f"Yes, your payment of {checked['amount']} rupees is verified! "
+                f"Your appointment {booking_forms.speak_id(ref)} with {doc_label}{when_txt} is now permanently confirmed."
+                + (f" I've sent your confirmation email to {masked}." if masked else '')
+            )
+            symptom_match.update_context(sid, pending_ref=None, pending_owner=None)
+            return {
+                'result': {
+                    'ok': True, 'paid': True, 'confirmed': True,
+                    'reference': ref, 'amount_rupees': checked['amount'],
+                    'confirmation_email_sent': conf_sent, 'email_masked': masked,
+                    'message': msg,
+                },
+                'ui': {'reply': msg, 'paidReference': ref, 'booking': ref, 'step': ''},
+            }
+
+        if checked.get('state') == 'Expired':
+            msg = f"The hold for {booking_forms.speak_id(ref)} has expired and the slot was released. Would you like me to check the nearest available slot?"
+            return {
+                'result': {'ok': True, 'paid': False, 'expired': True, 'reference': ref, 'message': msg},
+                'ui': {'reply': msg, 'step': ''},
+            }
+
+        soft_until = int(ctx.get('soft_hold_until') or checked.get('hold_until') or 0)
+        secs_left = max(0, soft_until - int(time.time())) if soft_until else 0
+        mins_left = max(1, (secs_left + 59) // 60) if secs_left > 0 else 0
+        if secs_left > 0:
+            msg = (
+                f"Payment for {booking_forms.speak_id(ref)} is still pending. "
+                f"Your slot is held for about {mins_left} more minute{'s' if mins_left != 1 else ''}. "
+                "Please complete the payment from the link in your email before the 10-minute hold expires, or the slot will be released."
+            )
+        else:
+            msg = (
+                f"Payment for {booking_forms.speak_id(ref)} is still pending, and the 10-minute hold window has passed. "
+                "Please complete payment right away if the link is still active, or ask for the next available slot."
+            )
+        return {
+            'result': {
+                'ok': True, 'paid': False, 'confirmed': False,
+                'state': checked.get('state'), 'reference': ref,
+                'minutes_remaining': mins_left, 'message': msg,
+            },
+            'ui': {'reply': msg, 'step': 'checkout'},
         }
 
     if name == 'send_booking_form_email':

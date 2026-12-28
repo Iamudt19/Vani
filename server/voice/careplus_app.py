@@ -693,12 +693,23 @@ class Handler(BaseHTTPRequestHandler):
                     clear_cache('/api/desk')
                     return self.payload({'ok':True,'callSid':call.sid,'message':f'Calling {number} from Vani…'})
                 except Exception as exc:
+                    import logging
                     code=getattr(exc,'code',None)
-                    if code==21608:
-                        return self.payload({'error':'Twilio trial: verify this number under Verified Caller IDs in Twilio Console first.'},400)
-                    if code==21215:
-                        return self.payload({'error':'Twilio Geo Permissions: enable India (+91) under Voice → Settings → Geo permissions.'},400)
-                    return self.payload({'error':f'Could not place call ({type(exc).__name__}).'},502)
+                    msg=str(getattr(exc,'msg',None) or exc).strip().splitlines()[0][:160]
+                    logging.warning('Twilio call-me failed code=%s status=%s msg=%s',
+                                    code,getattr(exc,'status',None),msg)
+                    known={
+                        20003:'Twilio authentication failed (error 20003): check TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN on Render.',
+                        21212:'Invalid TWILIO_PHONE_NUMBER (error 21212): check the From number format (+17372212163).',
+                        21215:'Twilio Geo Permissions (error 21215): enable India (+91) under Voice → Settings → Geo permissions.',
+                        21606:'TWILIO_PHONE_NUMBER is not owned by this Twilio account (error 21606).',
+                        21608:'Twilio trial (error 21608): verify this mobile number under Verified Caller IDs in Twilio Console first.',
+                        21219:'Twilio trial (error 21219): this destination number must be verified first.',
+                        21408:'Twilio permission denied for this region (error 21408).',
+                    }
+                    if code in known:
+                        return self.payload({'error':known[code]},400)
+                    return self.payload({'error':f'Could not place call (Twilio error {code or type(exc).__name__}): {msg}'},502)
             if self.path=='/api/notify':
                 import notifications,payment_email
                 ref,channel=data.get('reference'),data.get('channel')
