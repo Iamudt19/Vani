@@ -65,7 +65,7 @@ def start_doctor(sid, question, *, selected_time=None):
         if selected_time is None:
             text = 'Which doctor or specialty? For example, Doctor Sharma or a heart specialist.'
         else:
-            doc = identify(c, question)
+            doc = identify(c, question.casefold())
             if not doc or selected_time <= now:
                 return None
             d.update(resource=doc[0], fee=doc[6])

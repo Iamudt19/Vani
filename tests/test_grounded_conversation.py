@@ -211,7 +211,10 @@ class GroundedConversationTests(unittest.TestCase):
             self.assertIn('500', result['reply'])
             result = public_api._answer('quick', 'Yes. I would like to another time, please.')
             self.assertIn('Next opening', result['reply'])
-            result = public_api._answer('quick', 'Yeah.')
+            import services
+            with patch('services.start_doctor', wraps=services.start_doctor) as start:
+                result = public_api._answer('quick', 'Yeah.')
+                self.assertIsNotNone(start.call_args.kwargs.get('selected_time'))
             self.assertEqual(result.get('service'), 'Doctor')
             self.assertEqual(result.get('step'), 'name')
 
