@@ -504,6 +504,9 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
             directory = v8_directory.answer(question, lang, c, sid, doctor_navigation._selection)
             if directory:
                 return directory
+        if re.fullmatch(r'(?:please )?(?:let me |can i |i want to )?(?:speak|talk|transfer|connect)(?: me)? (?:to|with) (?:the )?(?:billing|diagnostics|on.call|triage|nurse|lab|reception|receptionist|staff|human)(?: desk| team| line)?(?: please)?',clean):
+            routed=desk.route(sid,question,lang,payments=False,draft_loaded=True,draft_row=draft)
+            if routed:return routed
         contextual = None if doctor_booking or all_bed_rates else contextual_reply(sid, question, previous, draft, c)
         if contextual:
             return contextual

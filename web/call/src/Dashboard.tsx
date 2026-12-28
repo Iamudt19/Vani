@@ -8,7 +8,14 @@ import {getStaffToken,setStaffToken,staffFetch} from "./staffAuth";
 type Tables = Record<string, (string | number | null)[][]>;
 const labels: Record<string,string> = {daily:"Daily rate (₹)",fee:"Fee (₹)",rupees:"Price (₹)",id:"ID"};
 
+const editable:Record<string,Record<number,string>>={
+  doctors:{2:'specialty',6:'fee'},nurses:{2:'department',3:'shift',4:'hours'},beds:{3:'daily'},
+  departments:{1:'hours'},services:{1:'rupees'},ambulances:{1:'driver',3:'rate'},patients:{1:'name'},
+  appointments:{1:'patient'},labs:{3:'patient'},trips:{2:'patient'},bookings:{3:'patient'}
+};
 export default function Dashboard({view}:{view:string}){
+  const [editing,edit]=useState<{table:string;key:string;field:string;previous:string|number}>();
+  const [saving,save]=useState(false);
   const [tables,setTables]=useState<Tables>({});
   const [summary,setSummary]=useState<Summary>();
   const reception=view==="reception";
@@ -86,27 +93,10 @@ export default function Dashboard({view}:{view:string}){
   async function act(action:string,id:string,when?:string){
     if(action==='Reschedule'&&!when){move(id);setTime('');notify('');return;}
     if(!window.confirm(action+' · '+id+(when?' to '+when+' IST':'')+'?'))return;
-    const optimistic:Record<string,string>={Approve:'Reserved',Admit:'Admitted',Cancel:'Cancelled',Discharge:'Cleaning',Cleaned:'Vacant'};
-    const nextState=optimistic[action];
     try{
       const response=await staffFetch('/api/staff',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,id,time:when})});
       const body=await response.json();
-      notify(body.message);move('');
-      if(response.ok&&nextState){
-        setTables(prev=>{
-          const next={...prev};
-          if(current==='bookings'&&prev.bookings){
-            next.bookings=prev.bookings.map((r,i)=>i>0&&String(r[0])===id?r.map((v,ci)=>ci===2?nextState:v):r);
-          }else if(current==='beds'&&prev.beds){
-            next.beds=prev.beds.map((r,i)=>i>0&&String(r[0])===id?r.map((v,ci)=>ci===5?nextState:v):r);
-          }else if(serviceTable&&prev[current]){
-            const sIdx=prev[current][0].indexOf('status');
-            if(sIdx>=0)next[current]=prev[current].map((r,i)=>i>0&&String(r[0])===id?r.map((v,ci)=>ci===sIdx?nextState:v):r);
-          }
-          return next;
-        });
-        setSchedule(prev=>action==='Cancel'?prev.filter(s=>s.id!==id):prev.map(s=>s.id===id?{...s,status:nextState}:s));
-      }
+      notify(body.message||body.error||'Please refresh to verify the booking.');move('');
     }catch{notify('Could not verify the change. Refresh before retrying.')}
     refresh(n=>n+1);
   }
@@ -119,7 +109,7 @@ export default function Dashboard({view}:{view:string}){
   const metrics={"Physically vacant":vacant,"Occupied now":count("Occupied"),
     "Upcoming bookings":reserved.filter(s=>s.arrival>now).length,
     "Due now":reserved.filter(s=>s.arrival<=now).length};
-  if(authRequired)return <main className="db"><h1>Staff access required</h1>
+  if(authRequired)return <main className="db"><h1>Manage hospital records</h1>
     <p>Enter the hospital’s staff access token to open this dashboard.</p>
     {getStaffToken()&&<p role="alert">Access denied. Check the token or the server’s staff access configuration.</p>}
     <form className="db-title" onSubmit={e=>{
@@ -127,7 +117,7 @@ export default function Dashboard({view}:{view:string}){
       setStaffToken(tokenInput);setTokenInput('');
     }}>
       <label>Staff token <input type="password" autoComplete="off" required value={tokenInput} onChange={e=>setTokenInput(e.target.value)}/></label>
-      <button type="submit">Open dashboard</button>
+      <button type="submit">Enable management</button>
     </form>
   </main>;
   if(view==="review"||view==="console"||view==="live")return summary?<>{offline&&<p role="alert">Offline · showing last update</p>}<Console data={summary} tables={tables} review={view==="review"} liveOnly={view==="live"} refresh={()=>refresh(n=>n+1)}/></>:<p>{offline?"Connection unavailable":"Loading front desk…"}</p>;
@@ -183,18 +173,35 @@ export default function Dashboard({view}:{view:string}){
       <div className="db-grid">
         <nav aria-label="Tables"><h3>Tables</h3>
           {Object.entries(tables).map(([name,data])=><button key={name} aria-pressed={current===name}
-            onClick={()=>{select(name);search("");move("");notify("")}}>{name}<span>{data.length-1}</span></button>)}
+            onClick={()=>{edit(undefined);select(name);search("");move("");notify("")}}>{name}<span>{data.length-1}</span></button>)}
         </nav>
         <article>
           <div className="db-title"><h2>{current}</h2><input type="search" aria-label="Search rows" placeholder="Search rows…" value={query} onChange={e=>search(e.target.value)}/></div>
+          {editing&&<form className="row-editor" onSubmit={async e=>{
+            e.preventDefault();
+            const input=String(new FormData(e.currentTarget).get('value'));
+            const value=typeof editing.previous==='number'?Number(input):input;
+            save(true);
+            try{
+              const r=await staffFetch('/api/record-edit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...editing,value})});
+              const result=await r.json();
+              if(!r.ok){notify(result.error||'Change rejected.');return}
+              edit(undefined);notify('Saved.');refresh(n=>n+1);
+            }catch{notify('Could not verify the change. Refresh before retrying.')}finally{save(false)}
+          }} key={JSON.stringify(editing)}>
+            <label>{editing.key} · {editing.field} <input autoFocus required name="value" type={typeof editing.previous==='number'?'number':'text'} defaultValue={editing.previous}/></label>
+            <button disabled={saving}>Save change</button><button type="button" onClick={()=>edit(undefined)}>Discard</button>
+          </form>}
           <div className="db-scroll" key={current}>
             <table aria-label={current}><thead><tr>{actionable&&<th>Actions</th>}{columns.map(col=><th key={String(col)}>{current==="beds"&&col==="status"?"Commitment":labels[String(col)]??col}</th>)}</tr></thead>
             <tbody>{results.map(row=><tr key={String(row[0])}>{actionable&&<td>{actions[String(row[serviceTable?columns.indexOf('status'):current==='beds'?5:2])]?.map(action=>
                 <button key={action} onClick={()=>act(action,String(row[0]))}>{action}</button>)??'—'}</td>}{row.map((cell,i)=><td key={i}>
               {columns[i]==="status"?<span className={'tag '+cell}>{cell}</span>:cell??"Unassigned"}
+              {editable[current]?.[i]&&cell!=null&&(editable[current][i]!=='patient'||['Reserved','Pending approval','Confirmed'].includes(String(row[columns.indexOf('status')])))&&
+                <button className="edit-cell" aria-label={'Edit '+editable[current][i]+' for '+row[0]} onClick={()=>{notify('');edit({table:current,key:String(row[0]),field:editable[current][i],previous:cell})}}>Edit</button>}
             </td>)}</tr>)}</tbody></table>
           </div>
-          <footer>{results.length?results.length+" of "+rows.length+" rows":"No matching rows"} · Sample data · Times in India</footer>
+          <footer>{results.length?results.length+" of "+rows.length+" rows":"No matching rows"} ·  Times in India</footer>
         </article>
       </div>
       </>}

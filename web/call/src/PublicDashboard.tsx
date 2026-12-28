@@ -1,4 +1,6 @@
 import {useEffect,useState} from 'react';
+import Management from './Management';
+import CallHistory from './CallHistory';
 import TwilioCallTest from './TwilioCallTest';
 import LiveActivity from './components/LiveActivity';
 import './dashboard.css';
@@ -40,7 +42,7 @@ export default function PublicDashboard({view}:{view:string}){
     }
     void load();return ()=>{controller.abort();clearTimeout(timer)};
   },[view,revision]);
-  const title=view==='live'?'Live calls':view==='reception'?'Unified reception':view==='review'?'Call quality':view==='console'?'Front desk console':'CarePlus database';
+  const title=view==='policies'?'Policies & call history':view==='live'?'Live calls':view==='reception'?'Unified reception':view==='review'?'Call quality':view==='console'?'Front desk console':'CarePlus database';
   const metrics=data?{
     'Active calls':data.live,'Calls today':data.callsToday,'Turns today':data.turnsToday,
     'Median response':data.medianMs===null?'—':data.medianMs+' ms',
@@ -50,9 +52,19 @@ export default function PublicDashboard({view}:{view:string}){
   return <main className="db public-vani">
     <div className="db-title"><div><h1>{title}</h1><small role="status">Open dashboard · {offline?'Connection unavailable':data?'Updated '+new Date(data.now*1000).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'}):'Connecting…'}</small></div>
       <button onClick={()=>refresh(n=>n+1)}>↻ Refresh</button></div>
+    {(view==='live'||view==='console')&&<LiveActivity/>}
+    {view!=='policies'&&<Management view={view}/>}
+    {view==='policies'&&<div className="public-panel">
+      <h2>Booking and routing rules</h2>
+      <p>Appointment changes must fit the doctor’s schedule and an available slot. A failed move keeps the original booking.</p>
+      <p>Online deposits hold a slot until payment or expiry. A queued email does not confirm payment.</p>
+      <p>Urgent requests go to triage. Billing, diagnostics and outpatient requests have separate queues. A queue entry does not confirm a transfer.</p>
+      <a href="/?dashboard=after-hours">Department hours</a> · <a href="/?dashboard=routing">Routing queues</a> · <a href="/?dashboard=">Doctor schedules</a>
+    </div>}
+    {['policies','review','console','live'].includes(view)&&<CallHistory/>}
     {offline&&<p role="alert">Could not refresh. Retrying automatically.</p>}
     {(view==='live'||view==='console')&&<CallEntry/>}
-    {(view==='live'||view==='console')&&<LiveActivity/>}
+
     {data&&<>
       <div className="public-metrics">{Object.entries(metrics).map(([label,value])=><div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
       {view==='console'&&<div className="public-panel"><h2>Handoff queues</h2>
@@ -82,6 +94,6 @@ export default function PublicDashboard({view}:{view:string}){
       </article>}
     </>}
     {(view==='live'||view==='console')&&<TwilioCallTest/>}
-    <p className="public-note">Patient identities and call transcripts are protected. Booking changes and detailed records are available in the <a href="/staff">staff workspace</a>.</p>
+    <p className="public-note">Patient details stay private. Request a personal booking form by email during your call.</p>
   </main>;
 }

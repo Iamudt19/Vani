@@ -272,12 +272,17 @@ def _write_live_event(sid, lang, result, caller_text, at):
             if len(buf) > 40:
                 del buf[:-40]
         service = result.get('department') or result.get('service') or result.get('topic') or 'General'
-        stage = result.get('step') or ('Staff request' if result.get('handoff') else 'Booking updated' if result.get('booking') else 'Answer')
+        stage = ('Staff request' if result.get('handoff') else 'Safety guidance' if result.get('safety')
+                 else 'Booking updated' if result.get('booking') else 'Payment received' if result.get('paidReference')
+                 else 'Payment pending' if result.get('linkReference') else 'Cancelled' if result.get('cancelled')
+                 else result.get('step') or 'Answer')
         ref = result.get('booking') or result.get('linkReference') or result.get('paidReference') or result.get('handoff')
         source = result.get('source') or 'CarePlus'
         lat = int(result['responseMs']) if isinstance(result.get('responseMs'), (int, float)) else None
         def write(c):
             c.upsert('desk_calls', {'token': tok}, {'seen': now}, dict(started=now, ended=None))
+            if result.get('safety') and not result.get('handoff'):
+                desk.queue_safety_review(c,tok,now)
             c.insert('desk_events', dict(
                 id=None, token=tok, at=now, language=lang or 'en',
                 service=str(service)[:40], stage=str(stage)[:40],
@@ -353,6 +358,12 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/public-dashboard':
             import public_dashboard
             return self.payload(cached_json('public-dashboard',15,public_dashboard.snapshot))
+        if path=='/api/call-history':
+            import public_dashboard
+            from urllib.parse import parse_qs
+            page=parse_qs(self.path.partition('?')[2]).get('page',['0'])[0]
+            if not _top_re.fullmatch('[0-9]{1,5}',page):return self.send_error(400)
+            return self.payload(public_dashboard.history(int(page)))
         if path=='/api/live-activity':
             import public_dashboard
             return self.payload(cached_json('live-activity',3,public_dashboard.live_snapshot))
@@ -539,6 +550,7 @@ class Handler(BaseHTTPRequestHandler):
                     elapsed_ms=int((time.monotonic()-t0)*1000)
                     import logging
                     logging.info('twilio_turn ms=%d step=%s',elapsed_ms,(result or {}).get('step') or 'info')
+                    if result:result['responseMs']=elapsed_ms
                     record_live_event(sid,'en',result,user_text)
                     reply=(result or {}).get('reply') or 'Sorry, I did not catch that. How can I help you?'
                     if result.get('handoff'):
@@ -835,6 +847,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.payload({'ok':True,**info,'message':f"Queued delay alert (+{mins} min) for {info['queued']} patient(s) of {info['doctor']}."})
                 except ValueError as exc:
                     return self.payload({'error':str(exc)},400)
+            if self.path=='/api/record-edit':
+                import record_edit
+                try:
+                    record_edit.save(data)
+                except ValueError as error:
+                    return self.payload({'error':str(error)},400)
+                clear_cache('/api/desk','/api/records','public-dashboard','directory')
+                return self.payload({'message':'Saved.'})
             if self.path=='/api/staff':
                 if data.get('action')=='Send reminder':
                     result_msg=reminders.send_now(data['id'])

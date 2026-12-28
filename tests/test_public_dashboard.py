@@ -41,6 +41,14 @@ class PublicDashboardTest(unittest.TestCase):
             serialized = json.dumps(result)
             for private in ('PRIVATE-SESSION', 'PRIVATE-REF', 'patient', 'mobile', 'token'):
                 self.assertNotIn(private, serialized)
+            with care.connect() as c:
+                desk.queue_safety_review(c,'PRIVATE-SESSION',now)
+                desk.queue_safety_review(c,'PRIVATE-SESSION',now)
+            history=public_dashboard.history(0)
+            self.assertNotIn('PRIVATE-',json.dumps(history))
+            self.assertEqual(len(history['calls'][0]['handoffs']),1)
+            self.assertEqual(history['calls'][0]['events'][0]['action'],'Patient details')
+            self.assertEqual(public_dashboard.history(1)['calls'],[])
             live = public_dashboard.live_snapshot()
             self.assertEqual(live['live'], 1)
             self.assertEqual(live['activity'][0]['status'], 'Confirming details')

@@ -225,7 +225,7 @@ class SQLiteStore:
     def has_table(self, table):
         return bool(self.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
 
-    def select(self, table, columns=None, where=None, order=(), limit=None):
+    def select(self, table, columns=None, where=None, order=(), limit=None, offset=0):
         fields = SCHEMA[table] if columns is None else columns
         clause, values = sql_filter(where)
         ordering = ','.join(f'{"rowid" if key == "_order" else key} {"DESC" if direction < 0 else "ASC"}' for key, direction in order)
@@ -233,7 +233,7 @@ class SQLiteStore:
         if ordering:
             sql += ' ORDER BY ' + ordering
         if limit is not None:
-            sql += ' LIMIT ' + str(int(limit))
+            sql += ' LIMIT ' + str(int(limit)) + ' OFFSET ' + str(int(offset))
         return self.execute(sql, values)
 
     def insert(self, table, values, ignore=False, replace=False):
@@ -356,7 +356,7 @@ class MongoStore:
     def has_table(self, table):
         return table in SCHEMA
 
-    def select(self, table, columns=None, where=None, order=(), limit=None):
+    def select(self, table, columns=None, where=None, order=(), limit=None, offset=0):
         fields = SCHEMA[table] if columns is None else columns
         collection = self.db[table]
         if fields == ['count(*)']:
@@ -365,7 +365,7 @@ class MongoStore:
         projection['_id'] = 0 if projection else 1
         cursor = collection.find(where or {}, projection, session=self.session).sort(list(order) or [('_order', 1)])
         if limit is not None:
-            cursor = cursor.limit(limit)
+            cursor = cursor.skip(offset).limit(limit)
         rows = []
         for row in cursor:
             if table == 'booking_calls' and isinstance(row.get('state'), dict):

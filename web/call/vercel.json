@@ -1,6 +1,8 @@
 {
   "installCommand": "npm install",
   "rewrites": [
+    {"source":"/api/call-history","destination":"https://vani-rfih.onrender.com/api/call-history"},
+    {"source":"/api/record-edit","destination":"https://vani-rfih.onrender.com/api/record-edit"},
     {
       "source": "/api/heartbeat",
       "destination": "https://vani-rfih.onrender.com/api/heartbeat"

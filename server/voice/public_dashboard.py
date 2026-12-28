@@ -9,13 +9,55 @@ import booking
 import care
 
 
+def history(page):
+    import desk
+    now=booking.stamp()
+    with care.connect(readonly=True) as c:
+        rows=c.select('desk_calls',['token','started','seen','ended'],
+                      order=[('started',-1),('token',1)],limit=21,offset=page*20).fetchall()
+        calls={}
+        for token,start,seen,end in rows[:20]:
+            calls[token]=dict(callRef=call_ref(token),started=start,
+                duration=max(0,(end or seen or start)-start),
+                state='Ended' if end else 'Live' if seen>now-75 else 'Inactive',events=[],handoffs=[])
+        if calls:
+            where={'token':{'$in':list(calls)}}
+            for token,at,service,stage,ms,lang in c.select('desk_events',
+                    ['token','at','service','stage','latency','language'],where,order=[('id',1)]):
+                calls[token]['events'].append(dict(at=at,category=category_of(service),
+                    action=action_of(stage),ms=ms if isinstance(ms,(int,float)) else None,
+                    language=lang if lang in ('en','hi','kn','hinglish') else 'other'))
+            for token,at,dept,status in c.select('desk_handoffs',['token','at','department','status'],where):
+                calls[token]['handoffs'].append(dict(at=at,queue=dept if dept in desk.queues else 'Reception',
+                    status=status if status in desk.states else 'Unknown'))
+    return dict(calls=list(calls.values()),more=len(rows)>20)
+
+
+def call_ref(token):
+    return hashlib.sha256(('public-call:'+str(token)).encode()).hexdigest()[:10]
+
+
+def category_of(value):
+    return {'doctor':'Doctor appointments','doctors':'Doctor appointments','lab':'Lab tests','labs':'Lab tests',
+            'bed':'Beds','beds':'Beds','ambulance':'Ambulance','payment':'Payments'}.get(
+                str(value or '').strip().lower(),'General information')
+
+
+def action_of(stage):
+    return {'doctor':'Choosing doctor','time':'Choosing time','arrival':'Arrival time','confirm':'Review details',
+            'email':'Email requested','email-confirm':'Confirm email','otp':'Verification requested',
+            'name':'Patient details','mobile':'Contact details','checkout':'Payment choice',
+            'staff request':'Reception requested','booking updated':'Booking updated','cancelled':'Cancelled',
+            'safety guidance':'Safety guidance','payment received':'Payment received',
+            'payment pending':'Payment pending'}.get(str(stage or '').lower(),'Answer')
+
+
 def live_activity(c, live, now):
     recent = {}
     for token, service, stage, lang, at, ms in c.select('desk_events', ['token','service','stage','language','at','latency'],
             {'token': {'$in': [row[0] for row in live[:100]]}}, order=[('id', -1)], limit=1000):
         if token not in recent:
-            category = {'doctor':'Doctor appointments', 'bed':'Beds', 'lab':'Lab tests',
-                        'ambulance':'Ambulance', 'payment':'Payments'}.get(str(service or '').strip().lower(), 'General information')
+            category = category_of(service)
             step = str(stage or '').lower()
             status = ('Confirming details' if step in ('name','mobile','otp','confirm','arrival','email','email-confirm','checkout','payment-choice')
                       else 'With reception' if step == 'staff request' else 'Booking updated' if step == 'booking updated' else 'Answering')
@@ -24,7 +66,7 @@ def live_activity(c, live, now):
     activity = []
     for token, started, seen in live[:100]:
         category, status, lang, at, ms = recent.get(token, ('General information','Answering','other',None,None))
-        activity.append(dict(callRef=hashlib.sha256(('public-call:'+str(token)).encode()).hexdigest()[:10],
+        activity.append(dict(callRef=call_ref(token),
                              category=category,status=status,language=lang,lastTurnAt=at,lastSeen=seen,
                              responseMs=ms if isinstance(ms,(int,float)) and ms>=0 else None,
                              durationSeconds=max(0,now-int(started or now))))

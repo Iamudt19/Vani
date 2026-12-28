@@ -237,6 +237,19 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
             self.assertEqual(self.request(path,method='GET')[0],403)
         self.assertEqual(self.request('/api/razorpay/webhook',{'event':'payment.captured'})[0],503)
 
+    def test_directory_edit_and_history(self):
+        headers={'Authorization':'Bearer isolated-admin-secret-never-deploy-123456789'}
+        change=dict(table='doctors',key='D05',field='fee',previous=700,value=750)
+        self.assertEqual(self.request('/api/record-edit',change)[0],403)
+        self.assertEqual(self.request('/api/record-edit',change,headers=headers)[0],200)
+        self.assertEqual(self.request('/api/record-edit',change,headers=headers)[0],400)
+        self.assertEqual(self.request('/api/record-edit',dict(change,field='id'),headers=headers)[0],400)
+        self.assertEqual(self.request('/api/record-edit',dict(change,value=700,previous=750),headers=headers)[0],200)
+        status,data=self.request('/api/call-history?page=0',method='GET')
+        self.assertEqual(status,200)
+        self.assertIn('calls',data)
+        self.assertEqual(self.request('/api/call-history?page=-1',method='GET')[0],400)
+
     def test_vercel_has_only_intended_public_rewrites(self):
         config=json.loads((ROOT/'web/call/vercel.json').read_text())
         sources={row['source'] for row in config['rewrites']}

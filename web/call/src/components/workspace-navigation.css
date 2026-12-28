@@ -1,10 +1,12 @@
-.workspace-navigation{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
-.workspace-menu{position:relative;z-index:5}
-.workspace-menu summary{cursor:pointer;list-style:none;border:1px solid #d5d9df;border-radius:24px;padding:9px 14px;background:#fff;color:#23383d;font-weight:600;font-size:13px}
-.workspace-menu summary::-webkit-details-marker{display:none}
-.workspace-menu-panel{position:absolute;right:0;top:calc(100% + 8px);width:min(520px,90vw);display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:16px;background:#fff;border:1px solid #d9e3e5;border-radius:14px;box-shadow:0 10px 35px #18343b24}
-.workspace-menu-panel h2{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#667783;margin:4px 8px 8px}
-.workspace-menu-panel button{display:grid;text-align:left;gap:3px;width:100%;padding:9px 8px;border:0;border-radius:8px;background:transparent;color:#19333c;cursor:pointer}
-.workspace-menu-panel button:hover,.workspace-menu-panel button:focus-visible{background:#eaf5f1}
-.workspace-menu-panel small{color:#526577;font-size:12px}
-@media(max-width:600px){.workspace-menu-panel{position:fixed;top:110px;right:5vw;max-height:65vh;overflow:auto;grid-template-columns:1fr}.workspace-navigation{justify-content:flex-start}}
+.workspace-navigation{min-width:0;flex:1;display:flex;justify-content:flex-end}
+.workspace-navigation .workspace.mode-toggle{display:flex;flex-wrap:wrap;justify-content:center;max-width:100%;border-radius:20px;gap:3px}
+.workspace-navigation .workspace .btn-pill{white-space:nowrap;font-size:13px;padding:8px 11px}
+@media(max-width:850px){.topbar:has(.workspace-navigation){flex-wrap:wrap}.workspace-navigation{flex-basis:100%;justify-content:center}}
+.public-vani .history-row{border-top:1px solid #dbe4e7;padding:13px 0}
+.history-row summary{cursor:pointer;line-height:1.7;color:#19333c}
+.history-row summary strong{margin-right:12px}
+.history-row summary small{margin-left:10px}
+.db .edit-cell{background:#edf6f5;color:#124947;padding:5px 9px;margin-left:8px;border-radius:8px}
+.db .edit-cell:hover{background:#c5e8e1}
+.db .row-editor{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:14px;background:white;border-radius:12px;margin:12px 0}
+.db .row-editor input{padding:9px;border:1px solid #a2b5bc;border-radius:8px;max-width:100%}

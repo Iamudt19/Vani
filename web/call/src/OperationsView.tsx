@@ -1,4 +1,5 @@
 import {useEffect,useState} from 'react';
+import Management from './Management';
 import './dashboard.css';
 import './public-dashboard.css';
 
@@ -28,6 +29,7 @@ export default function OperationsView({view,navigate}:{view:string;navigate:(ke
     ['Payments',ready.paymentsConfigured],['Twilio voice',data?.twilioConfigured],['LiveKit',ready.livekitConfigured],
     ['Language understanding',ready.geminiConfigured],['Multilingual transcription',ready.multilingualSttConfigured]]:[];
   return <main className="db public-vani"><div className="db-title"><div><h1>{title}</h1><small>CarePlus Hospital · Live configuration</small></div></div>
+    {(view==='routing'||view==='scheduling')&&<Management key={view} view={view}/>}
     {failed&&<p role="alert">Could not refresh service information. Retrying automatically.</p>}
     {view==='integrations'&&<div className="public-panel"><h2>Service configuration</h2>
       <p>Configuration status does not guarantee that an external provider is responding.</p>
@@ -36,8 +38,8 @@ export default function OperationsView({view,navigate}:{view:string;navigate:(ke
     {view==='routing'&&<div className="public-panel"><h2>Reception queues</h2><p>Open requests by destination.</p>
       {data?.queues?.map(q=><div className="public-reason" key={q.name}><span>{q.name}</span><b>{q.count} open · {q.urgent} urgent</b></div>)}
       <button onClick={()=>navigate('reception')}>Open reception</button></div>}
-    {view==='after-hours'&&<div className="public-panel"><h2>{ready?.afterHours?'Outside OPD hours':'Within OPD hours'}</h2>
-      <p>Hours are shown in the hospital directory. Emergency services remain listed separately.</p>
+    {view==='after-hours'&&<div className="public-panel"><h2>{!ready?'Checking hours…':ready.afterHours?'After-hours coverage':'Daytime coverage'}</h2>
+      <p>Reception coverage runs Monday to Saturday, 8 AM to 8 PM IST. Vani accepts requests outside these hours. Department hours vary.</p>
       {data?.departments.map(d=><div className="public-reason" key={d.name}><span>{d.name}</span><b>{d.hours}</b></div>)}
       <button onClick={()=>navigate('routing')}>View routing queues</button></div>}
     {view==='scheduling'&&<div className="public-panel"><h2>Book through Vani</h2>

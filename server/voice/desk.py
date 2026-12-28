@@ -60,6 +60,15 @@ def call(sid,event):
             c.upsert('desk_calls',{'token':token(sid)},{'seen':now},dict(started=now,ended=None))
     care.transact(record_call,guards=[])
 
+def queue_safety_review(c,tok,now):
+    # A queued review never represents a completed clinical transfer.
+    if c.select('desk_handoffs',['id'],{'token':tok,'priority':'Urgent','status':{'$ne':'Resolved'}}).fetchone():
+        return
+    c.insert('desk_handoffs',dict(id=None,token=tok,at=now,department=queues[0],
+        priority='Urgent',reason='Safety guidance',owner='Unassigned',status=states[0],
+        summary='Safety guidance given during the call. Review urgently. No transfer confirmed.',transfer='Queued'))
+
+
 def heartbeat(sid):
     if not sid:return
     care.transact(lambda c: c.update('desk_calls', {'seen':booking.stamp()},
@@ -162,12 +171,15 @@ def route(sid,q,lang,*,payments=True,live_transfer=False,draft_loaded=False,draf
         answer=((None if (active_step or not maybe_payment) else payment_email.route(token(sid),q,lang,sid))
                 or (payment_question(sid,q,lang) if (maybe_payment and (not has_booking_details or payment_status_query)) else None)) if payments else None
         if answer:return answer
-    if not urgent and not re.search(r'\b(human|receptionist|talk to a person|call ?back|billing help|pre.approval|speak to staff|transfer me|(?:speak|talk|connect|transfer).{0,30}(?:reception|person|staff))\b|इंसान से|रिसेप्शनिस्ट|रिसेप्शन.{0,15}बात|reception se baat',q,re.I):
+    if not urgent and not re.search(r'\b(human|receptionist|talk to a person|call ?back|billing help|pre.approval|(?:speak|talk|transfer|connect).{0,24}(?:billing|diagnostics|on.call|triage|nurse|lab)|speak to staff|transfer me|(?:speak|talk|connect|transfer).{0,30}(?:reception|person|staff))\b|इंसान से|रिसेप्शनिस्ट|रिसेप्शन.{0,15}बात|reception se baat',q,re.I):
         return None
     if not sid:return booking.result('Start a call before requesting staff.')
     dept=queues[0] if urgent else next((name for pattern,name in [
         ('bill|payment|insurance|approval',queues[1]),('lab|test|diagnostic',queues[2]),
         ('on.call',queues[4]),('nurse|triage',queues[0])] if re.search(pattern,q,re.I)),queues[3])
+    if not urgent and dept==queues[3]:
+        import public_api
+        if public_api.is_after_hours():dept=queues[4]
     with care.connect() as c:
         c.execute('BEGIN IMMEDIATE')
         row=c.select('desk_handoffs', ['id'], where={'$and': [{'$and': [{'$and': [{'token': {'$eq': token(sid)}}, {'department': {'$eq': dept}}]}, {'priority': {'$eq': 'Urgent' if urgent else 'Normal'}}]}, {'status': {'$ne': 'Resolved'}}]}).fetchone()
