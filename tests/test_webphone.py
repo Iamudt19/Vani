@@ -118,6 +118,9 @@ class PhoneTests(unittest.TestCase):
         call = self.phone.start("100")
         result = self.phone.turn(call["call"], pcm=bytes(16000), utterance=1)
         self.assertIn("open all day", result["reply"])
+        self.assertEqual(set(result["timingMs"]), {"queue", "recognition", "answer", "voice"})
+        self.assertEqual(result["timingMs"], self.phone.snapshot()["timingMs"])
+        self.assertFalse(result["extendedPause"])
         with wave.open(io.BytesIO(base64.b64decode(result["audio"]))) as audio:
             self.assertEqual((audio.getnchannels(), audio.getsampwidth(), audio.getframerate()), (1, 2, 24000))
         self.assertEqual(self.api.events, ["start", "ask"])

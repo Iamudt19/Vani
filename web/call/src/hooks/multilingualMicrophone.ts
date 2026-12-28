@@ -15,7 +15,7 @@ export class MultilingualMicrophone {
   }
 
   constructor(private session:string, private callbacks:{
-    transcript:(text:string,lang:string)=>void;
+    transcript:(text:string,lang:string,lastSpeech:number)=>void;
     speech:(active:boolean)=>void;
     silenceMs?:number;
     waveform?:(samples:number[]|null)=>void;
@@ -94,7 +94,7 @@ export class MultilingualMicrophone {
       if(!response.ok)throw Error(result.error||'Speech transcription failed. Please retry.');
       this.controller=null;
       if(typeof result.transcript==='string'&&result.transcript.trim()){
-        this.callbacks.transcript(result.transcript.trim(),result.detectedLang||'');
+        this.callbacks.transcript(result.transcript.trim(),result.detectedLang||'',this.lastSpeech);
       }
     }catch(exc){
       if(!this.stopped){

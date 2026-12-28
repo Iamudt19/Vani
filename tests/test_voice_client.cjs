@@ -55,7 +55,7 @@ function harness(options={}) {
     localStorage:{getItem:()=>options.savedLanguage},
     performance,console,setTimeout:window.setTimeout,clearTimeout:window.clearTimeout,
     SpeechSynthesisUtterance:class {constructor(text){this.text=text}},
-    AudioContext:class {constructor(){throw Error('No audio device in test')}},
+    AudioContext:options.AudioContext??class {constructor(){throw Error('No audio device in test')}},
     require(name){
       if(name==='./replyMessages'){
         const source=fs.readFileSync(path.join(__dirname,'../web/call/src/hooks/replyMessages.ts'),'utf8');
@@ -367,4 +367,35 @@ test('reminder capability repairs malformed or nonUUID4 browser storage before s
     assert.equal(module.exports.reminderMailbox(),repaired);
     assert.equal(stored,repaired);
   }
+});
+
+test('optimized speech starts before the second sentence is ready and reports the slowest stage',async()=>{
+  const players=[];
+  class AudioContext {
+    state='running';
+    async resume(){}
+    async decodeAudioData(){return {}}
+    createGain(){return {connect(){},disconnect(){},gain:{}}}
+    createBufferSource(){return {connect(){},disconnect(){},stop(){},start(){players.push(this)}}}
+  }
+  const first='The reception desk is open every day.';
+  const rest='Our team can help you with appointment scheduling and directions to the correct department.';
+  let complete;
+  const audio=()=>new Response('audio',{headers:{'Server-Timing':'tts_queue;dur=1, tts_synthesis;dur=500'}});
+  const h=harness({tts:'kokoro',AudioContext,fetch(route,init,body){
+    if(route==='/api/ask')return json({reply:first+' '+rest});
+    if(route==='/api/voice')return body.text===rest?new Promise(resolve=>{complete=resolve}):audio();
+  }});
+  await h.call.startCall();
+  await new Promise(setImmediate);
+  const previous=players.length;
+  await h.call.sendTextTurn('When is reception open?');
+  h.rerender();
+  assert.equal(players.length,previous+1);
+  assert.match(h.call.lastLatency.report,/Longest stage: Synthesis/);
+  assert.equal(h.requests.filter(r=>r.route==='/api/ask').length,1);
+  assert.deepEqual(h.requests.filter(r=>r.route==='/api/voice').slice(-2).map(r=>r.body.text),[first,rest]);
+  complete(audio());
+  await players.at(-1).onended();
+  assert.equal(players.length,previous+2);
 });

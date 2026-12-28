@@ -99,10 +99,21 @@ class WebPhone:
     def response(self, call, reply, ended=False):
         self.message("assistant", reply)
         self.update(phase="thinking")
+        voice_start = self.clock()
         audio = call["api"].speech_wav(reply)
+        timing = call.pop("turn_timing", None)
+        metrics = {}
+        if timing:
+            start, acquired, recognized = timing
+            metrics = dict(queue=round((acquired-start)*1000),
+                           recognition=round((recognized-acquired)*1000),
+                           answer=round((voice_start-recognized)*1000),
+                           voice=round((self.clock()-voice_start)*1000))
         call["reply"] = reply
-        self.update(phase="speaking" if not ended else "ended")
-        return dict(reply=reply, requestActive=bool(call["step"]), audio=base64.b64encode(audio).decode(), ended=ended)
+        self.update(phase="speaking" if not ended else "ended", timingMs=metrics)
+        extended = call["step"] in ("name", "mobile", "otp", "email", "email-confirm", "pickup", "destination")
+        return dict(timingMs=metrics, extendedPause=extended, reply=reply,
+                    requestActive=bool(call["step"]), audio=base64.b64encode(audio).decode(), ended=ended)
 
     def recognize(self, call, pcm, partial=False):
         if hasattr(self.recognizer, "phone_transcribe"):
@@ -179,12 +190,15 @@ class WebPhone:
             started = self.clock()
             if pcm is not None:
                 with self.recognizer_lock:
+                    acquired = self.clock()
                     question = self.recognize(call, pcm)
                 self.update(transcriptionMs=round((self.clock()-started)*1000))
             else:
+                acquired = started
                 question = text.strip()
             if call["closing"]:
                 raise PhoneError("This call has ended.", 410)
+            call["turn_timing"] = (started, acquired, self.clock())
             lang = detect_language(question, call["lang"])
             if lang != call["lang"]:
                 call["lang"] = lang

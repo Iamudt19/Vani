@@ -83,6 +83,7 @@ export interface JudgeProof {
 export interface LastLatencySample {
   turnId: string;
   clientDeltaMs: number;
+  report: string;
   mode: VoiceMode;
   audioRequestMs?: number;
   ttsQueueMs?: number;
@@ -235,6 +236,8 @@ export function useVoiceCall(){
   const micSource=useRef<MediaStreamAudioSourceNode|null>(null);
   const micAnalyser=useRef<AnalyserNode|null>(null);
   const localV8=useRef(false);
+  const lastVoiceAt=useRef(0);
+  const activeStep=useRef("");
   const lastSpeech=useRef(0);
   const micMuteGain=useRef<GainNode|null>(null);
   const micFrame=useRef<number|null>(null);
@@ -320,8 +323,9 @@ export function useVoiceCall(){
         if(micAnalyser.current!==analyser||ctx.current!==context)return;
         if(time-lastUpdate>=33){
           analyser.getByteTimeDomainData(samples);
+          const rms=Math.sqrt(samples.reduce((sum,v)=>sum+((v-128)/128)**2,0)/samples.length);
+          if(rms>.018&&mic.current)lastVoiceAt.current=time;
           if(lastSpeech.current && mic.current){
-            const rms=Math.sqrt(samples.reduce((sum,v)=>sum+((v-128)/128)**2,0)/samples.length);
             if(rms>.018)lastSpeech.current=time;
             else if(time-lastSpeech.current>=400){
               lastSpeech.current=0;
@@ -372,7 +376,8 @@ export function useVoiceCall(){
     turn.current++;quiet();busy.current=false;setHint('');listen();
   }
   function listen(){
-    const slowEntry=['otp','mobile','email','name'].some(field=>step.includes(field));
+    lastVoiceAt.current=0;
+    const slowEntry=['otp','mobile','email','name','pickup','destination'].some(field=>activeStep.current.includes(field));
     if(!live.current||submitting.current||muted.current||mic.current||multilingualMic.current)return;
     if(busy.current&&(!(source.current||browserUtterance.current)||!allowInterrupt.current))return;
     if(multilingualStt.current&&MultilingualMicrophone.supported()){
@@ -380,7 +385,7 @@ export function useVoiceCall(){
       if(busy.current)return;
       const recorder=new MultilingualMicrophone(session.current,{
         silenceMs:slowEntry?900:400,
-        transcript:(text,detected)=>{
+        transcript:(text,detected,speechEnd)=>{
           if(multilingualMic.current!==recorder||!live.current)return;
           // Only auto-switch language when the actual transcript script is Hindi/Kannada;
           // do NOT let Deepgram multi mis-tag short English date/time replies as Hindi!
@@ -392,7 +397,7 @@ export function useVoiceCall(){
             // Keep English when user speaks clear English
           }
           interrupt();
-          void latest.current(text,language.current);
+          void latest.current(text,language.current,false,false,speechEnd);
         },
         speech:active=>{if(multilingualMic.current===recorder){setSpeaking(active);setHint(active?'Listening…':'Transcribing…');}},
         waveform:samples=>{
@@ -478,8 +483,9 @@ export function useVoiceCall(){
         }
         return;
       }
+      const speechEnd=lastVoiceAt.current;
       interrupt();
-      void latest.current(text);
+      void latest.current(text,undefined,false,false,speechEnd);
     };
     r.onerror=e=>{
       if(e.error==='aborted'||e.error==='no-speech'){
@@ -536,7 +542,7 @@ export function useVoiceCall(){
       const matching=voices.filter(v=>v.lang.toLowerCase().startsWith(langPrefix));
       const score=(v:SpeechSynthesisVoice)=>{
         const n=v.name.toLowerCase();
-        let s=0;
+        let s=mode==='optimized'&&v.localService?40:0;
         if(n.includes('neerja')||n.includes('swara')||n.includes('ananya')||n.includes('aria')||n.includes('ava')||n.includes('jenny')||n.includes('samantha'))s+=10;
         if(n.includes('natural')||n.includes('online')||n.includes('neural'))s+=8;
         if(n.includes('google'))s+=6;
@@ -614,7 +620,7 @@ export function useVoiceCall(){
       });
     }
   }
-  async function sendTextTurn(question:string,_lang?:string,replay=false,requestSms=false){
+  async function sendTextTurn(question:string,_lang?:string,replay=false,requestSms=false,lastSpeech?:number){
     if(!live.current||!question.trim())return;
     if(submitting.current){error('Please wait for the previous response.');return;}
     if(!replay)setHint('');
@@ -635,6 +641,15 @@ export function useVoiceCall(){
     }
     pause();quiet();busy.current=true;voiceFailed.current=false;error('');
     const id=++turn.current, start=performance.now();
+    const recognition=lastSpeech?Math.max(0,Math.round(start-lastSpeech)):0;
+    if(!replay)latency(null);
+    const report=(stages:Record<string,number>,total:number)=>{
+      if(lastSpeech)stages['Speech finalization']=recognition;
+      const ranked=Object.entries(stages).sort((a,b)=>b[1]-a[1]);
+      const origin=lastSpeech?'Estimated from speech end':lastSpeech===0?'From final transcript':'From submission';
+      return origin+' · '+total+' ms · Longest stage: '+ranked[0][0]+' · '+ranked.map(([name,value])=>name+' '+Math.round(value)+' ms').join(' · ');
+    };
+    let voiceRequested=start;
     let text=question;let event:number|undefined;
     try{
       if(!replay){
@@ -664,7 +679,7 @@ export function useVoiceCall(){
         setService(result.service??'Bed');
         if((!step || service!==(result.service??'Bed')) && result.step){verify('');setSms([])}
         setEmailPreview(result.emailPreview??'');
-        setStep(result.step??(result.cancellationFailed?step:''));
+        activeStep.current=result.step??(result.cancellationFailed?step:'');setStep(activeStep.current);
         setHold(current=>result.holdUntil??(result.cancellationFailed?current:0));
         if(result.cancelled){setSms([]);otpError('');setPaymentNote('');setContext([]);}
         if(result.step==='type'||result.step==='arrival'){verify('');setSms([])}
@@ -717,12 +732,13 @@ export function useVoiceCall(){
           timeline:[...(p.timeline??[]),{stage:result.source,ts:new Date().toISOString(),detail:{answer:text}}]}));
       }
       if(silent.current)return finish();
+      voiceRequested=performance.now();
+      const answer=voiceRequested-start;
       if(browserVoiceChoice.current===true||selectedTts.current==='browser'||(language.current==='kn'&&selectedTts.current!=='text')){
-        const voiceRequested=performance.now();
         const started=await playBrowserReply(text,id,rate);
         if(started!==null&&id===turn.current){
-          const ms=Math.round(started-start);
-          latency({turnId:String(id),clientDeltaMs:ms,mode,browserPlaybackStartMs:Math.round(started-voiceRequested)});
+          const ms=recognition+Math.round(started-start);
+          if(!replay)latency({turnId:String(id),clientDeltaMs:ms,mode,report:report({Answer:answer,'Browser voice':started-voiceRequested},ms),browserPlaybackStartMs:Math.round(started-voiceRequested)});
           proof(p=>({...p,latest_turn:{...p.latest_turn,ms_to_first_audio:ms}}));
         }
         return;
@@ -731,10 +747,15 @@ export function useVoiceCall(){
       const controller=new AbortController();pendingVoice.current=controller;
       setHint('Preparing audio. Your reply is already available in chat.');
       const timeout=window.setTimeout(()=>controller.abort(),20000);
+      // Start long answers at a sentence boundary. Never re-submit the action.
+      const split=mode==='optimized' && text.length>110
+        ? text.match(/^(.{24,100}?[!?।]|.{24,100}?(?<!\bDr)(?<!\bMr)(?<!\bMrs)(?<!\bMs)\.)\s+(.{24,})$/iu)
+        : null;
+      const requestAudio=(part:string)=>post('voice',{session:session.current,voice:voiceForLanguage(language.current,voice),speed:rate,text:part,mode},controller.signal);
       let audio:ArrayBuffer;
       let audioRequestMs:number|undefined,ttsQueueMs:number|undefined,ttsSynthesisMs:number|undefined;
       try{
-        const response=await post('voice',{session:session.current,voice:voiceForLanguage(language.current,voice),speed:rate,text,mode},controller.signal);
+        const response=await requestAudio(split?.[1]??text);
         audioRequestMs=Number(response.headers.get('X-Vani-Client-Request-Ms'));
         const timing=response.headers.get('Server-Timing')??'';
         const queue=timing.match(/tts_queue;dur=([\d.]+)/),synthesis=timing.match(/tts_synthesis;dur=([\d.]+)/);
@@ -743,12 +764,19 @@ export function useVoiceCall(){
       }finally{window.clearTimeout(timeout)}
       if(id!==turn.current)return;
       const audioReady=performance.now();
-      await playReply(audio,id);
-      if(pendingVoice.current===controller)pendingVoice.current=null;
+      const tail=split?requestAudio(split[2]).then(r=>r.arrayBuffer()).catch(()=>null):null;
+      await playReply(audio,id,tail);
+      if(!tail&&pendingVoice.current===controller)pendingVoice.current=null;
       if(id!==turn.current)return;
-      const ms=Math.round(performance.now()-start);
+      const ms=recognition+Math.round(performance.now()-start);
       if(event)void post('timing',{event,session:session.current,ms}).catch(()=>{});
-      latency({turnId:String(id),clientDeltaMs:ms,mode,audioRequestMs,ttsQueueMs,ttsSynthesisMs,
+      const stages:Record<string,number>={Answer:answer,Playback:performance.now()-audioReady};
+      const voiceTime=audioReady-voiceRequested;
+      if(ttsQueueMs!==undefined&&ttsSynthesisMs!==undefined){
+        stages.Queue=ttsQueueMs;stages.Synthesis=ttsSynthesisMs;
+        stages['Voice transfer and overhead']=Math.max(0,voiceTime-ttsQueueMs-ttsSynthesisMs);
+      }else stages['Voice request']=voiceTime;
+      if(!replay)latency({turnId:String(id),clientDeltaMs:ms,mode,report:report(stages,ms),audioRequestMs,ttsQueueMs,ttsSynthesisMs,
         networkAndOverheadMs:audioRequestMs!==undefined&&ttsQueueMs!==undefined&&ttsSynthesisMs!==undefined?Math.max(0,audioRequestMs-ttsQueueMs-ttsSynthesisMs):undefined,
         browserPlaybackStartMs:Math.round(performance.now()-audioReady)});
       proof(p=>({...p,latest_turn:{...p.latest_turn,ms_to_first_audio:ms}}));
@@ -756,7 +784,16 @@ export function useVoiceCall(){
       if(id!==turn.current)return;
       if(!submitting.current && exc instanceof ApiError && exc.status===409 && exc.detail.browserSpeechAllowed===true){
         selectedTts.current='browser';
-        try{await playBrowserReply(text,id,rate)}catch{if(id===turn.current){error('Voice unavailable. Your reply is available in chat.');finish()}}
+        try{
+          const fallback=performance.now();
+          const started=await playBrowserReply(text,id,rate);
+          if(!replay&&started!==null&&id===turn.current){
+            const ms=recognition+Math.round(started-start);
+            latency({turnId:String(id),clientDeltaMs:ms,mode,report:report({
+              Answer:voiceRequested-start,'Server fallback':fallback-voiceRequested,'Browser voice':started-fallback
+            },ms)});
+          }
+        }catch{if(id===turn.current){error('Voice unavailable. Your reply is available in chat.');finish()}}
         return;
       }
       const failedAsk=submitting.current;
@@ -775,7 +812,7 @@ export function useVoiceCall(){
     }
   }
 
-  async function playReply(audio:ArrayBuffer,id:number){
+  async function playReply(audio:ArrayBuffer,id:number,tail:Promise<ArrayBuffer|null>|null=null){
     const context=ctx.current;
     if(id!==turn.current)return;
     if(!context)throw Error('Audio unavailable. Use the reply in chat.');
@@ -798,7 +835,19 @@ export function useVoiceCall(){
     source.current=player;
     setPlaying(true);
     setHint('');
-    player.onended=()=>{if(source.current===player)finish()};
+    player.onended=async()=>{
+      if(source.current!==player)return;
+      if(!tail)return finish();
+      const rest=await tail;
+      if(id!==turn.current||source.current!==player)return;
+      player.disconnect();output.current?.disconnect();source.current=null;
+      try{
+        if(!rest)throw Error();
+        await playReply(rest,id);
+      }catch{
+        if(id===turn.current){error('Remaining audio unavailable. Read the full reply in chat.');finish()}
+      }
+    };
     player.start();
     listen();
   }
@@ -820,7 +869,7 @@ export function useVoiceCall(){
     browserVoiceChoice.current=null;setBrowserVoice(false);voiceFailed.current=false;
     stopMicMeter();
     setConnectionNote('');
-    setSmsEnabled(false);setHint('');lastReply.current='';setDeposit(null);setVerifiedBookings([]);release();submitting.current=false;setWaiting(false);setStep('');setEmailPreview('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
+    setSmsEnabled(false);setHint('');lastReply.current='';setDeposit(null);setVerifiedBookings([]);release();submitting.current=false;setWaiting(false);activeStep.current='';setStep('');setEmailPreview('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
     void ctx.current?.close();ctx.current=null;setStatus('ended');
   }
   useEffect(()=>{

@@ -41,7 +41,7 @@ export function App() {
     talkToPerson,
     sendTextTurn,
     submitKeypadOtp,
-    micWaveform,micWaveformReady,
+    micWaveform,micWaveformReady,lastLatency,
   } = useVoiceCall();
 
   const [draft, setDraft] = useState("");
@@ -226,6 +226,7 @@ export function App() {
             </div>}
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Cancel")}>Stop this request</button>
           </div>}
+          {lastLatency&&<small>{lastLatency.report}</small>}
           {hint&&<small role="status">{hint}</small>}
           {errorMsg && <div className="alert">{errorMsg}</div>}
 
