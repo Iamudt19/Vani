@@ -453,6 +453,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_error(400)
                 raw=self.rfile.read(size).decode('utf-8','replace')
                 form={k:v[0] for k,v in parse_qs(raw,keep_blank_values=True).items()}
+                if public:
+                    from twilio.request_validator import RequestValidator
+                    token=os.getenv('TWILIO_AUTH_TOKEN','')
+                    base=os.getenv('RENDER_EXTERNAL_URL','https://vani-rfih.onrender.com').rstrip('/')
+                    if not token or not RequestValidator(token).validate(
+                            base+'/api/twilio/voice',form,self.headers.get('X-Twilio-Signature','')):
+                        return self.send_error(403)
                 call_sid=(form.get('CallSid') or '').strip()
                 if not call_sid or len(call_sid)>80:
                     return self.send_error(400)
@@ -632,14 +639,17 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     return self.payload({'error':f'LiveKit token failed ({type(exc).__name__}).'},500)
             if self.path=='/api/twilio/call-me':
-                import re as _re
-                number=_re.sub(r'\D','',str(data.get('mobile') or ''))
-                if _re.fullmatch(r'[6-9]\d{9}',number):
-                    number='+91'+number
-                elif _re.fullmatch(r'91[6-9]\d{9}',number):
-                    number='+'+number
-                else:
-                    return self.payload({'error':'Enter a valid 10-digit Indian mobile number.'},400)
+                import hashlib
+                import twilio_support
+                if not public_api.valid_session(sid) or data.get('consent') is not True:
+                    return self.payload({'error':'Start a call test and consent to the callback first.'},401)
+                number=twilio_support.call_number(data.get('mobile'))
+                if not number:
+                    return self.payload({'error':'Enter a 10-digit Indian number or an international number with +country code.'},400)
+                target=hashlib.sha256(number.encode()).hexdigest()
+                if not (public_api.permit('call-target:'+target,count=2,seconds=600) and
+                        public_api.permit('call-global',count=10,seconds=60)):
+                    return self.payload({'error':'Call test limit reached. Please wait before retrying.'},429)
                 if not all(os.getenv('TWILIO_'+k) for k in ('ACCOUNT_SID','AUTH_TOKEN','PHONE_NUMBER')):
                     return self.payload({'error':'Twilio Voice is not configured on Render.'},503)
                 try:
@@ -655,16 +665,15 @@ class Handler(BaseHTTPRequestHandler):
                         status_callback=base_url+'/api/twilio/voice',
                         status_callback_event=['completed'],
                     )
-                    desk.call('twilio-'+call.sid,'start')
+                    try:
+                        desk.call('twilio-'+call.sid,'start')
+                    except Exception:
+                        pass  # The call was already accepted by Twilio.
                     clear_cache('/api/desk')
-                    return self.payload({'ok':True,'callSid':call.sid,'message':f'Calling {number} from Vani…'})
+                    return self.payload({'ok':True,'status':call.status,'message':'Twilio accepted the call request. Your phone may ring shortly.'})
                 except Exception as exc:
                     code=getattr(exc,'code',None)
-                    if code==21608:
-                        return self.payload({'error':'Twilio trial: verify this number under Verified Caller IDs in Twilio Console first.'},400)
-                    if code==21215:
-                        return self.payload({'error':'Twilio Geo Permissions: enable India (+91) under Voice → Settings → Geo permissions.'},400)
-                    return self.payload({'error':f'Could not place call ({type(exc).__name__}).'},502)
+                    return self.payload({'error':'Call could not be placed. '+twilio_support.error_message(code,voice=True)},502)
             if self.path=='/api/notify':
                 import notifications,payment_email
                 ref,channel=data.get('reference'),data.get('channel')

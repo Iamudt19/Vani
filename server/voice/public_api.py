@@ -411,6 +411,22 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
     bound = None
     with care.connect(readonly=True) as c:
         draft = c.select('booking_calls', ['state'], {'session': sid, 'expires': {'$gt': booking.stamp()}}).fetchone()
+        if draft:
+            failed_state=json.loads(draft[0])
+            if 'sms_error' in failed_state:
+                import twilio_support
+                code=failed_state['sms_error']
+                def clear_sms_error(conn):
+                    current=conn.select('booking_calls',['state'],{'session':sid}).fetchone()
+                    if current:
+                        state=json.loads(current[0])
+                        if state.get('sms_error')==code:
+                            state.pop('sms_error',None)
+                            conn.update('booking_calls',{'state':json.dumps(state)},{'session':sid})
+                care.transact(clear_sms_error,guards=[])
+                reason=twilio_support.error_message(code,hindi=lang!='en')
+                return booking.result(('SMS could not be sent. ' if lang=='en' else 'एसएमएस नहीं भेजा गया। ')+reason,
+                                      step='mobile',service=failed_state.get('service','Doctor'))
         doctor_booking = None
         draft_step = json.loads(draft[0]).get('step') if draft else None
         if (lang == 'en' and (not draft or draft_step == 'doctor')

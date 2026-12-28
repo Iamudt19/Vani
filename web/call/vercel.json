@@ -2,6 +2,10 @@
   "installCommand": "npm install",
   "rewrites": [
     {
+      "source": "/staff",
+      "destination": "/index.html"
+    },
+    {
       "source": "/api/public-dashboard",
       "destination": "https://vani-rfih.onrender.com/api/public-dashboard"
     },

@@ -1,6 +1,5 @@
 import {useEffect,useState} from 'react';
-import Dashboard from './Dashboard';
-import {setStaffToken} from './staffAuth';
+import TwilioCallTest from './TwilioCallTest';
 
 type Snapshot={now:number;live:number;callsToday:number;turnsToday:number;medianMs:number|null;
   openRequests:number;urgentRequests:number;beds:{type:string;status:string;count:number}[];
@@ -10,10 +9,8 @@ type Snapshot={now:number;live:number;callsToday:number;turnsToday:number;median
 export default function PublicDashboard({view}:{view:string}){
   const [data,setData]=useState<Snapshot>();
   const [offline,setOffline]=useState(false);
-  const [privateTools,setPrivateTools]=useState(false);
   const [revision,refresh]=useState(0);
   useEffect(()=>{
-    if(privateTools)return;
     const controller=new AbortController();
     let timer:number;
     async function load(){
@@ -27,9 +24,7 @@ export default function PublicDashboard({view}:{view:string}){
       finally{if(!controller.signal.aborted)timer=window.setTimeout(load,view==='live'?5000:15000)}
     }
     void load();return ()=>{controller.abort();clearTimeout(timer)};
-  },[view,revision,privateTools]);
-  function closePrivate(){setStaffToken('');setPrivateTools(false);refresh(n=>n+1)}
-  if(privateTools)return <><div className="live-strip"><button className="btn-chip" onClick={closePrivate}>Return to open dashboard</button></div><Dashboard view={view}/></>;
+  },[view,revision]);
   const title=view==='live'?'Live calls':view==='reception'?'Unified reception':view==='review'?'Call quality':view==='console'?'Front desk console':'CarePlus database';
   const metrics=data?{
     'Active calls':data.live,'Calls today':data.callsToday,'Turns today':data.turnsToday,
@@ -57,6 +52,6 @@ export default function PublicDashboard({view}:{view:string}){
       </article>}
       <p>Patient identities and call transcripts are excluded from this view.</p>
     </>}
-    <button onClick={()=>setPrivateTools(true)}>Private staff tools</button>
+    {(view==='live'||view==='console')&&<TwilioCallTest/>}
   </main>;
 }
