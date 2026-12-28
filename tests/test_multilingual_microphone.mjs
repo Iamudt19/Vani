@@ -9,7 +9,7 @@ const source=await readFile(new URL('../web/call/src/hooks/multilingualMicrophon
 const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText;
 const {MultilingualMicrophone}=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
 
-function microphone(t,fetcher){
+function microphone(t,fetcher,silenceMs){
   let tick,now=0,amplitude=.1,stops=0;
   const originalNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator');
   Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop:()=>stops++}]})}}});
@@ -33,7 +33,7 @@ function microphone(t,fetcher){
   };
   t.after(()=>{globalThis.AudioContext=oldContext;globalThis.MediaRecorder=oldRecorder;});
   const transcripts=[],errors=[],waveforms=[];
-  const mic=new MultilingualMicrophone('signed-session',{transcript:(...args)=>transcripts.push(args),speech(){},waveform:samples=>waveforms.push(samples),error:message=>errors.push(message)});
+  const mic=new MultilingualMicrophone('signed-session',{silenceMs,transcript:(...args)=>transcripts.push(args),speech(){},waveform:samples=>waveforms.push(samples),error:message=>errors.push(message)});
   t.after(()=>mic.stop());
   return {mic,transcripts,errors,waveforms,stops:()=>stops,tick:(time,level)=>{now=time;amplitude=level;tick();}};
 }
@@ -70,6 +70,24 @@ test('ending a call ignores an in-flight transcription and releases the micropho
   assert.deepEqual(state.errors,[]);
   assert.equal(state.stops(),1);
 });
+
+for(const timeout of [400,900]){
+  test(`speech resets the ${timeout} ms silence timer`,async t=>{
+    let uploads=0;
+    const state=microphone(t,async()=>{
+      uploads++;
+      return {ok:true,json:async()=>({transcript:'appointment',detectedLang:'en'})};
+    },timeout===400?undefined:timeout);
+    await state.mic.start();
+    state.tick(0,.1);state.tick(350,0);state.tick(360,.1);
+    state.tick(360+timeout-1,0);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(uploads,0);
+    state.tick(360+timeout,0);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(uploads,1);
+  });
+}
 
 test('silence does not upload empty microphone recordings',async t=>{
   let requests=0;

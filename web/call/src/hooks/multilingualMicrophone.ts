@@ -17,6 +17,7 @@ export class MultilingualMicrophone {
   constructor(private session:string, private callbacks:{
     transcript:(text:string,lang:string)=>void;
     speech:(active:boolean)=>void;
+    silenceMs?:number;
     waveform?:(samples:number[]|null)=>void;
     error:(message:string)=>void;
   }){}
@@ -48,7 +49,7 @@ export class MultilingualMicrophone {
             catch{this.stop();this.callbacks.error('Microphone recording is unavailable. Retry or type your message.');return;}
           }
         }
-        if(this.recorder?.state==='recording'&&((now-this.lastSpeech>900&&now-this.began>300)||now-this.began>20000)){
+        if(this.recorder?.state==='recording'&&((now-this.lastSpeech>=(this.callbacks.silenceMs??400)&&now-this.began>300)||now-this.began>20000)){
           this.transcribing=true;
           this.recorder.stop();
           this.callbacks.speech(false);

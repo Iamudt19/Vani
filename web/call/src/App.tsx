@@ -217,6 +217,13 @@ export function App() {
           {step && step!=="checkout" && step!=="payment-choice" && !step.startsWith("email") && <div role="status" style={{background:"#e6f6f3",padding:12,borderRadius:10}}>
             <strong>{service} booking · {step==="otp"?"Verify mobile":step}</strong>
             {holdUntil>0 && <> · Hold ends at {new Date(holdUntil*1000).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"})} IST</>}
+            {service==='Bed'&&holdUntil>0&&<div>
+              {lang==='hi'?'बेड अभी बुक नहीं हुआ है। कॉल बंद करने पर होल्ड हट जाएगा।':'Bed on hold only. Ending the call releases it.'}
+              {step==='otp'&&(lang==='hi'?' छह अंकों का कोड डालें, Verify दबाएँ और फिर बुकिंग की पुष्टि करें।':' Enter the six-digit code, press Verify, then confirm the booking.')}
+              {step==='confirm'&&<button type="button" className="btn-primary" disabled={waiting} onClick={()=>void sendTextTurn('confirm')}>
+                {lang==='hi'?'बेड का अनुरोध पक्का करें':'Confirm bed request'}
+              </button>}
+            </div>}
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Cancel")}>Stop this request</button>
           </div>}
           {hint&&<small role="status">{hint}</small>}
