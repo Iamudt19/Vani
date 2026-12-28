@@ -356,10 +356,8 @@ class GeminiLiveTests(unittest.TestCase):
         }), patch('payment_email.configured', return_value=True), \
                 patch('payment_email.transmit') as mail, \
                 patch.object(checkout, 'client') as api:
-            api.return_value.payment_link.create.return_value = {
-                'id': 'plink_lab', 'short_url': 'https://rzp.io/lab300',
-            }
-            res = gemini_live.execute_tool(
+            # Generic "Blood test" MUST ask which specific blood test first (no blind Rs 300 charge!)
+            generic = gemini_live.execute_tool(
                 self.sid, 'book_and_email_payment_link',
                 {
                     'service': 'Lab',
@@ -370,21 +368,40 @@ class GeminiLiveTests(unittest.TestCase):
                     'email': 'iamudt19@gmail.com',
                 },
             )
+            self.assertFalse(generic['result']['ok'])
+            self.assertIn('blood_test_options', generic['result'])
+            self.assertEqual(mail.call_count, 0)
+
+            # Specific blood test ("RBC count") charges its EXACT price (Rs 200)!
+            api.return_value.payment_link.create.return_value = {
+                'id': 'plink_lab', 'short_url': 'https://rzp.io/lab200',
+            }
+            res = gemini_live.execute_tool(
+                self.sid, 'book_and_email_payment_link',
+                {
+                    'service': 'Lab',
+                    'lab_test': 'RBC count',
+                    'patient_name': 'Mathisha Pathirana',
+                    'age': 21,
+                    'mobile': '7480854044',
+                    'email': 'iamudt19@gmail.com',
+                },
+            )
             self.assertTrue(res['result']['ok'], res)
             self.assertTrue(res['result']['reference'].startswith('LAB-'))
-            self.assertEqual(res['result']['deposit_rupees'], 300)
-            self.assertEqual(res['result']['payment_link'], 'https://rzp.io/lab300')
+            self.assertEqual(res['result']['deposit_rupees'], 200)
+            self.assertEqual(res['result']['payment_link'], 'https://rzp.io/lab200')
             self.assertIn('held for you for 10 minutes', res['result']['message'].lower())
             self.assertEqual(mail.call_count, 1)
             self.assertEqual(mail.call_args.args[0]['To'], 'iamudt19@gmail.com')
 
             created_params = api.return_value.payment_link.create.call_args.args[0]
             api.return_value.payment_link.fetch.return_value = dict(
-                created_params, id='plink_lab', status='paid', amount_paid=30000,
-                payments=[{'payment_id': 'pay_lab_1', 'amount': 30000, 'status': 'captured'}]
+                created_params, id='plink_lab', status='paid', amount_paid=20000,
+                payments=[{'payment_id': 'pay_lab_1', 'amount': 20000, 'status': 'captured'}]
             )
             api.return_value.payment.fetch.return_value = {
-                'id': 'pay_lab_1', 'amount': 30000, 'currency': 'INR',
+                'id': 'pay_lab_1', 'amount': 20000, 'currency': 'INR',
                 'status': 'captured', 'captured': True, 'amount_refunded': 0,
             }
             paid = gemini_live.execute_tool(self.sid, 'check_payment_status', {})
@@ -393,7 +410,7 @@ class GeminiLiveTests(unittest.TestCase):
             self.assertEqual(mail.call_count, 2)
             conf_plain = (mail.call_args.args[0].get_body(preferencelist=('plain',)) or mail.call_args.args[0]).get_content()
             self.assertIn('Mathisha Pathirana', conf_plain)
-            self.assertIn('Blood test', conf_plain)
+            self.assertIn('RBC count', conf_plain)
             self.assertIn('हिन्दी', conf_plain)
 
 

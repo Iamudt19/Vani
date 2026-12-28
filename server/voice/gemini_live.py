@@ -244,10 +244,22 @@ def configured() -> bool:
     return bool(os.getenv('GEMINI_API_KEY', '').strip())
 
 
+_BLOOD_TESTS_SEEDED = False
+
+
 def _build_hospital_snapshot() -> str:
     """Build a compact read-only directory snapshot once at call start so
     symptom matching, doctor schedules, and basic info answer with ZERO tool latency."""
+    global _BLOOD_TESTS_SEEDED
     lines: list[str] = []
+    if not _BLOOD_TESTS_SEEDED:
+        try:
+            import labs
+            care.transact(lambda c: labs.seed_services(c), guards=[])
+            care._STATIC_CACHE.pop('services', None)
+            _BLOOD_TESTS_SEEDED = True
+        except Exception:
+            pass
     try:
         with care.connect(readonly=True) as c:
             info = dict(care._cached_rows(c, 'hospital', 60))
@@ -267,7 +279,7 @@ def _build_hospital_snapshot() -> str:
                 lines.append('Doctors:\n- ' + '\n- '.join(doc_lines))
             svcs = care._cached_rows(c, 'services', 60)
             if svcs:
-                lines.append('Lab/Service Fees: ' + ', '.join(f'{n} Rs {p}' for n, p in svcs[:20]))
+                lines.append('Lab/Service Fees: ' + ', '.join(f'{n} Rs {p}' for n, p in svcs))
     except Exception as exc:
         logging.warning('Snapshot preload skipped (%s)', type(exc).__name__)
     return '\n'.join(lines)
@@ -294,6 +306,7 @@ def _system_instruction(lang: str = 'en') -> str:
         '8. EMAIL ACCURACY RULE: Whenever the caller gives OR edits an email address, ALWAYS spell back the exact username character-by-character (for example: "I heard I-A-M-U-D-T-1-9 at gmail dot com — is that right?") and wait for confirmation BEFORE calling send_booking_form_email or confirming. If the caller corrects a letter (e.g. "replace p with t" or "add an a after i"), reconstruct the FULL corrected email string, spell it back to confirm, and pass that EXACT full email into the tool — NEVER claim it was updated without actually calling the tool with the corrected email.\n'
         '9. SMS FAILURE FALLBACK: If SMS OTP fails ONCE (for any reason), DO NOT keep nagging for another phone number — immediately proceed with book_and_email_payment_link (if you already have all details) or send_booking_form_email!\n'
         '10. VOICE vs EMAIL FORM CHOICE (ALL SERVICES — Doctor, Lab test, Bed, Ambulance): On EVERY new booking request, FIRST ask: "Would you like to give me the details here, or should I email you a form to fill out?"\n'
+        '   - BLOOD TEST SPECIFICITY: If the caller asks for a generic "blood test" without naming which one, DO NOT quote 300 rupees right away! First ask which blood test they need and mention a few options with prices from the directory (for example: CBC ₹300, RBC count ₹200, Hemoglobin ₹150, Blood sugar ₹150, Platelet count ₹200, Thyroid ₹600, Lipid panel ₹650, Liver function test ₹550, Kidney function test ₹600, HbA1c ₹500, Vitamin D ₹900, Vitamin B12 ₹750, Dengue ₹800, or Iron profile ₹850). Once they choose one, quote THAT exact test\'s fee and pass that exact lab_test name to book_and_email_payment_link!\n'
         '   - If they choose HERE (or start giving details directly): collect all missing details in one go, confirm the email letter-by-letter, and call book_and_email_payment_link directly to hold the slot for 10 minutes and email the Razorpay PAYMENT LINK (do NOT send a blank form!).\n'
         '   - If they specifically choose EMAIL FORM: confirm the email letter-by-letter and call send_booking_form_email.\n'
         '   - NEVER silently change a requested weekday. If a slot is unavailable, offer ONLY the single nearest available slot from nearest_available_slots.\n'
@@ -602,10 +615,21 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
                 needs_approval = False
 
             elif svc == 'Lab':
-                raw_test = str(args.get('lab_test') or args.get('doctor_name') or 'blood test').strip()
+                raw_test = str(args.get('lab_test') or args.get('doctor_name') or '').strip()
                 test = labs.identify(raw_test.lower()) or (raw_test if raw_test in labs.TESTS else None)
-                if not test:
-                    return {'ok': False, 'error': f'Unknown lab test "{raw_test}". Options: {", ".join(labs.TESTS)}.'}
+                if not test or test == 'Blood test':
+                    options = [f'{k} (Rs {v})' for k, v in list(labs.BLOOD_TEST_PRICES.items())[:8]]
+                    return {
+                        'ok': False,
+                        'blood_test_options': options,
+                        'error': (
+                            'Ask the caller WHICH specific blood test they need before quoting a price or creating a payment link. '
+                            'Examples: ' + ', '.join(options) + '.'
+                        ),
+                    }
+                # Ensure the newly added blood tests exist in services even on fresh MongoDB instances
+                labs.seed_services(c)
+                care._STATIC_CACHE.pop('services', None)
                 cand = {'service': 'Lab', 'resource': test, 'action': 'book', 'name': pname, 'mobile': mobile}
                 slot_ts = start_ts if (start_ts and start_ts > now_ts + 1080) else services.next_slot(c, cand, now_ts + 1080)
                 if not slot_ts or not services.available(c, cand, slot_ts):
