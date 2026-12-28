@@ -222,7 +222,7 @@ class GroundedConversationTests(unittest.TestCase):
 
     def test_injury_avoids_policy_fallback(self):
         result = self.ask('symptom', 'my leg is broken')
-        self.assertIn('arranging care', result['reply'])
+        self.assertIn('Kumar', result['reply'])
         self.assertNotIn('payment', result['reply'])
 
     def test_short_doctor_followups_do_not_call_provider(self):
@@ -267,6 +267,39 @@ class GroundedConversationTests(unittest.TestCase):
                 self.assertIn('Gastroenterology', result['reply'])
                 self.assertIn('Singh', result['reply'])
                 self.assertNotIn('symptom', result)
+
+    def test_broken_hand_matches_doctors_then_dates_fees_and_timings(self):
+        import datetime as dt
+        fixed = dt.datetime(2026, 12, 28, 7, tzinfo=care.now().tzinfo)
+        with patch('care.now', return_value=fixed), patch('gemini_router.configured', return_value=False):
+            reply = public_api._answer('broken-hand', 'My hand is broken')['reply']
+            self.assertIn('Kumar', reply)
+            self.assertNotIn('doctors are available', reply)
+            reply = public_api._answer('broken-hand', 'What are the next dates and fees?')['reply']
+            self.assertIn('December 2026', reply)
+            self.assertIn('rupees', reply)
+            self.assertNotIn(' AM', reply)
+            reply = public_api._answer('broken-hand', 'What is the schedule?')['reply']
+            self.assertIn('Consultation timings', reply)
+            self.assertIn('IST', reply)
+
+    def test_multiple_matching_doctors_keep_date_fee_context(self):
+        with care.connect() as c:
+            c.insert('doctors', dict(id='ORTHO2', name='Kapoor', specialty='Orthopedics',
+                                    weekdays='0123456', start=9, end=14, fee=900))
+        reply = public_api._answer('multiple-ortho', 'My hand is broken')['reply']
+        self.assertIn('Kumar', reply)
+        self.assertIn('Kapoor', reply)
+        reply = public_api._answer('multiple-ortho', 'dates and fees')['reply']
+        self.assertIn('Kumar', reply)
+        self.assertIn('Kapoor', reply)
+        self.assertIn('900', reply)
+
+    def test_named_doctor_dates_use_calendar_dates(self):
+        reply = public_api._answer('named-dates', 'What are doctor Kumar dates and fees?')['reply']
+        self.assertIn('Kumar', reply)
+        self.assertIn('Next opening', reply)
+        self.assertNotIn('Mon,', reply)
 
     def test_specialty_comes_from_directory_not_doctor_id(self):
         with care.connect() as c:

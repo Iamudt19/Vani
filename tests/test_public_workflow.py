@@ -167,7 +167,7 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
 
     def test_hindi_stomach_pain_gets_a_care_offer_without_creating_a_booking(self):
         result=self.ask(self.session(),'मेरा पेट दर्द कर रहा है')
-        self.assertTrue(result['symptom'])
+        self.assertEqual(result.get('topic'), 'doctors')
         self.assertEqual(result['detectedLang'],'hi')
         self.assertIn('डॉक्टर',result['reply'])
         self.assertIn('मदद',result['reply'])

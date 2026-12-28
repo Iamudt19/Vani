@@ -78,7 +78,7 @@ class MultilingualRepliesTest(unittest.TestCase):
         with patch('conversation_context.interpret',return_value={'intent':'info','normalized_query':'hospital information'}) as interpret:
             result=self.ask('मेरा पेट दर्द कर रहा है','hi')
         interpret.assert_not_called()
-        self.assertTrue(result['symptom'])
+        self.assertEqual(result.get('topic'), 'doctors')
         self.assertIn('डॉक्टर',result['reply'])
         self.assertIn('मदद',result['reply'])
         self.assertNotIn('जानकारी नहीं',result['reply'])
@@ -100,8 +100,8 @@ class MultilingualRepliesTest(unittest.TestCase):
         for text,lang,word in [('My stomach hurts','en','doctor'),('Mere pet mein dard hai','hinglish','डॉक्टर'),('ನನಗೆ ಹೊಟ್ಟೆ ನೋವು','kn','ವೈದ್ಯ')]:
             with self.subTest(lang=lang):
                 result=self.ask(text,lang)
-                self.assertTrue(result['symptom'])
-                self.assertIn(word,result['reply'])
+                self.assertEqual(result.get('topic'), 'doctors')
+                self.assertIn('Singh',result['reply'])
 
     def test_emergency_takes_priority_over_stomach_pain_offer(self):
         result=self.ask('मेरे पेट में दर्द है और मुझे chest pain है','hi')

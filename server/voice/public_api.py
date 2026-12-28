@@ -50,6 +50,9 @@ def contextual_reply(sid, question, previous='', draft=None, connection=None):
     if not desk.checker.check_sync(question).matched:
         navigation = doctor_navigation.answer(question, connection, sid)
         if navigation:
+            if draft:
+                state = json.loads(draft[0])
+                navigation.update(step=state.get('step', ''), service=state.get('service', 'Bed'))
             return navigation
     if (conversation_context.reports_symptom(question)
             and not desk.checker.check_sync(question).matched):
