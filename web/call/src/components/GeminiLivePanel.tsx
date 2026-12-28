@@ -130,7 +130,7 @@ export function GeminiLivePanel({ onSwitchStandard }: Props) {
                 className={`msg msg-${t.role} ${t.partial ? "partial" : ""} ${t.safety ? "safety" : ""}`}
               >
                 <span className="msg-role">
-                  {t.role === "user" ? "Caller" : "Vani"}
+                  {t.role === "user" ? "Patient" : "Vani"}
                   {t.safety ? " · SAFETY" : ""}
                 </span>
                 <p>{t.text}</p>
