@@ -316,6 +316,15 @@ class Handler(BaseHTTPRequestHandler):
         path=self.path.split('?')[0]
         if path=='/health' or (public and path=='/'):
             return self.payload({'alive':True})
+        if path=='/api/twilio/audio':
+            from urllib.parse import parse_qs
+            import gemini_live
+            qs=parse_qs(self.path.split('?',1)[1] if '?' in self.path else '')
+            clip_id=(qs.get('id') or [''])[0]
+            wav=gemini_live.get_audio(clip_id) if clip_id else None
+            if not wav:
+                return self.send_error(404)
+            return self.send(wav,'audio/wav')
         if path=='/ready':
             state=ready()
             if public:
@@ -515,19 +524,29 @@ class Handler(BaseHTTPRequestHandler):
                     reply=str(result.get('reply') or 'Sorry, I did not catch that. How can I help you?')
                     if result.get('handoff'):
                         reply+=' Our team has received your call summary.'
+                import gemini_live
                 safe_reply=escape(reply)
-                # Keep plain en-IN + adaptive speechTimeout="auto" + bargeIn="true"
-                # so callers aren't cut off mid-phrase or locked out during playback.
-                # Plain Polly.Aditi without <prosody> avoids 8 kHz PSTN distortion.
+                # Use Vani's real HD voice (gemini-3.8-flash-lite-tts) via Twilio <Play>,
+                # falling back gracefully to Polly.Aditi only if synthesis is unavailable.
+                def _say_or_play(text_to_speak: str, xml_text: str) -> str:
+                    if gemini_live.configured():
+                        wav = gemini_live.synthesize_tts(text_to_speak)
+                        if wav:
+                            cid = gemini_live.cache_audio(wav)
+                            return f'<Play>{escape(base_url + "/api/twilio/audio?id=" + cid)}</Play>'
+                    return f'<Say voice="Polly.Aditi" language="en-IN">{xml_text}</Say>'
+
+                main_prompt = _say_or_play(reply, safe_reply)
                 hints=('book a bed, general, private, ICU, emergency, doctor, Sharma, Singh, Verma, '
-                       'Gupta, Kumar, blood test, CBC, MRI, X-ray, ECG, ultrasound, yes, confirm, '
-                       'cancel, resend code, email form, on call, email, payment link, reception, REQ, VAN')
+                       'Gupta, Kumar, Das, Mishra, blood test, CBC, RBC, MRI, X-ray, ECG, ultrasound, '
+                       'yes, confirm, cancel, resend code, email form, email, payment link, payment status, '
+                       'reception, REQ, VAN')
                 twiml=(
                     '<?xml version="1.0" encoding="UTF-8"?>'
                     '<Response>'
                     f'<Gather input="speech dtmf" action="{hook_url}" method="POST" '
                     f'bargeIn="true" speechTimeout="auto" language="en-IN" timeout="20" hints="{hints}">'
-                    f'<Say voice="Polly.Aditi" language="en-IN">{safe_reply}</Say>'
+                    f'{main_prompt}'
                     '</Gather>'
                     f'<Gather input="speech dtmf" action="{hook_url}" method="POST" '
                     f'bargeIn="true" speechTimeout="auto" language="en-IN" timeout="20" hints="{hints}">'

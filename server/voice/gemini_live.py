@@ -10,9 +10,11 @@ deterministic database tools.
 """
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import logging
 import os
+import secrets
 import threading
 import time
 from typing import Any
@@ -28,8 +30,13 @@ import symptom_match
 BASE_URL = 'https://generativelanguage.googleapis.com/v1beta'
 DEFAULT_MODEL = 'gemini-live-1'
 DEFAULT_CHAT_MODEL = 'gemini-3.5-flash-lite'
+DEFAULT_TTS_MODEL = 'gemini-3.8-flash-lite-tts'
 CHAT_FALLBACK_MODELS = ('gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-3.8-flash')
 DEFAULT_VOICE = 'Fola'
+_AUDIO_LOCK = threading.Lock()
+_AUDIO_CACHE: dict[str, tuple[float, bytes]] = {}
+_AUDIO_TTL = 120
+_MAX_AUDIO_CLIPS = 64
 _CHAT_LOCK = threading.Lock()
 _CHAT_HISTORY: dict[str, dict[str, Any]] = {}
 _CHAT_TTL = 900
@@ -1179,3 +1186,86 @@ def converse_turn(sid: str, user_text: str, lang: str = 'en', *, timeout: float 
         logging.warning('converse_turn failed (%s): %s', type(exc).__name__, str(exc)[:160])
 
     return public_api.answer(sid, text, '', lang, mailbox, async_otp=True)
+
+
+def synthesize_tts(text: str, *, lang: str = 'en', timeout: float = 6.0) -> bytes | None:
+    """Synthesize natural WAV audio using Gemini 3.8 Flash-Lite TTS (REST, zero extra deps)."""
+    key = os.getenv('GEMINI_API_KEY', '').strip()
+    clean = str(text or '').strip()
+    if not key or not clean:
+        return None
+    model = os.getenv('GEMINI_TTS_MODEL', DEFAULT_TTS_MODEL).strip() or DEFAULT_TTS_MODEL
+    voice = os.getenv('GEMINI_LIVE_VOICE', DEFAULT_VOICE).strip() or DEFAULT_VOICE
+    style = (
+        'warm, calm, clear hospital receptionist speaking naturally in Hindi/Hinglish'
+        if lang in ('hi', 'hinglish') else
+        'warm, calm, clear Indian English hospital receptionist speaking naturally and concisely'
+    )
+    body = {
+        'model': model,
+        'store': False,
+        'input': [{
+            'type': 'user_input',
+            'content': [{
+                'type': 'text',
+                'text': clean[:600],
+                'annotations': [{'type': 'speech_metadata', 'style': style}],
+            }],
+        }],
+        'response_format': {'type': 'audio'},
+        'generation_config': {
+            'speech_config': [{'voice': voice}],
+        },
+    }
+    try:
+        resp = requests.post(
+            f'{BASE_URL}/interactions',
+            headers={'x-goog-api-key': key, 'Content-Type': 'application/json'},
+            json=body,
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            logging.warning('TTS HTTP %s (%s): %s', resp.status_code, model, resp.text[:160])
+            return None
+        data = resp.json()
+        audio_b64 = None
+        for step in reversed(data.get('steps') or []):
+            if step.get('type') != 'model_output':
+                continue
+            for item in reversed(step.get('content') or []):
+                if item.get('type') == 'audio' and item.get('data'):
+                    audio_b64 = item['data']
+                    break
+            if audio_b64:
+                break
+        if not audio_b64:
+            return None
+        return base64.b64decode(audio_b64)
+    except Exception as exc:
+        logging.warning('TTS failed (%s): %s', type(exc).__name__, str(exc)[:140])
+        return None
+
+
+def cache_audio(wav_bytes: bytes) -> str:
+    """Store a WAV clip in memory briefly so Twilio <Play> can fetch it."""
+    now = time.monotonic()
+    clip_id = secrets.token_urlsafe(12)
+    with _AUDIO_LOCK:
+        for k in [k for k, (exp, _) in _AUDIO_CACHE.items() if exp <= now]:
+            _AUDIO_CACHE.pop(k, None)
+        if len(_AUDIO_CACHE) >= _MAX_AUDIO_CLIPS:
+            oldest = sorted(_AUDIO_CACHE.items(), key=lambda item: item[1][0])
+            for k, _ in oldest[:len(_AUDIO_CACHE) - _MAX_AUDIO_CLIPS + 1]:
+                _AUDIO_CACHE.pop(k, None)
+        _AUDIO_CACHE[clip_id] = (now + _AUDIO_TTL, wav_bytes)
+    return clip_id
+
+
+def get_audio(clip_id: str) -> bytes | None:
+    now = time.monotonic()
+    with _AUDIO_LOCK:
+        entry = _AUDIO_CACHE.get(clip_id)
+        if not entry or entry[0] <= now:
+            _AUDIO_CACHE.pop(clip_id, None)
+            return None
+        return entry[1]

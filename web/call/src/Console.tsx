@@ -175,10 +175,11 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
              setCalling(true);setNotice('');
              try{
                const r=await fetch('/api/twilio/call-me',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mobile:callPhone.trim()})});
-               const j=await r.json();
-               setNotice(j.message||j.error||'Call status unavailable.');
+               const isJson=r.headers.get('content-type')?.includes('application/json');
+               const j=isJson?await r.json():null;
+               setNotice(j?.message||j?.error||`Call request failed (HTTP ${r.status}).`);
                if(r.ok){setCallPhone('');refresh();}
-             }catch{setNotice('Could not reach Twilio call endpoint.')}
+             }catch(err){setNotice(err instanceof Error?`Could not reach call server: ${err.message}`:'Could not reach call server.')}
              finally{setCalling(false)}
            }}>
              <input type="tel" placeholder="10-digit SIM to call" value={callPhone} onChange={e=>setCallPhone(e.target.value)} style={{padding:'6px 10px',borderRadius:8,border:'1px solid #cbd5e1',width:165}}/>
@@ -472,10 +473,11 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
            setCalling(true);setNotice('');
            try{
              const r=await fetch('/api/twilio/call-me',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mobile:callPhone.trim()})});
-             const j=await r.json();
-             setNotice(j.message||j.error||'Call status unavailable.');
+             const isJson=r.headers.get('content-type')?.includes('application/json');
+             const j=isJson?await r.json():null;
+             setNotice(j?.message||j?.error||`Call request failed (HTTP ${r.status}).`);
              if(r.ok){setCallPhone('');refresh();}
-           }catch{setNotice('Could not reach Twilio call endpoint.')}
+           }catch(err){setNotice(err instanceof Error?`Could not reach call server: ${err.message}`:'Could not reach call server.')}
            finally{setCalling(false)}
          }}>
            <input type="tel" placeholder="10-digit SIM to call" value={callPhone} onChange={e=>setCallPhone(e.target.value)} style={{padding:'6px 10px',borderRadius:8,border:'1px solid #cbd5e1',width:165}}/>

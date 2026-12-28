@@ -413,6 +413,25 @@ class GeminiLiveTests(unittest.TestCase):
             self.assertIn('RBC count', conf_plain)
             self.assertIn('हिन्दी', conf_plain)
 
+    def test_synthesize_tts_and_audio_cache(self):
+        import base64
+        sample_wav = b'RIFF' + b'\x00' * 40
+        tts_resp = MagicMock(status_code=200)
+        tts_resp.json.return_value = {
+            'steps': [{'type': 'model_output', 'content': [
+                {'type': 'audio', 'data': base64.b64encode(sample_wav).decode('ascii')}
+            ]}]
+        }
+        with patch.object(gemini_live.requests, 'post', return_value=tts_resp) as mock_post:
+            wav = gemini_live.synthesize_tts('Hello from CarePlus Hospital.')
+        self.assertEqual(wav, sample_wav)
+        sent_body = mock_post.call_args.kwargs['json']
+        self.assertEqual(sent_body['model'], 'gemini-3.8-flash-lite-tts')
+        self.assertEqual(sent_body['response_format'], {'type': 'audio'})
+        cid = gemini_live.cache_audio(wav)
+        self.assertEqual(gemini_live.get_audio(cid), sample_wav)
+        self.assertIsNone(gemini_live.get_audio('missing-id'))
+
 
 if __name__ == '__main__':
     unittest.main()
