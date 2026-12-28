@@ -443,6 +443,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
     if not demo:
         result.pop('otp', None)
     ref = result.get('booking')
+    notify_email = result.pop('_notifyEmail', None)
     # Preserve booking identity in the existing payment ownership table. Do not
     # trigger optional email/SMS automatically from desk.record here.
     if ref:
@@ -452,6 +453,10 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
             checkout.prepare(c, desk.token(sid), ref, active, result)
             return active
         active = care.transact(prepare_payment)
+        if notify_email:
+            with care.connect() as c:
+                c.update('desk_payments', {'notify_email': notify_email},
+                         {'reference': ref, 'token': desk.token(sid)})
         if active and mailbox:
             import reminders
             reminders.subscribe(mailbox, ref)
@@ -459,7 +464,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
             result['state'] = active.get('status', 'Confirmed')
             result['reply'] += (' Payment is unpaid.' if lang == 'en' else ' भुगतान अभी बाकी है।')
             if result.get('deposit') and result.get('razorpay'):
-                offered = payment_email.offer(desk.token(sid), ref, result['deposit'], lang)
+                offered = payment_email.offer(desk.token(sid), ref, result['deposit'], lang, email=notify_email)
                 result.update(step=offered['step'], service='Payment',
                               reply=result['reply'] + ' ' + offered['reply'])
             else:

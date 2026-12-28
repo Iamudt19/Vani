@@ -276,7 +276,12 @@ def turn(sid,question,previous,lang='en',*,readonly=False,public=False,draft_loa
         clean=language.normalize(question,step)
     elif lang!='en' and step in ('age','mobile','otp') and not info:
         clean=language.normalize(question,step)
-    r=process_turn(sid,clean,previous,lang,info,readonly=readonly or public,public=public,slots=slots)
+    # Deterministic extraction sees the untouched transcript (especially email
+    # punctuation); NLU slots can add fields but must not erase explicit ones.
+    if not isinstance(slots,dict):slots={}
+    detected=_extract_bed_slots(question)
+    detected.update({k:v for k,v in slots.items() if v not in (None,'')})
+    r=process_turn(sid,clean,previous,lang,info,readonly=readonly or public,public=public,slots=detected)
     if r.pop('localized',False):
         r['detour']=True
         return r
@@ -376,6 +381,8 @@ def _extract_bed_slots(q, hinted=None):
     arr=parse_arrival(q)
     if arr is None and re.search(r'\b(now|immediately|right now|as soon as possible)\b',q):
         arr=stamp()
+    if arr is None and re.search(r'\btoday\b',q) and not re.search(r'\b(?:at\s+\d|\d{1,2}:\d{2})\b',q):
+        arr=stamp()
     if arr is None and isinstance(hinted.get('arrival'),str) and hinted['arrival'].strip():
         arr=parse_arrival(hinted['arrival'].strip().lower())
     if arr is not None:
@@ -415,6 +422,28 @@ def _extract_bed_slots(q, hinted=None):
         digits=re.sub(r'\D','',mm[1])
         if re.fullmatch(r'[6-9]\d{9}',digits):
             out['mobile']=digits
+    # Compact caller answers commonly start with "Udit age 22 ...".
+    if 'name' not in out:
+        compact=re.match(r"\s*([a-z\u0900-\u097f][a-z\u0900-\u097f '-]{1,48}?)\s+(?=(?:age|aged|mobile|phone|email|number)\b)",q,re.I)
+        if compact:
+            name=compact.group(1).strip(" '-")
+            if name.lower() not in ('my','patient','the patient'):
+                out['name']=name.title()
+    try:
+        import payment_email
+        marker=re.search(r"\b(?:my\s+)?e-?mail(?:\s+address)?(?:\s+is)?\s+(.+)$",q,re.I)
+        email=payment_email.address(marker.group(1) if marker else q)
+    except Exception:
+        email=None
+    if email:
+        out['email']=email
+    elif isinstance(hinted.get('email'),str):
+        try:
+            import payment_email
+            email=payment_email.address(hinted['email'])
+        except Exception:
+            email=None
+        if email:out['email']=email
     return out
 
 
@@ -519,6 +548,8 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
                 d['age']=extracted['age']
             if not d.get('mobile') and extracted.get('mobile'):
                 d['mobile']=extracted['mobile']
+            if not d.get('email') and extracted.get('email'):
+                d['email']=extracted['email']
             # Show bed availability (no counts) when kind is still missing
             if not d.get('kind'):
                 avail,full=_available_summary(c)
@@ -529,7 +560,7 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
                 else:
                     notes.append(f"{', '.join(avail)} beds are available.")
             # If any required detail is missing, ask for ALL missing ones in 1 hop!
-            for field,target in (('kind','type'),('arrival','arrival'),('days','days'),('name','name'),('age','age')):
+            for field,target in (('kind','type'),('arrival','arrival'),('days','days'),('name','name'),('age','age'),('mobile','mobile')):
                 if d.get(field) is None:
                     d['step']=target
                     return ask((' '.join(notes)+' ') if notes else '',grouped=True)
@@ -640,5 +671,5 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
         if not ok:return result('Your hold expired. Please start again.')
         if delivery.real(c,sid):
             c.insert('sms_bookings', {'reference': d['id']}, ignore=True)
-        return result(f"{d['id']}. Bed {d['bed']} "+('reserved.' if status=='Reserved' else 'requested. Waiting for staff approval.'),booking=d['id'])
+        return result(f"{d['id']}. Bed {d['bed']} "+('reserved.' if status=='Reserved' else 'requested. Waiting for staff approval.'),booking=d['id'],_notifyEmail=d.get('email'))
     return ask()

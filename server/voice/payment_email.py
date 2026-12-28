@@ -131,9 +131,13 @@ def clear(owner):
     with lock:pending.pop(owner,None)
 
 
-def offer(owner,ref,amount,lang):
+def offer(owner,ref,amount,lang,email=None):
+    email=address(email or '')
     with lock:
-        pending[owner]=(ref,'',time.monotonic()+600)
+        pending[owner]=(ref,email or '',time.monotonic()+600)
+    if email:
+        return booking.result(confirm_prompt(email,lang)+' Say yes to send the payment link, or say pay at reception.',
+                              step='email-confirm',service='Payment',emailPreview=email)
     text=(f'You can pay a deposit of {amount} rupees through a link I’ll email you, or pay at reception. Which would you prefer?'
           if lang=='en' else f'आप ईमेल लिंक से {amount} रुपये एडवांस दे सकते हैं या रिसेप्शन पर भुगतान कर सकते हैं। आप क्या पसंद करेंगे?')
     if not configured():
