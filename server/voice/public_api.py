@@ -32,14 +32,28 @@ _prefetch_cache: dict[str, tuple[float, dict]] = {}
 _prefetch_lock = threading.Lock()
 
 
-def symptom_reply(draft=None):
-    result=booking.result("Sorry you're feeling unwell. Would you like help arranging care through reception or a doctor appointment?",symptom=True)
+def symptom_reply(draft=None, *, third_person=False):
+    msg = (
+        "I'm sorry to hear that. I cannot diagnose conditions or confirm specific specialist coverage for it here — "
+        "reception can help guide you to the right care. Would you like to speak with reception or arrange a general consultation?"
+        if third_person else
+        "I'm sorry to hear that. I cannot diagnose conditions or confirm specific specialist coverage for it here — "
+        "reception can help guide you to the right care. Would you like to speak with reception or book a general consultation?"
+    )
+    result=booking.result(msg,symptom=True)
     if draft:
         state=json.loads(draft[0])
         result.update(step=state.get('step',''),service=state.get('service','Bed'))
         if state.get('expires'):
             result['holdUntil']=state['expires']
     return result
+
+
+_EXPLICIT_BOOKING_RE = re.compile(
+    r'\b(?:book|reserve|schedule|arrange|want|need)\b.{0,30}\b(?:bed|room|icu|ward|ambulance|lab|test|scan|mri|x-?ray|appointment)\b',
+    re.I,
+)
+_THIRD_PERSON_RE = re.compile(r'\b(?:friend|brother|sister|father|dad|mother|mom|wife|husband|son|daughter|parent|patient|relative|someone|him|her)\b', re.I)
 
 
 def contextual_reply(sid, question, previous='', draft=None, connection=None):
@@ -60,8 +74,9 @@ def contextual_reply(sid, question, previous='', draft=None, connection=None):
                 navigation.update(step=state.get('step', ''), service=state.get('service', 'Bed'))
             return navigation
     if (conversation_context.reports_symptom(question)
-            and not desk.checker.check_sync(question).matched):
-        return symptom_reply(draft)
+            and not desk.checker.check_sync(question).matched
+            and not _EXPLICIT_BOOKING_RE.search(question)):
+        return symptom_reply(draft, third_person=bool(_THIRD_PERSON_RE.search(question)))
     clean = ' '.join(question.casefold().split()).strip(' .!?')
     if not draft and (clean in ('hello','hi','hey','namaste','नमस्ते') or
             re.fullmatch(r"(?:hey|hi|hello|namaste)?[,\s]*(?:my name is|i am|i'm|this is)\s+[a-z]{2,25}(?:\s+[a-z]{2,25})?", clean)):
@@ -102,10 +117,12 @@ def contextual_reply(sid, question, previous='', draft=None, connection=None):
                               'Do not wait for registration, an appointment or a callback. '
                               'I cannot diagnose, provide emergency treatment or dispatch help.', safety=True)
     if intent == 'symptom':
+        if _EXPLICIT_BOOKING_RE.search(question):
+            return None
         navigation = doctor_navigation.answer(understood['normalized_query'], connection, sid)
         if navigation:
             return navigation
-        return symptom_reply(draft)
+        return symptom_reply(draft, third_person=bool(_THIRD_PERSON_RE.search(question)))
     if intent == 'info':
         navigation = doctor_navigation.answer(understood['normalized_query'], connection, sid)
         if navigation:
