@@ -10,7 +10,63 @@ import language
 import services
 
 _selected = OrderedDict()
+_offers = OrderedDict()
 _lock = threading.Lock()
+
+
+def _offer(sid, phase=None, slot=None):
+    if not sid:
+        return None
+    with _lock:
+        if phase == 'clear':
+            _offers.pop(sid, None)
+            return None
+        if phase:
+            _offers[sid] = (time.monotonic() + 1800, phase, slot)
+            _offers.move_to_end(sid)
+            while len(_offers) > 2048:
+                _offers.popitem(last=False)
+        entry = _offers.get(sid)
+        if entry and entry[0] > time.monotonic():
+            return entry[1:]
+        _offers.pop(sid, None)
+        return None
+
+
+def followup(sid, question, connection, lang='en'):
+    """Resolve short replies to the last single-doctor offer without an NLU call."""
+    offer = _offer(sid)
+    selected = _selection(sid)
+    if not offer or not selected:
+        return None
+    q = language.normalize(question, '').casefold().strip(' .!?')
+    yes = q in ('yes', 'yes please', 'yeah', 'yep', 'okay', 'ok', 'sure', 'go ahead', 'हाँ', 'हां')
+    details = bool(re.fullmatch(r'(?:yes[ ,.]*)?(?:please )?(?:tell me |show me |i (?:would like|want) )?(?:the )?(?:timings?|fees?|both|another time|another slot|a different time|next available)(?: please)?', q))
+    another = bool(re.search(r'\b(another|different|next available)\b', q) and re.search(r'\b(time|slot|available)\b', q))
+    book = bool(re.fullmatch(r'(?:yes[ ,.]*)?(?:please )?(?:book|reserve|schedule)(?: it| him| her| this| the appointment)?(?: please)?', q))
+    phase, last = offer
+    if not (yes or details or another or book):
+        return None
+    doc = connection.select('doctors', None, {'id': selected}).fetchone()
+    if not doc:
+        _offer(sid, 'clear')
+        return None
+    if (yes and phase == 'book') or book:
+        _offer(sid, 'clear')
+        when = services.local(last).strftime('%Y-%m-%d %H:%M') if last and phase == 'book' else ''
+        return f'book doctor {doc[1]} {when}'.strip()
+    after = int(care.now().timestamp())
+    if another and last:
+        after = max(after, last)
+    slot = services.next_slot(connection, dict(service='Doctor', resource=doc[0]), after)
+    _offer(sid, 'book' if slot else 'details', slot)
+    if lang != 'en':
+        text = f'Dr {doc[1]} की फीस {doc[6]} रुपये है। '
+        text += (f'अगला खाली समय {services.when(slot)} है। क्या आप बुक करना चाहेंगे?' if slot else 'अभी कोई खाली समय नहीं मिला।')
+    else:
+        text = f'Dr {doc[1]}’s consultation fee is {doc[6]} rupees. '
+        text += (f'Next opening is {services.when(slot)}. Would you like to book it?' if slot else 'No opening was found in the next 15 days.')
+    return booking.result(text, topic='doctors')
 
 
 def _selection(sid, doctor=None, *, clear=False):
@@ -141,6 +197,7 @@ def answer(question, connection=None, sid=''):
         slot = _opening(connection, named, normalized)
         if slot:
             _selection(sid, named[0])
+            _offer(sid, 'book', slot)
         else:
             _selection(sid, clear=True)
         text = ((f'डॉक्टर {named[1]} उपलब्ध हैं। क्या आप अपॉइंटमेंट बुक करना चाहते हैं?' if hi
@@ -158,9 +215,10 @@ def answer(question, connection=None, sid=''):
     if matches:
         if len(matches) == 1:
             _selection(sid, matches[0][0])
+            _offer(sid, 'details')
         names = ', '.join(f'Dr {d[1]} ({d[2]})' for d in matches)
         text = (f'{label} के लिए हमारी डॉक्टर सूची में {names} हैं। क्या आप समय या फीस जानना चाहते हैं?'
-                if hi else f'Our directory lists {names} for {label}. Would you like timings or consultation fees?')
+                if hi else f'Our directory lists {names}. Would you like timings or consultation fees?')
     else:
         general = [d for d in docs if re.search(r'general physician|general medicine', d[2], re.I)]
         text = (f'हमारी डॉक्टर सूची में {label} विशेषज्ञ उपलब्ध नहीं है।' if hi

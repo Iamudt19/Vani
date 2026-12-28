@@ -54,6 +54,12 @@ def contextual_reply(sid, question, previous='', draft=None, connection=None):
     if (conversation_context.reports_symptom(question)
             and not desk.checker.check_sync(question).matched):
         return symptom_reply(draft)
+    clean = ' '.join(question.casefold().split()).strip(' .!?')
+    # These turns already have a deterministic booking handler. Avoid a
+    # synchronous provider request before that handler can run.
+    if (re.fullmatch(r"(?:i (?:want|need|would like) to |please )?(?:book|schedule|reserve) (?:an? |my )?appointment", clean)
+            or (draft and clean in ('yes', 'yes please', 'yeah', 'okay', 'ok', 'sure'))):
+        return None
     if draft:
         state = json.loads(draft[0])
         if state.get('step') == 'arrival':
@@ -372,6 +378,26 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
     with care.connect(readonly=True) as c:
         draft = c.select('booking_calls', ['state'], {'session': sid, 'expires': {'$gt': booking.stamp()}}).fetchone()
         doctor_booking = None
+        draft_step = json.loads(draft[0]).get('step') if draft else None
+        if not draft or draft_step == 'doctor':
+            follow = doctor_navigation.followup(sid, question, c, lang)
+            if isinstance(follow, dict):
+                return follow
+            if isinstance(follow, str):
+                question = normalized = follow
+                clean = follow.casefold()
+                if draft:
+                    doctor_booking = follow
+        small_talk = re.fullmatch(r"(?:i(?:'m| am) (?:having|drinking) (?:a |some )?(?:coffee|tea)|"
+                                  r"(?:uh|um|hmm|yeah|yep))", clean)
+        if small_talk and not (clean in ('yeah', 'yep') and not draft):
+            state = json.loads(draft[0]) if draft else {}
+            text = ('Would you like to continue your appointment request?' if lang == 'en' else
+                    'क्या आप अपॉइंटमेंट का अनुरोध जारी रखना चाहेंगे?')
+            if state.get('prompt') and state.get('step') == 'doctor':
+                text = ('Take your time. Which doctor or specialty would you like?' if lang == 'en' else
+                        'कोई बात नहीं। किस डॉक्टर या विशेषज्ञ से मिलना है?')
+            return booking.result(text, **({'step':state['step'], 'service':state.get('service','Doctor')} if state else {}))
         if not draft and not desk.checker.check_sync(question).matched:
             doctor_booking = doctor_navigation.booking_query(sid, question, c)
             if doctor_booking:
@@ -547,7 +573,11 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
         ))
         or (draft and result and result.get('step') == json.loads(draft[0]).get('step'))
     )
-    if needs_nlu:
+    predictable = bool(re.fullmatch(
+        r"(?:i (?:want|need|would like) to |please )?(?:book|schedule|reserve) (?:an? |my )?appointment|"
+        r"yes(?: please)?|yeah|yep|okay|ok|sure|(?:yes[ .,!]+)?i would like (?:another time|a different time|the timings|the fees)",
+        ' '.join(question.casefold().split()).strip(' .!?')))
+    if needs_nlu and not predictable:
         import gemini_router
         if gemini_router.configured():
             d_obj = json.loads(draft[0]) if draft else {}

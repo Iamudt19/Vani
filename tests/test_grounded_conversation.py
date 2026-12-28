@@ -186,6 +186,35 @@ class GroundedConversationTests(unittest.TestCase):
         self.assertIn('arranging care', result['reply'])
         self.assertNotIn('payment', result['reply'])
 
+    def test_short_doctor_followups_do_not_call_provider(self):
+        with patch('gemini_router.route_intent', side_effect=AssertionError('Unexpected provider call')):
+            first = public_api._answer('followup', 'I have cough and cold. Which doctor should I go with?')
+            self.assertIn('Singh', first['reply'])
+            details = public_api._answer('followup', 'Yes.')
+            self.assertIn('500', details['reply'])
+            self.assertIn('Next opening', details['reply'])
+            another = public_api._answer('followup', 'Yes. I would like another time, please.')
+            self.assertIn('Next opening', another['reply'])
+            self.assertNotEqual(details['reply'], another['reply'])
+            booking_reply = public_api._answer('followup', 'Yes')
+            self.assertEqual(booking_reply.get('service'), 'Doctor')
+            self.assertEqual(booking_reply.get('step'), 'name')
+
+    def test_simple_booking_and_small_talk_do_not_call_provider(self):
+        with patch('gemini_router.route_intent', side_effect=AssertionError('Unexpected provider call')):
+            result = public_api._answer('quick', 'I want to book a appointment.')
+            self.assertIn('doctor', result['reply'].lower())
+            result = public_api._answer('quick', "I'm having coffee.")
+            self.assertIn('doctor', result['reply'].lower())
+            public_api._answer('quick', 'I have cough and cold. Which doctor should I go with?')
+            result = public_api._answer('quick', 'Yes.')
+            self.assertIn('500', result['reply'])
+            result = public_api._answer('quick', 'Yes. I would like to another time, please.')
+            self.assertIn('Next opening', result['reply'])
+            result = public_api._answer('quick', 'Yeah.')
+            self.assertEqual(result.get('service'), 'Doctor')
+            self.assertEqual(result.get('step'), 'name')
+
     def test_doctor_navigation_without_provider(self):
         with patch('gemini_router.configured', return_value=False):
             for question in ('Which doctor should I see for stomach pain?',
