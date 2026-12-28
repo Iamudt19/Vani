@@ -34,6 +34,19 @@ _LOCK = threading.Lock()
 _VOICE_SESSIONS: dict[str, dict] = {}
 _ephemeral_secret = secrets.token_bytes(32)
 
+
+def setup_sqlite():
+    """Add the form table to local SQLite databases, including older installs."""
+    import storage
+    if storage.backend() != 'sqlite':
+        return
+    with care.connect() as c:
+        c.execute('''CREATE TABLE IF NOT EXISTS booking_forms (
+            id TEXT PRIMARY KEY, token TEXT NOT NULL, service TEXT NOT NULL,
+            email TEXT NOT NULL, payload TEXT, reference TEXT, state TEXT NOT NULL,
+            created INTEGER NOT NULL, expires INTEGER NOT NULL
+        )''')
+
 _REQ_RE = re.compile(r'\b(?:req|r\s*e\s*q)\s*-?\s*((?:\d\s*){4,5})\b', re.I)
 _REF_RE = re.compile(r'\b(van|trip|lab|a)\s*-?\s*(\d[\d\s]{0,6})', re.I)
 _BOOK_TRIGGER = re.compile(
@@ -518,6 +531,38 @@ def load_form(token: str) -> dict:
         'availableBedTypes': avail_types, 'fullBedTypes': full_types,
         'doctors': doctors, 'labTests': lab_tests,
     }
+
+
+def public_options() -> dict:
+    """Public catalogue only. No existing form, patient or email is read."""
+    with care.connect(readonly=True) as c:
+        available, full = booking._available_summary(c)
+        doctors = [{'id': r[0], 'name': f'Dr. {r[1]}', 'specialty': r[2], 'fee': r[6]}
+                   for r in c.select('doctors', order=[('id', 1)])]
+        fees = dict(c.select('services', ['name', 'rupees']))
+        tests = [{'name': name, 'department': dept, 'fee': fees.get(name, 0)}
+                 for name, (dept, _) in labs.TESTS.items()]
+    return dict(ok=True, availableBedTypes=available, fullBedTypes=full, doctors=doctors, labTests=tests)
+
+
+def start_public_form(service: str, email: str, consent: bool) -> dict:
+    """Create a new private form capability for a direct web booking."""
+    if service not in ('Bed', 'Doctor', 'Lab', 'Ambulance'):
+        raise ValueError('Choose a valid service.')
+    email = str(email or '').strip()
+    if len(email) > 254 or not re.fullmatch(r'[A-Za-z0-9.!#$%&\'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}', email):
+        raise ValueError('Enter a valid email address.')
+    if consent is not True:
+        raise ValueError('Please confirm consent to receive booking instructions by email.')
+    now = int(time.time())
+    expires = now + FORM_TTL
+    def save(c):
+        req_id = _new_req_id(c)
+        token = issue_token(req_id, expires)
+        c.insert('booking_forms', dict(id=req_id, token=token, service=service, email=email,
+                 payload='{}', reference=None, state='Open', created=now, expires=expires))
+        return dict(ok=True, token=token)
+    return care.transact(save, guards=[])
 
 
 def _parse_local_dt(value: str) -> int:

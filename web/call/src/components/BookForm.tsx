@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 type DoctorOpt = { id: string; name: string; specialty: string; fee: number };
 type LabOpt = { name: string; department: string; fee: number };
@@ -20,11 +20,10 @@ type FormDataResp = {
 const ALL_BEDS = ["General", "Private", "ICU", "Emergency"];
 
 function defaultFutureLocal() {
-  const d = new Date(Date.now() + 2 * 3600 * 1000);
-  d.setMinutes(d.getMinutes() < 30 ? 30 : 0, 0, 0);
-  if (d.getMinutes() === 0) d.setHours(d.getHours() + 1);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const halfHour = 30 * 60 * 1000;
+  const istOffset = 330 * 60 * 1000;
+  const time = Math.ceil((Date.now() + 2 * 3600 * 1000 + istOffset) / halfHour) * halfHour;
+  return new Date(time).toISOString().slice(0, 16);
 }
 
 export function BookForm() {
@@ -46,17 +45,15 @@ export function BookForm() {
   const [pickup, setPickup] = useState("");
   const [destination, setDestination] = useState("");
   const [consent, setConsent] = useState(false);
+  const [email, setEmail] = useState("");
+  const directForm = useRef<{ key: string; token: string } | null>(null);
 
   useEffect(() => {
-    if (!token) {
-      setInfo({ ok: false, error: "Missing booking form link token." });
-      setLoading(false);
-      return;
-    }
     void (async () => {
       try {
-        const r = await fetch(`/api/booking-form?token=${encodeURIComponent(token)}`, { cache: "no-store" });
+        const r = await fetch(token ? `/api/booking-form?token=${encodeURIComponent(token)}` : '/api/public-booking/options', { cache: "no-store" });
         const j: FormDataResp = await r.json();
+        if (!token && j.ok) j.service = 'Doctor';
         setInfo(j);
         if (j.ok) {
           if (j.prefill?.name) setName(j.prefill.name);
@@ -92,8 +89,20 @@ export function BookForm() {
     setError("");
     setBusy(true);
     try {
+      let submitToken = token;
+      if (!submitToken) {
+        const key = `${info.service}:${email.trim().toLowerCase()}`;
+        if (directForm.current?.key !== key) {
+          const start = await fetch('/api/public-booking/start', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ service: info.service, email: email.trim(), consent }) });
+          const result = await start.json();
+          if (!start.ok || !result.ok) { setError(result.error || 'Could not start booking.'); return; }
+          directForm.current = { key, token: result.token };
+        }
+        submitToken = directForm.current!.token;
+      }
       const payload = {
-        token,
+        token: submitToken,
         name: name.trim(),
         mobile: mobile.trim(),
         age: info.service === "Bed" ? Number(age) : undefined,
@@ -165,9 +174,14 @@ export function BookForm() {
 
         {!loading && info?.ok && !done && (
           <form onSubmit={onSubmit} style={{ display: "grid", gap: 12 }}>
-            <div style={{ fontSize: 13, color: "#475569", background: "#f8fafc", padding: "8px 12px", borderRadius: 10 }}>
+            {!token ? <label style={{ display: 'grid', gap: 4, fontSize: 13, fontWeight: 600 }}>
+              Service
+              <select style={fieldStyle} value={info.service} onChange={e => setInfo({ ...info, service: e.target.value as FormDataResp['service'] })}>
+                {(['Doctor','Bed','Lab','Ambulance'] as const).map(s => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </label> : <div style={{ fontSize: 13, color: "#475569", background: "#f8fafc", padding: "8px 12px", borderRadius: 10 }}>
               Service: <strong>{info.service}</strong> · Payment link will be sent to <strong>{info.emailMasked}</strong>
-            </div>
+            </div>}
 
             {info.service === "Bed" && (
               <>
@@ -252,9 +266,14 @@ export function BookForm() {
               <input required type="tel" pattern="[6-9][0-9]{9}" maxLength={10} value={mobile} onChange={(e) => setMobile(e.target.value.replace(/\D/g, "").slice(0, 10))} placeholder="9876543210" style={fieldStyle} />
             </label>
 
+            {!token && <label style={{ display: 'grid', gap: 4, fontSize: 13, fontWeight: 600 }}>
+              Email for booking and payment instructions
+              <input type="email" required maxLength={254} value={email} onChange={e => setEmail(e.target.value)} style={fieldStyle}/>
+            </label>}
+
             <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, color: "#334155" }}>
               <input type="checkbox" required checked={consent} onChange={(e) => setConsent(e.target.checked)} style={{ marginTop: 2 }} />
-              <span>I agree to receive my booking reference ID, online payment link, and confirmation details on this email.</span>
+              <span>I agree to receive my booking reference ID, online payment link, and confirmation details by email.</span>
             </label>
 
             {error && (

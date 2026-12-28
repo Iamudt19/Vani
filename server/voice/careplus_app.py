@@ -23,6 +23,8 @@ if public and storage.backend() == 'mongodb':
         raise RuntimeError('Run scripts/upgrade_runtime.py before enabling public bookings.')
 elif os.getenv('VANI_SKIP_STARTUP_SETUP') != '1':
     care.setup(); booking.setup(); desk.setup()
+    import booking_forms
+    booking_forms.setup_sqlite()
 runtime = SpeechRuntime(root, public=public)
 _response_cache = {}
 _cache_lock = threading.Lock()
@@ -321,6 +323,17 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/public-dashboard':
             import public_dashboard
             return self.payload(cached_json('public-dashboard',15,public_dashboard.snapshot))
+        if path=='/api/public-booking/options':
+            import booking_forms
+            if public and public_api.workflow()!='booking':
+                return self.payload({'ok':False,'error':'Online booking is currently unavailable.'},503)
+            return self.payload(cached_json('public-booking-options',15,booking_forms.public_options))
+        if path=='/api/booking-form':
+            from urllib.parse import parse_qs
+            import booking_forms
+            tok_q=(parse_qs(self.path.split('?',1)[1] if '?' in self.path else '').get('token') or [''])[0].strip()
+            res=booking_forms.load_form(tok_q)
+            return self.payload(res,200 if res.get('ok') else 400)
         if path=='/api/qr':
             # The public dialer URL contains no patient or session information.
             import checkin
@@ -370,12 +383,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload(cached_json('evals',30,load_evals))
             except (OSError,ValueError):
                 return self.payload({'available':False,'outcomes':[],'live_reviews':[]},500)
-        if path=='/api/booking-form':
-            from urllib.parse import parse_qs
-            import booking_forms
-            tok_q=(parse_qs(self.path.split('?',1)[1] if '?' in self.path else '').get('token') or [''])[0].strip()
-            res=booking_forms.load_form(tok_q)
-            return self.payload(res,200 if res.get('ok') else 400)
         if path=='/api/checkin/qr':
             from urllib.parse import parse_qs
             import checkin
@@ -542,7 +549,7 @@ class Handler(BaseHTTPRequestHandler):
         webhook=self.path=='/api/razorpay/webhook'
         patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/prefetch','/api/voice','/api/transcribe',
                         '/api/create-order','/api/verify-payment','/api/payment-status','/api/payment',
-                        '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token','/api/checkin','/api/booking-form/submit')
+                          '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token','/api/checkin','/api/booking-form/submit','/api/public-booking/start')
         staff=public_api.admin(self.headers) if public else True
         if public and not webhook and self.path not in patient_routes and not staff:
             return self.payload({'error':'Staff authorization required.'},403)
@@ -571,6 +578,25 @@ class Handler(BaseHTTPRequestHandler):
                 if not public_api.permit('new:'+self.client_address[0],count=30,seconds=60):
                     return self.payload({'error':'Too many sessions. Please wait.'},429)
                 return self.payload(public_api.new_session(data.get('mailbox')))
+            if self.path in ('/api/public-booking/start','/api/booking-form/submit'):
+                import booking_forms
+                if public and public_api.workflow()!='booking':
+                    return self.payload({'ok':False,'error':'Online booking is currently unavailable.'},503)
+                if not (public_api.permit('booking-form:'+self.client_address[0],count=30,seconds=600)
+                        and public_api.permit('booking-form-global',count=200,seconds=600)):
+                    return self.payload({'ok':False,'error':'Too many booking requests. Please try later.'},429)
+                try:
+                    if self.path=='/api/public-booking/start':
+                        import hashlib
+                        target=hashlib.sha256(str(data.get('email') or '').strip().lower().encode()).hexdigest()
+                        if not public_api.permit('booking-email:'+target,count=5,seconds=600):
+                            return self.payload({'ok':False,'error':'Please wait before starting another booking.'},429)
+                        return self.payload(booking_forms.start_public_form(data.get('service'),data.get('email'),data.get('consent')))
+                    result=booking_forms.submit_form(data.get('token',''),data)
+                    clear_cache('/api/desk','/api/records','queue_count')
+                    return self.payload(result)
+                except ValueError as exc:
+                    return self.payload({'ok':False,'error':str(exc)},400)
             sid=data.get('session','')
             if not isinstance(sid,str) or len(sid)>80:return self.send_error(400)
             production=public and public_api.workflow()=='booking'
@@ -750,14 +776,6 @@ class Handler(BaseHTTPRequestHandler):
                 lang=data.get('lang','en')
                 if lang not in language.SUPPORTED:lang='en'
                 return self.payload(public_api.prefetch(q,lang))
-            if self.path=='/api/booking-form/submit':
-                import booking_forms
-                try:
-                    res=booking_forms.submit_form(data.get('token',''),data)
-                    clear_cache('/api/desk','/api/records','queue_count')
-                    return self.payload(res)
-                except ValueError as exc:
-                    return self.payload({'ok':False,'error':str(exc)},400)
             if self.path=='/api/whisper':
                 import whisper
                 sess_prefix=str(data.get('session') or '').strip()

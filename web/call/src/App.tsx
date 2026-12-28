@@ -122,6 +122,7 @@ export function App() {
           </p>
         </div>
         <div className="mode-toggle workspace" aria-label="Workspace">
+           <a className="btn-pill" href="/book">Book a visit</a>
            {[["call",isLive?"Voice Call · Live":"Voice Call"],["live","Live Calls"],["console","Console ("+pending+")"],["reception","Reception"],["review","Quality"],["","Database"],["architecture","Architecture"]].map(([key,title])=>
              <button key={key} className={"btn-pill "+(key==="architecture"?"arch-tab ":"")+(tab===key?"active":"")} aria-pressed={tab===key} onClick={()=>navigate(key)}>{title}</button>)}
         </div>

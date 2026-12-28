@@ -2,6 +2,14 @@
   "installCommand": "npm install",
   "rewrites": [
     {
+      "source": "/api/public-booking/options",
+      "destination": "https://vani-rfih.onrender.com/api/public-booking/options"
+    },
+    {
+      "source": "/api/public-booking/start",
+      "destination": "https://vani-rfih.onrender.com/api/public-booking/start"
+    },
+    {
       "source": "/staff",
       "destination": "/index.html"
     },
