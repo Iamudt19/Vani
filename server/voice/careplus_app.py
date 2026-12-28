@@ -517,6 +517,7 @@ class Handler(BaseHTTPRequestHandler):
                     threading.Thread(target=_bye_twilio,daemon=True).start()
                     twiml='<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="Polly.Aditi" language="en-IN"><prosody rate="fast">Thank you for calling CarePlus Hospital. Goodbye.</prosody></Say><Hangup/></Response>'
                     return self.send(twiml.encode('utf-8'),'text/xml; charset=utf-8')
+                req_t0=time.monotonic()
                 if not user_text:
                     def _start_twilio(s=sid):
                         try:
@@ -528,7 +529,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     import gemini_live
                     t0=time.monotonic()
-                    result=(gemini_live.converse_turn(sid,user_text,'en')
+                    result=(gemini_live.converse_turn(sid,user_text,'en',timeout=5.0)
                             if gemini_live.configured()
                             else public_api.answer(sid,user_text,'','en',async_otp=True)) or {}
                     elapsed_ms=int((time.monotonic()-t0)*1000)
@@ -541,10 +542,12 @@ class Handler(BaseHTTPRequestHandler):
                 import gemini_live
                 safe_reply=escape(reply)
                 # Use Vani's real HD voice (gemini-3.8-flash-lite-tts) via Twilio <Play>,
-                # falling back gracefully to Polly.Aditi only if synthesis is unavailable.
+                # falling back gracefully to Polly.Aditi when synthesis fails or would
+                # breach Twilio's 15-second HTTP webhook timeout.
                 def _say_or_play(text_to_speak: str, xml_text: str) -> str:
-                    if gemini_live.configured():
-                        wav = gemini_live.synthesize_tts(text_to_speak)
+                    budget = 10.5 - (time.monotonic() - req_t0)
+                    if gemini_live.configured() and budget >= 2.0:
+                        wav = gemini_live.synthesize_tts(text_to_speak, timeout=min(4.5, budget))
                         if wav:
                             cid = gemini_live.cache_audio(wav)
                             return f'<Play>{escape(base_url + "/api/twilio/audio?id=" + cid)}</Play>'
@@ -666,7 +669,9 @@ class Handler(BaseHTTPRequestHandler):
                         desk.call(sid,'start')
                     return self.payload(issued)
                 except Exception as exc:
-                    return self.payload({'error':str(exc) or 'Gemini Live session failed.'},502)
+                    msg=str(exc) or 'HD voice session failed.'
+                    status=429 if 'daily limit' in msg.lower() else 502
+                    return self.payload({'error':msg},status)
             if self.path=='/api/gemini/live-tool':
                 import gemini_live
                 name=str(data.get('name') or '').strip()
@@ -739,6 +744,7 @@ class Handler(BaseHTTPRequestHandler):
                         21608:'Twilio trial (error 21608): verify this mobile number under Verified Caller IDs in Twilio Console first.',
                         21219:'Twilio trial (error 21219): this destination number must be verified first.',
                         21408:'Twilio permission denied for this region (error 21408).',
+                        573003:'Twilio trial (error 573003): TWILIO_PHONE_NUMBER is not assigned to this verified recipient. Check the assigned From number in Twilio Console.',
                     }
                     if code in known:
                         return self.payload({'error':known[code]},400)

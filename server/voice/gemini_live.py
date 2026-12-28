@@ -345,9 +345,12 @@ def create_session(sid: str, lang: str = 'en') -> dict[str, Any]:
         },
     }
     resp = requests.post(f'{BASE_URL}/interactions', headers=headers, json=create_body, timeout=15)
+    if resp.status_code == 429:
+        logging.warning('Gemini Live rate limited HTTP 429: %s', resp.text[:200])
+        raise RuntimeError('HD voice daily limit reached (free tier: 20 sessions/day). Please switch to Standard mode or try again later.')
     if resp.status_code != 200:
         logging.warning('Gemini Live create failed HTTP %s: %s', resp.status_code, resp.text[:240])
-        raise RuntimeError(f'Gemini Live session creation failed (HTTP {resp.status_code}).')
+        raise RuntimeError(f'HD voice session creation failed (HTTP {resp.status_code}).')
     data = resp.json()
     interaction_id = data.get('id')
     if not interaction_id:
@@ -1101,7 +1104,7 @@ def converse_turn(sid: str, user_text: str, lang: str = 'en', *, timeout: float 
         turns = turns[-_MAX_CHAT_TURNS:]
 
     env_model = os.getenv('GEMINI_MODEL', '').strip()
-    models = [env_model] if env_model else list(CHAT_FALLBACK_MODELS)
+    models = ([env_model] + [m for m in CHAT_FALLBACK_MODELS if m != env_model]) if env_model else list(CHAT_FALLBACK_MODELS)
     sys_prompt = _system_instruction(lang)
     tools_payload = [{'functionDeclarations': _gc_function_declarations()}]
     merged_ui: dict[str, Any] = {}
@@ -1109,9 +1112,15 @@ def converse_turn(sid: str, user_text: str, lang: str = 'en', *, timeout: float 
 
     try:
         work_turns = list(turns)
+        deadline = time.monotonic() + max(timeout * 1.5, 7.5)
         for _hop in range(3):
+            if time.monotonic() >= deadline:
+                break
             resp = None
             for model in models:
+                rem = deadline - time.monotonic()
+                if rem < 0.8:
+                    break
                 used_model = model
                 url = f'{BASE_URL}/models/{model}:generateContent'
                 body = {
@@ -1124,11 +1133,13 @@ def converse_turn(sid: str, user_text: str, lang: str = 'en', *, timeout: float 
                         'thinkingConfig': {'thinkingBudget': 0},
                     },
                 }
-                resp = requests.post(url, params={'key': key}, json=body, timeout=timeout)
+                req_timeout = min(timeout, max(1.0, rem))
+                resp = requests.post(url, params={'key': key}, json=body, timeout=req_timeout)
                 if resp.status_code == 400:
                     body['generationConfig'].pop('thinkingConfig', None)
-                    resp = requests.post(url, params={'key': key}, json=body, timeout=timeout)
-                if resp.status_code == 404:
+                    resp = requests.post(url, params={'key': key}, json=body, timeout=req_timeout)
+                if resp.status_code in (404, 429, 503):
+                    logging.warning('converse_turn HTTP %s (%s), trying fallback model', resp.status_code, used_model)
                     continue
                 break
             if resp is None or resp.status_code != 200:
