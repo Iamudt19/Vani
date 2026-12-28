@@ -216,6 +216,8 @@ def send_job(job):
                     'This link expires. Your booking is awaiting verified online payment.\n')
             if p.get('mode', 'test') != 'live':
                 body += 'TEST MODE: no real money is collected.\n'
+            if owner.startswith('form-REQ-'):
+                body += f"Form reference: {owner[5:]}\nScheduled: {booking.display(active['original'])} IST\nPay before: {booking.display(p['hold_until'])} IST\n"
             to = destination
         elif event == 'booking_confirmation':
             if (not active or p['state'] != 'Pending' or p.get('booking_state') != 'pay_at_counter'
@@ -317,6 +319,13 @@ def send_job(job):
             care.transact(lambda c: c.update('desk_payments', {event: 'failed'},
                           {'reference': ref, 'token': owner}), guards=[])
         raise
+    if event=='payment_link' and owner.startswith('form-REQ-') and data['channel']=='Email':
+        try:
+            care.transact(lambda c:c.update('booking_forms',{'state':'Link emailed'},
+                          {'id':owner[5:],'reference':ref}),guards=[])
+        except Exception:
+            import logging
+            logging.warning('Payment email accepted but form status update failed')
     if event in ('receipt', 'feedback'):
         care.transact(lambda c: c.update('desk_payments', {event: 'sent'},
                       {'reference': ref, 'token': owner}), guards=[])

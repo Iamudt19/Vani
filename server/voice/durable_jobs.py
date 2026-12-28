@@ -146,6 +146,9 @@ def run_once(*, max_jobs=50):
         try:
             execute(job)
         except Exception as error:
+            if job['kind'] in ('create_email_link','notification'):
+                import logging
+                logging.warning('Delivery failed job=%s attempt=%s cause=%s',job['kind'],job['attempts'],type(error).__name__)
             finish(job, error)
         else:
             finish(job)

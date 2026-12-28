@@ -222,6 +222,7 @@ def quantity(q,field):
         q=q.replace('years-old','years old').replace('year-old','year old')
         q=re.sub(r"^(?:(?:i am|i'm|im|he is|she is|the patient is|patient is)|(?:my |his |her |the patient's |patient's )?age(?: is)?)\s+",'',q)
         q=re.sub(r'(?:\s+|-)(?:years?|yrs?)(?: old)?$','',q)
+        if re.search(r'[-−]\s*\d|\d[.]\d',q):return None
         nums=re.findall(r'\b(\d{1,3})\b',q)
         if nums and len(set(nums))==1:
             return int(nums[0])

@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from "react";
 
-type DoctorOpt = { id: string; name: string; specialty: string; fee: number };
+type DoctorOpt = { id: string; name: string; specialty: string; slots?: string[]; fee: number };
 type LabOpt = { name: string; department: string; fee: number };
 type FormDataResp = {
   ok: boolean;
   error?: string;
+  message?: string;
   id?: string;
   service?: "Bed" | "Doctor" | "Lab" | "Ambulance";
   emailMasked?: string;
@@ -69,12 +70,13 @@ export function BookForm() {
           if (j.prefill?.test) setTest(j.prefill.test);
           if (j.prefill?.doctor) setDoctor(j.prefill.doctor);
           else if (j.doctors?.length) setDoctor(j.doctors[0].id);
+          if(j.service==="Doctor"&&!j.prefill?.arrival)setArrival("");
           if (j.reference) {
             setDone({
               reference: j.reference,
               reqId: j.id || "",
               emailMasked: j.emailMasked || "",
-              message: `This form was already submitted. Your booking ID is ${j.reference}. Please check your email for your payment link and confirmation.`,
+              message: j.message || "Already submitted. Contact reception with this ID for status.",
             });
           }
         }
@@ -157,9 +159,7 @@ export function BookForm() {
             <h2 style={{ margin: 0, fontSize: 18 }}>Booking ID: {done.reference}</h2>
             {done.reqId && <small style={{ color: "#166534" }}>Form Reference: {done.reqId}</small>}
             <p style={{ margin: 0, lineHeight: 1.5 }}>{done.message}</p>
-            <small style={{ color: "#166534" }}>
-              Open <strong>{done.emailMasked}</strong> to complete your online deposit, then call Vani anytime with ID <strong>{done.reference}</strong> to confirm.
-            </small>
+            <button type="button" onClick={()=>location.reload()}>Refresh booking status</button>
           </div>
         )}
 
@@ -194,7 +194,7 @@ export function BookForm() {
             {info.service === "Doctor" && (
               <label style={{ display: "grid", gap: 4, fontSize: 13, fontWeight: 600 }}>
                 Doctor
-                <select value={doctor} onChange={(e) => setDoctor(e.target.value)} style={fieldStyle}>
+                <select value={doctor} onChange={(e) => {setDoctor(e.target.value);setArrival("")}} style={fieldStyle}>
                   {(info.doctors ?? []).map((d) => (
                     <option key={d.id} value={d.id}>
                       {d.name} · {d.specialty} (₹{d.fee})
@@ -230,6 +230,13 @@ export function BookForm() {
               </>
             )}
 
+            {info.service==="Doctor"&&<label style={{display:"grid",gap:6,fontWeight:600,fontSize:13}}>
+              Next available appointments (IST)
+              <select style={fieldStyle} value={arrival} onChange={e=>setArrival(e.target.value)}>
+                <option value="">Choose a slot or enter another time below</option>
+                {info.doctors?.find(d=>d.id===doctor)?.slots?.map(t=><option key={t} value={t}>{new Date(t+"+05:30").toLocaleString("en-IN",{timeZone:"Asia/Kolkata",weekday:"short",day:"numeric",month:"short",hour:"numeric",minute:"2-digit"})}</option>)}
+              </select>
+            </label>}
             <label style={{ display: "grid", gap: 4, fontSize: 13, fontWeight: 600 }}>
               Preferred date &amp; time (IST)
               <input type="datetime-local" required step={info.service === "Bed" ? 60 : 1800} value={arrival} onChange={(e) => setArrival(e.target.value)} style={fieldStyle} />

@@ -295,7 +295,8 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
             clean,
         )
         _BOOKING_INTENT = re.search(r'\b(book|reserve|schedule|cancel|reschedule|need to see|want to see|want a|need a)\b', clean)
-        if not draft and (_INFO_QUERY or (_HOSPITAL_TOPIC and not _BOOKING_INTENT)):
+        import booking_forms
+        if not draft and not rates and not booking_forms.is_active(sid) and not _BOOKING_INTENT and (_INFO_QUERY or _HOSPITAL_TOPIC):
             res = care.answer(normalized, previous, readonly=True, connection=c, public=True)
             if str(res.get('reply') or '').startswith('I could not find'):
                 import gemini_router
@@ -323,7 +324,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
     if not draft:
         import booking_forms, email_lookup
         active_lookup = email_lookup.route(sid, question, lang) if email_lookup.is_active(sid) else None
-        form_choice = None if active_lookup else booking_forms.route(sid, question, lang)
+        form_choice = None if active_lookup else booking_forms.route(sid, normalized if lang!='en' and not booking_forms.is_active(sid) else question, lang)
         continue_voice = bool(form_choice and form_choice.get('_continue_voice'))
         if continue_voice:
             # Seamlessly continue voice booking using the caller's original request.

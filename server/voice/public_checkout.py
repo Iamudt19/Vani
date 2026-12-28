@@ -134,5 +134,8 @@ def create_link(payload):
         p=checkout.get(c,ref,owner)
         if p['state']!='Pending' or p['booking_state'] not in ('held','awaiting_payment'):
             return
+    if owner.startswith('form-REQ-') and p.get('provider_request') and not p.get('link_id'):
+        # A timeout can occur after creation. Recover by exact reference only.
+        checkout.recover_form_link(p)
     checkout.request(owner,dict(action='link',reference=ref))
     care.transact(lambda c: notifications.queue_link(c,ref,owner,'Email'),guards=[])

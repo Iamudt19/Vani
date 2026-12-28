@@ -23,6 +23,7 @@ from email.message import EmailMessage
 import booking
 import care
 import checkout
+import durable_jobs
 import delivery
 import labs
 import payment_email
@@ -158,6 +159,9 @@ def _detect_service_and_prefill(question: str) -> tuple[str, dict]:
             prefill['test'] = test
         return 'Lab', prefill
     if re.search(r'\b(doctor|appointment|opd|physician|cardiolog|neurolog|pediatric|ortho)\b', q):
+        with care.connect(readonly=True) as c:
+            doctor=services.identify(c,q)
+            if doctor:prefill['doctor']=doctor[0]
         return 'Doctor', prefill
     if slots.get('kind'):
         prefill['kind'] = slots['kind']
@@ -314,7 +318,11 @@ def lookup_status(raw_id: str, lang: str = 'en') -> dict:
             'state': pay_row[3], 'link_id': pay_row[4], 'order_id': pay_row[5],
             'mode': pay_row[6] or 'test', 'booking_state': pay_row[7],
         }
+        if p['state'] == 'Pending' and not (p.get('link_id') or p.get('order_id')):
+            return booking.result('Payment is pending. No online link is confirmed. Please check with reception before booking again.' if en else 'पेमेंट लिंक की पुष्टि नहीं हुई है। दोबारा बुकिंग से पहले रिसेप्शन से संपर्क करें।')
         if p['state'] == 'Pending' and (p.get('link_id') or p.get('order_id')):
+            with care.connect(readonly=True) as conn:
+                p=checkout.get(conn,ref,p['token'])
             try:
                 reconciled = checkout.reconcile(p)
                 p['state'] = reconciled['state']
@@ -371,7 +379,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             return lookup_status(found, lang)
 
         if step == 'choose_mode':
-            if _EMAIL_CHOICE_RE.search(low) and not _VOICE_CHOICE_RE.search(low):
+            if (_EMAIL_CHOICE_RE.search(low) or re.search(r'\b(phone|mobile|fill|second)\b|फोन|मोबाइल',low)) and not re.search(r'\b(here|voice|on this call)\b|यहीं',low):
                 if not payment_email.configured():
                     orig = state.get('original_query', '')
                     clear(sid)
@@ -379,12 +387,15 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                             '_notice': 'Email form delivery is unavailable right now, so let us complete it on this call.'}
                 with _LOCK:
                     state.update(step='collect_email', expires=now_m + _VOICE_TTL)
+                address = _extract_inline_email(clean) or state.get('inline_email')
+                if address:
+                    return route(sid,address,lang)
                 return booking.result(
                     'Sure! What email address should I send the booking form to? You can say it or type it.'
                     if en else 'ठीक है! बुकिंग फॉर्म किस ईमेल पर भेजूँ? बोलें या टाइप करें।',
                     step='form-email', service=state['service'],
                 )
-            if _VOICE_CHOICE_RE.search(low):
+            if _VOICE_CHOICE_RE.search(low) or low in ('first','first option','tell you','on call'):
                 orig = state.get('original_query', '')
                 clear(sid)
                 return {'_continue_voice': True, 'original_query': orig}
@@ -395,6 +406,9 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             )
 
         if step == 'collect_email':
+            if '@' not in clean and (_VOICE_CHOICE_RE.fullmatch(low) or low in ('on the call','on this call','continue here','yes')):
+                clear(sid)
+                return {'_continue_voice':True,'original_query':state['original_query']}
             # Allow caller to add extra details alongside email or in between.
             extra_slots = booking._extract_bed_slots(clean)
             if extra_slots:
@@ -441,6 +455,11 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
     if _ID_LOOKUP_TRIGGER.search(low):
         with _LOCK:
             recent_req = _LAST_REQ.get(sid)
+        if not recent_req and re.search(r'\b(paid|payment)\b',low):
+            import desk
+            with care.connect(readonly=True) as c:
+                owned=c.select('desk_payments',['1'],{'token':desk.token(sid)},limit=1).fetchone()
+            if owned:return desk.payment_question(sid,clean,lang)
         if recent_req and re.search(r'\b(paid|payment|done|completed|check)\b', low):
             return lookup_status(recent_req, lang)
         with _LOCK:
@@ -451,38 +470,15 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             step='lookup-id', service='Lookup',
         )
 
-    # Universal low-hop booking flow: capture EVERYTHING the caller already said,
-    # and immediately ask ONLY for email to send the pre-filled form + payment link!
     if _BOOK_TRIGGER.search(low) and payment_email.configured():
         service, prefill = _detect_service_and_prefill(clean)
-        inline_email = _extract_inline_email(clean)
-        if inline_email:
-            try:
-                created = create_and_email(inline_email, service, prefill)
-                rid = created['id']
-                with _LOCK:
-                    _LAST_REQ[sid] = rid
-                return booking.result(
-                    f'Got it! Sent your booking form link to {mask_email(inline_email)}. '
-                    f'Your unique ID is {speak_id(rid)}. '
-                    'Open the email to finish details and pay online. Say check payment once paid on this call, or call back with your ID.'
-                    if en else f'हो गया! {mask_email(inline_email)} पर फॉर्म लिंक भेजा गया है। आईडी {rid} है।',
-                    step='', service=service, formRequestId=rid, emailPreview=mask_email(inline_email),
-                )
-            except Exception:
-                pass
         with _LOCK:
-            _VOICE_SESSIONS[sid] = {
-                'step': 'collect_email', 'service': service,
-                'prefill': prefill, 'original_query': clean,
-                'expires': now_m + _VOICE_TTL,
-            }
-        recap = _prefill_summary(service, prefill)
+            _VOICE_SESSIONS[sid] = dict(step='choose_mode',service=service,prefill=prefill,
+                original_query=clean,inline_email=_extract_inline_email(clean),expires=now_m+_VOICE_TTL)
         return booking.result(
-            f'Got it — {recap}. What email address should I send the form and payment link to for the remaining details?'
-            if en else f'नोट किया — {recap}। बाकी विवरण और पेमेंट लिंक के लिए आपका ईमेल पता क्या है?',
-            step='form-email', service=service,
-        )
+            'Would you like to give me the details here, or fill out a form on your phone? Say here or phone form.'
+            if en else 'आप यहीं जानकारी देना चाहेंगे या फोन पर फॉर्म भरेंगे? यहीं या फोन फॉर्म कहें।',
+            step='choose-mode',service=service)
 
     return None
 
@@ -497,10 +493,47 @@ def load_form(token: str) -> dict:
         if not row:
             return {'ok': False, 'error': 'Booking form not found.'}
         fid, service, email, payload_s, ref, fstate, expires = row
+        if ref:
+            pay=c.select('desk_payments',['state','link_id','last_error','hold_until'],
+                         {'reference':ref,'token':'form-'+fid}).fetchone()
+            if not pay:
+                message='Request recorded. Contact reception for approval status.'
+            elif pay[0]!='Pending':
+                message='Payment status: '+str(pay[0])
+            elif pay[3] and pay[3]<=booking.stamp():
+                message='Payment window closed. Check with reception before rebooking.'
+            elif pay[2] and not pay[1]:
+                message='Payment link creation could not be verified. Please contact reception with your booking ID.'
+            elif fstate=='Link emailed':
+                message='Payment link sent to '+mask_email(email)+'. Check your inbox and spam folder.'
+            else:
+                message='Payment link delivery is pending. Refresh for updates or contact reception with your ID.'
+            return dict(ok=True,id=fid,reference=ref,emailMasked=mask_email(email),state=fstate,message=message)
         avail_types, full_types = booking._available_summary(c)
-        doctors = [{'id': r[0], 'name': f'Dr. {r[1]}', 'specialty': r[2], 'fee': r[6]}
+        # Query once for the next two weeks. services.available rechecks on submit.
+        cutoff=booking.stamp()+1200
+        today=services.local(cutoff).date()
+        dates=[today+dt.timedelta(days=i) for i in range(15)]
+        busy={(doc,services.epoch(day,clock)) for doc,day,clock in c.select('appointments',['doctor','date','time'],
+              {'date':{'$in':list(map(str,dates))},'status':{'$in':['Confirmed','Awaiting payment']}})}
+        offers=[a[0] for a in c.select('waitlist_alerts',['slot'],{'status':'Offered','expires':{'$gt':booking.stamp()}})]
+        if offers:
+            busy.update(c.select('waitlist_slots',['resource','start'],{'service':'Doctor','id':{'$in':offers}}))
+        def openings(row):
+            values=[]
+            for day in dates:
+                if str(day.weekday()) not in row[3]:continue
+                for h in range(row[4],row[5]):
+                    for m in (0,30):
+                        at=services.epoch(str(day),f'{h:02}:{m:02}')
+                        if at>=cutoff and (row[0],at) not in busy:
+                            values.append(f'{day}T{h:02}:{m:02}')
+                            if len(values)==20:return values
+            return values
+        doctors = [{'id': r[0], 'slots':openings(r), 'name': f'Dr. {r[1]}', 'specialty': r[2], 'fee': r[6]}
                    for r in c.select('doctors', order=[('id', 1)])]
-        lab_tests = [{'name': name, 'department': dept, 'fee': dict(c.select('services', ['name', 'rupees'])).get(name, 0)}
+        prices=dict(c.select('services',['name','rupees']))
+        lab_tests = [{'name': name, 'department': dept, 'fee': prices.get(name, 0)}
                      for name, (dept, _) in labs.TESTS.items()]
     prefill = json.loads(payload_s) if isinstance(payload_s, str) else (payload_s or {})
     return {
@@ -632,12 +665,18 @@ def submit_form(token: str, data: dict) -> dict:
 
         deposit = min(fee, 500)
         owner = f'form-{req_id}'
-        if not needs_approval and fee > 0:
+        if not needs_approval:
+            if not checkout.enabled() or fee<=0:
+                raise ValueError('Online payment is unavailable. No booking was made. Please contact reception.')
+            if service!='Bed' and when_ts-now<1080:
+                raise ValueError('Choose a slot at least 18 minutes away for online payment.')
             c.insert('desk_payments', {
                 'reference': ref, 'token': owner, 'amount': deposit, 'state': 'Pending',
                 'booking_state': 'awaiting_payment', 'hold_until': hold_until,
                 'notify_email': email, 'preference': 'Email', 'mode': checkout.mode(),
-            }, ignore=True)
+            })
+            durable_jobs.enqueue(c,'create_email_link',ref,dict(owner=owner,reference=ref))
+            durable_jobs.enqueue(c,'expire_hold',f'{ref}:{hold_until}',dict(reference=ref),hold_until)
         c.update('booking_forms', {'reference': ref, 'state': 'Submitted'}, {'id': req_id})
         return {
             'already': False, 'reference': ref, 'reqId': req_id, 'email': email,
@@ -651,57 +690,23 @@ def submit_form(token: str, data: dict) -> dict:
         return {
             'ok': True, 'already': True, 'reference': saved['reference'], 'reqId': req_id,
             'emailMasked': mask_email(saved['email']),
-            'message': f'This form was already submitted. Your booking ID is {saved["reference"]}. Check your email for the payment link.',
+            'message': f'This form was already submitted. Your booking ID is {saved["reference"]}. Refresh to check delivery status.',
         }
 
     ref = saved['reference']
-    pay_url = None
-    if not saved['needsApproval'] and checkout.enabled():
-        try:
-            link_res = checkout.request(saved['owner'], {'action': 'link', 'reference': ref})
-            pay_url = link_res.get('link')
-        except Exception:
-            pay_url = None
-
+    if not saved['needsApproval']:
+        checkout.worker_wake.set()
+        return dict(ok=True,already=False,reference=ref,reqId=req_id,emailMasked=mask_email(saved['email']),
+                    needsApproval=False,deliveryState='queued',
+                    message=f"Booking {ref} is held pending payment. Your deposit link is queued for {mask_email(saved['email'])}. Check your inbox shortly. Please do not book twice.")
     msg = EmailMessage()
     msg['To'] = saved['email']
-    msg['Subject'] = f'CarePlus payment link | {ref} (Ref: {req_id})'
-    lines = [
-        f'Unique Booking ID: {ref}',
-        f'Form Reference ID: {req_id}',
-        '',
-        f"Service: {saved['service']} — {saved['detail']}",
-        f"Scheduled: {booking.display(saved['when'])} IST",
-    ]
-    if saved['needsApproval']:
-        lines.append('Status: Pending staff approval (ICU/Emergency). Reception will contact you shortly.')
-    elif pay_url:
-        lines.extend([
-            f"Online Deposit (INR {saved['deposit']}): {pay_url}",
-            f"Hold expires: {booking.display(saved['holdUntil'])} IST",
-            'NOTE: Payment link is sent to this email only.',
-        ])
-        if checkout.mode() != 'live':
-            lines.append('TEST MODE: no real money will be charged.')
-    else:
-        lines.append('Online payment link is temporarily unavailable. You may pay at reception.')
-    lines.extend([
-        '',
-        f'After paying, call Vani anytime and quote ID {ref} (or {req_id}) to verify confirmation.',
-    ])
-    msg.set_content('\n'.join(lines))
+    msg['Subject'] = f'CarePlus approval request | {ref} (Ref: {req_id})'
+    msg.set_content(f"Booking {ref} for {saved['detail']} at {booking.display(saved['when'])} IST requires approval. No payment is due yet.")
     try:
         payment_email.transmit(msg)
+        note='Check your email for details.'
     except Exception:
-        pass
-
-    return {
-        'ok': True, 'already': False, 'reference': ref, 'reqId': req_id,
-        'emailMasked': mask_email(saved['email']),
-        'needsApproval': saved['needsApproval'],
-        'message': (
-            f'Request submitted! Your booking ID is {ref}. Staff approval is pending; check {mask_email(saved["email"])} for updates.'
-            if saved['needsApproval'] else
-            f'Form submitted! Your unique booking ID is {ref}. We have sent the payment link strictly to {mask_email(saved["email"])}. Complete payment there, then call Vani with ID {ref} to confirm.'
-        ),
-    }
+        note='Email unavailable. Keep this ID for reception.'
+    return dict(ok=True,already=False,reference=ref,reqId=req_id,emailMasked=mask_email(saved['email']),
+                needsApproval=True,message=f'Request {ref} is pending approval. {note}')

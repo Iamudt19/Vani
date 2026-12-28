@@ -107,7 +107,7 @@ class PublicBookingTest(unittest.TestCase):
 
     def test_online_bed_hold_survives_end_and_expires(self):
         with patch.object(delivery,'send') as sms, patch.object(checkout,'client') as api:
-            for q in ['book a general bed','tomorrow at 10 am','two days','Test Patient','35','9876543210']:
+            for q in ['book a general bed','here','tomorrow at 10 am','two days','Test Patient','35','9876543210']:
                 self.ask(q)
             code=re.search(r'code: (\d{6})',sms.call_args.args[1])[1]
             for q in [code,'confirm','test@example.org','yes']:
@@ -124,7 +124,7 @@ class PublicBookingTest(unittest.TestCase):
 
     def test_online_appointment_requires_capture(self):
         with patch.object(delivery,'send',return_value='SMfixture') as sms, patch.object(checkout,'client') as api, patch('payment_email.configured',return_value=True), patch('payment_email.transmit') as mail:
-            for text,step in [('Book appointment with Sharma','time'),('yes','name'),('Test Patient','mobile'),('9876543210','otp')]:
+            for text,step in [('Book appointment with Sharma','choose-mode'),('here','time'),('yes','name'),('Test Patient','mobile'),('9876543210','otp')]:
                 self.assertEqual(self.ask(text)['step'],step)
             code=re.search(r'code: (\d{6})',sms.call_args.args[1])[1]
             for text,step in [(code,'confirm'),('confirm','email'),('test at example dot org','email-confirm'),('yes','checkout')]:
@@ -154,7 +154,8 @@ class PublicBookingTest(unittest.TestCase):
     def test_public_bed_to_verified_payment_link(self):
         with patch.object(delivery, 'send', return_value='SMfixture') as sms, \
                 patch.object(checkout, 'client') as api, patch('payment_email.configured',return_value=True), patch('payment_email.transmit') as smtp:
-            self.assertEqual(self.ask('Book one bit for me')['step'], 'type')
+            self.assertEqual(self.ask('Book one bit for me')['step'], 'choose-mode')
+            self.assertEqual(self.ask('here')['step'], 'type')
             self.assertIn('rupees', self.ask('General')['reply'])
             for question, step in [('tomorrow at 10 am', 'days'), ('two days', 'name'),
                                    ('Test Patient', 'age'), ('35', 'mobile')]:
@@ -213,7 +214,7 @@ class PublicBookingTest(unittest.TestCase):
                 patch('payment_email.transmit') as smtp:
             api.return_value.payment_link.create.return_value = {
                 'id':'plink_spoken', 'short_url':'https://rzp.io/spoken-fixture'}
-            for question,step in [('book a general bed','arrival'),('tomorrow','arrival'),
+            for question,step in [('book a general bed','choose-mode'),('here','arrival'),('tomorrow','arrival'),
                                   ('10 am','days'),('I will need it for two days','name'),
                                   ('Example Patient','age'),('my age is thirty five','mobile')]:
                 with self.subTest(question=question):

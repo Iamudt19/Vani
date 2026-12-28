@@ -15,12 +15,19 @@ if os.getenv('VANI_DB'):
     care.db = Path(os.environ['VANI_DB'])
 if public:
     public_api.validate_config()
+demo_capacity_counts=None
 if public and storage.backend() == 'mongodb':
     # Normal startup must not seed, migrate, create indexes or overwrite data.
     if not storage.database()['_vani_meta'].find_one({'_id':'migration:careplus'}):
         raise RuntimeError('Initialize the database with the explicit migration command first.')
     if public_api.workflow()=='booking' and 'durable_jobs' not in storage.database().list_collection_names():
         raise RuntimeError('Run scripts/upgrade_runtime.py before enabling public bookings.')
+    if os.getenv('RENDER_EXTERNAL_HOSTNAME')=='vani-rfih.onrender.com':
+        import demo_capacity
+        demo_capacity.deploy(storage.database())
+        with care.connect(readonly=True) as c:
+            demo_capacity_counts=dict(doctors=c.select('doctors',['count(*)']).fetchone()[0],
+                generalBeds=c.select('beds',['count(*)'],{'type':'General'}).fetchone()[0])
 elif os.getenv('VANI_SKIP_STARTUP_SETUP') != '1':
     care.setup(); booking.setup(); desk.setup()
 runtime = SpeechRuntime(root, public=public)
@@ -306,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/ready':
             state=ready()
             if public:
-                state.update(workflow=public_api.workflow(),revision=os.getenv('RENDER_GIT_COMMIT','')[:8])
+                state.update(workflow=public_api.workflow(),capacityAtStart=demo_capacity_counts,revision=os.getenv('RENDER_GIT_COMMIT','')[:8])
             return self.payload(state,200 if state['ready'] else 503)
         if path=='/api/directory':
             def load_directory():

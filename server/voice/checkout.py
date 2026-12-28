@@ -27,6 +27,7 @@ locks = [threading.RLock() for _ in range(64)]
 
 def setup(c):
     if not c.is_mongo:
+        c.execute('CREATE TABLE IF NOT EXISTS booking_forms(id TEXT PRIMARY KEY,token TEXT,service TEXT,email TEXT,payload TEXT,reference TEXT,state TEXT,created INTEGER,expires INTEGER)')
         fields = {row[1] for row in c.execute('PRAGMA table_info(desk_payments)')}
         for key in ('link_id', 'link_url', 'payment_id', 'paid_at', 'sms_id', 'link_ref',
                     'sent_at', 'preference', 'notify_email', 'receipt', 'survey_opt_in',
@@ -297,6 +298,24 @@ def _create(owner, ref, channel):
         raise
 
 
+def recover_form_link(p):
+    key=p['provider_request']
+    if p['mode']!=mode() or p['hold_until']<=time.time() or p.get('order_id'):
+        raise ValueError('Checkout cannot be recovered')
+    response=client().payment_link.all({'reference_id':key},timeout=8)
+    links=[x for x in response.get('payment_links',[]) if x.get('reference_id')==key]
+    if len(links)!=1:
+        raise ValueError('No unique matching payment link')
+    link=links[0]
+    if (link.get('currency')!='INR' or link.get('amount')!=100*p['amount']
+            or link.get('status')!='created' or link.get('expire_by')!=p['hold_until']
+            or not re.fullmatch(r'https://(?:[a-zA-Z0-9-]+\.)*(?:rzp\.io|rzp\.co|razorpay\.com)/[^\s]+',link.get('short_url',''))):
+        raise ValueError('Provider link does not match reservation')
+    care.transact(lambda c:c.update('desk_payments',
+        dict(link_id=link['id'],link_url=link['short_url'],link_ref=key,booking_state='awaiting_payment',lease_until=0,last_error=None),
+        dict(reference=p['reference'],token=p['token'],provider_request=key,link_id=None,state='Pending')),guards=[])
+
+
 def services_confirmed(ref):
     with care.connect(readonly=True) as c:
         return bool(services.existing(c,ref))
@@ -497,12 +516,15 @@ def _sweep_stale_calls():
         pass
 
 
+worker_wake = threading.Event()
+
 def watch():
     """Process leased jobs while this service instance is awake."""
     import logging
     ticks = 0
     while True:
-        time.sleep(10)
+        worker_wake.wait(10)
+        worker_wake.clear()
         ticks += 1
         try:
             durable_jobs.run_once()
