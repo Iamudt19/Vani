@@ -211,21 +211,18 @@ def _extract_inline_email(text: str) -> str | None:
     """Extract an email address embedded inside a longer natural sentence."""
     if not text:
         return None
+    # Match a typed address before normalizing speech so command words never
+    # become part of the local address.
+    direct = re.search(r'(?<![\w.+%-])([a-zA-Z0-9_+%-][a-zA-Z0-9._+%-]{0,63}@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63})\b',text)
+    if direct:
+        return payment_email.address(direct[1])
     m = _EMAIL_MARKER_RE.search(text)
     if m:
-        tail = re.split(r'\b(?:and\s+(?:my|the)|phone|mobile|number|age|for\s+\d|book|please)\b|,', m[1], 1)[0].strip()
+        tail = re.split(r'\b(?:and\s+(?:my|the)|phone|mobile|number|age|for\s+\d|book|please)\b|,', m[1], maxsplit=1)[0].strip()
+        tail = re.sub(r'^(?:(?:me )?(?:the |a )?(?:form|link) )?(?:to|at) ', '', tail, flags=re.I)
         addr = payment_email.address(tail)
         if addr:
             return addr
-    # Short standalone email utterance (e.g. "I am Udit 19@gmail.com")
-    if '@' in text and len(text.split()) <= 5:
-        addr = payment_email.address(text)
-        if addr:
-            return addr
-    # Direct token fallback (when embedded without an 'email is' marker)
-    direct = re.search(r'\b([a-zA-Z0-9._+%-]{1,64}@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63})\b', text)
-    if direct:
-        return payment_email.address(direct[1])
     return None
 
 
@@ -350,6 +347,13 @@ def lookup_status(raw_id: str, lang: str = 'en') -> dict:
     )
 
 
+def choice_prompt(en,service):
+    return booking.result(
+        'Would you like to give me the details here, or should I email you a form to fill out?'
+        if en else 'आप यहीं जानकारी देना चाहेंगे या मैं आपको ईमेल पर फॉर्म भेजूँ?',
+        step='choose-mode',service=service)
+
+
 def route(sid: str, question: str, lang: str = 'en') -> dict | None:
     """Handle Voice-vs-Email choice, form email collection, and Unique ID lookup."""
     en = lang == 'en'
@@ -379,7 +383,10 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             return lookup_status(found, lang)
 
         if step == 'choose_mode':
-            if (_EMAIL_CHOICE_RE.search(low) or re.search(r'\b(phone|mobile|fill|second)\b|फोन|मोबाइल',low)) and not re.search(r'\b(here|voice|on this call)\b|यहीं',low):
+            supplied = _extract_inline_email(clean)
+            if not supplied and re.fullmatch(r'[^ ]+ (?:at|एट) .+(?:dot|डॉट) [a-z]+',low):
+                supplied=payment_email.address(clean)
+            if (supplied or _EMAIL_CHOICE_RE.search(low) or re.search(r'\b(phone|mobile|fill|second)\b|फोन|मोबाइल',low)) and not re.search(r'\b(here|voice|on this call)\b|यहीं',low):
                 if not payment_email.configured():
                     orig = state.get('original_query', '')
                     clear(sid)
@@ -387,11 +394,11 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                             '_notice': 'Email form delivery is unavailable right now, so let us complete it on this call.'}
                 with _LOCK:
                     state.update(step='collect_email', expires=now_m + _VOICE_TTL)
-                address = _extract_inline_email(clean) or state.get('inline_email')
+                address = supplied or state.get('inline_email')
                 if address:
                     return route(sid,address,lang)
                 return booking.result(
-                    'Sure! What email address should I send the booking form to? You can say it or type it.'
+                    'What email address should I send the form to?'
                     if en else 'ठीक है! बुकिंग फॉर्म किस ईमेल पर भेजूँ? बोलें या टाइप करें।',
                     step='form-email', service=state['service'],
                 )
@@ -399,11 +406,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                 orig = state.get('original_query', '')
                 clear(sid)
                 return {'_continue_voice': True, 'original_query': orig}
-            return booking.result(
-                'Would you like to tell me the details on this call, or should I email you a booking form link?'
-                if en else 'क्या आप विवरण इसी कॉल पर बताएँगे, या मैं ईमेल पर फॉर्म लिंक भेजूँ?',
-                step='choose-mode', service=state['service'],
-            )
+            return choice_prompt(en,state['service'])
 
         if step == 'collect_email':
             if '@' not in clean and (_VOICE_CHOICE_RE.fullmatch(low) or low in ('on the call','on this call','continue here','yes')):
@@ -475,10 +478,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
         with _LOCK:
             _VOICE_SESSIONS[sid] = dict(step='choose_mode',service=service,prefill=prefill,
                 original_query=clean,inline_email=_extract_inline_email(clean),expires=now_m+_VOICE_TTL)
-        return booking.result(
-            'Would you like to give me the details here, or fill out a form on your phone? Say here or phone form.'
-            if en else 'आप यहीं जानकारी देना चाहेंगे या फोन पर फॉर्म भरेंगे? यहीं या फोन फॉर्म कहें।',
-            step='choose-mode',service=service)
+        return choice_prompt(en,service)
 
     return None
 

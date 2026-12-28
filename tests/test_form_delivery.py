@@ -38,6 +38,24 @@ class FormFlow(unittest.TestCase):
         self.assertEqual(self.mail.call_count,2)
         self.assertEqual(forms.load_form(token)['state'],'Link emailed')
 
+    def test_email_choice_keeps_address(self):
+        ask=lambda q:public_api.answer(self.sid,q)
+        first=ask('Book a general bed, my email is demo@example.org')
+        self.assertIn('email you a form',first['reply'])
+        self.mail.assert_not_called()
+        self.assertTrue(ask('email me the form')['formRequestId'])
+        self.mail.assert_called_once()
+        self.assertEqual(self.mail.call_args.args[0]['To'],'demo@example.org')
+        self.assertIn('/book?token=',self.mail.call_args.args[0].get_content())
+
+    def test_address_as_choice(self):
+        for answer in ['demo@example.org','email the form to demo@example.org','demo at example dot org','email the form to demo at example dot org']:
+            self.mail.reset_mock()
+            forms.route(self.sid,'Book an appointment')
+            self.assertTrue(forms.route(self.sid,answer)['formRequestId'])
+            self.mail.assert_called_once()
+            self.assertEqual(self.mail.call_args.args[0]['To'],'demo@example.org')
+
     def test_voice(self):
         ask=lambda q:public_api.answer(self.sid,q)
         self.assertEqual(ask('I want to book a general bed')['step'],'choose-mode')
