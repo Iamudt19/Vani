@@ -283,6 +283,22 @@ class GroundedConversationTests(unittest.TestCase):
             self.assertIn('Consultation timings', reply)
             self.assertIn('IST', reply)
 
+    def test_doctor_offer_accepts_confirmation_and_changed_date(self):
+        import datetime as dt
+        fixed = dt.datetime(2026, 12, 28, 7, tzinfo=care.now().tzinfo)
+        with patch('care.now', return_value=fixed), patch('gemini_router.configured', return_value=False):
+            reply = public_api._answer('appointment-offer', 'My hand is broken')['reply']
+            self.assertIn('available doctor', reply)
+            self.assertNotIn('directory lists', reply)
+            reply = public_api._answer('appointment-offer', 'Mhmm')['reply']
+            self.assertIn('Would you like to book an appointment on', reply)
+            reply = public_api._answer('appointment-offer', '30 December 2026')['reply']
+            self.assertIn('Next opening is 30 December 2026', reply)
+            self.assertIn('check a different date', reply)
+            result = public_api._answer('appointment-offer', 'Yes')
+            self.assertEqual(result.get('service'), 'Doctor')
+            self.assertEqual(result.get('step'), 'name')
+
     def test_multiple_matching_doctors_keep_date_fee_context(self):
         with care.connect() as c:
             c.insert('doctors', dict(id='ORTHO2', name='Kapoor', specialty='Orthopedics',

@@ -1,5 +1,6 @@
 """Read-only specialty navigation using the configured hospital directory."""
 import re
+import datetime as dt
 import threading
 import time
 from collections import OrderedDict
@@ -42,12 +43,13 @@ def followup(sid, question, connection, lang='en'):
     q = language.normalize(question, '').casefold().strip(' .!?')
     if specialty(q) or re.search(r'\b(?:doctor|dr\.?|specialist)\s+\w+', q):
         return None
-    yes = q in ('yes', 'yes please', 'yeah', 'yep', 'okay', 'ok', 'sure', 'go ahead', 'हाँ', 'हां')
+    yes = q in ('yes', 'yes please', 'yeah', 'yep', 'okay', 'ok', 'sure', 'go ahead', 'mhmm', 'mhm', 'mm-hmm', 'uh-huh', 'हाँ', 'हां')
     details = bool(re.search(r'\b(dates?|fees?|cost|price|timings?|schedule|availability|openings?)\b', q)) or bool(re.fullmatch(r'(?:yes[ ,.]*)?(?:please )?(?:tell me |show me |i (?:would like|want) )?(?:the )?(?:timings?|fees?|both|another time|another slot|a different time|next available)(?: please)?', q))
     another = bool(re.search(r'\b(another|different|next available)\b', q) and re.search(r'\b(time|slot|available)\b', q))
     book = bool(re.fullmatch(r'(?:yes[ ,.]*)?(?:please )?(?:book|reserve|schedule)(?: it| him| her| this| the appointment)?(?: please)?', q))
     phase, last = offer
-    if not (yes or details or another or book):
+    requested_day = _requested_day(q)
+    if not (yes or details or another or book or requested_day):
         return None
     if phase == 'matches':
         docs = [connection.select('doctors', None, {'id': key}).fetchone() for key in last]
@@ -55,7 +57,7 @@ def followup(sid, question, connection, lang='en'):
         if book:
             return booking.result('Which doctor would you like to book? ' + ', '.join('Dr ' + doc[1] for doc in docs), topic='doctors')
         if docs:
-            return _details(connection, docs, q, lang)
+            return _details(connection, docs, q, lang, sid=sid)
         return None
     doc = connection.select('doctors', None, {'id': selected}).fetchone()
     if not doc:
@@ -74,12 +76,12 @@ def followup(sid, question, connection, lang='en'):
     if another and last:
         after = max(after, last)
     slot = (services.next_slot(connection, dict(service='Doctor', resource=doc[0]), after)
-            if another else _opening(connection, doc, q))
+            if another and not requested_day else _opening(connection, doc, q))
     _offer(sid, 'book' if slot else 'details', slot)
-    return _details(connection, [doc], q, lang, slot=slot)
+    return _details(connection, [doc], q, lang, slot=slot, sid=sid)
 
 
-def _details(connection, docs, question, lang='en', slot=None):
+def _details(connection, docs, question, lang='en', slot=None, sid=''):
     timing = bool(re.search(r'\b(timings?|time|hours?|schedule)\b|समय', question))
     lines = []
     for doc in docs:
@@ -97,6 +99,15 @@ def _details(connection, docs, question, lang='en', slot=None):
                 text += f' Consultation timings: {care.clock(doc[4])} to {care.clock(doc[5])} IST.'
                 if opening:
                     text += f' Next available time: {services.local(opening).strftime("%I:%M %p")} IST.'
+        if len(docs) == 1:
+            _selection(sid, doc[0])
+            _offer(sid, 'book' if opening else 'details', opening)
+        if opening:
+            text += (f' ???? ?? {dates} ?? ?????????? ??? ???? ???????, ?? ??? ????? ????? ????? ????????'
+                     if lang != 'en' else f' Would you like to book an appointment on {dates}, or check a different date?')
+        else:
+            text += (' ???? ?? ??? ????? ????? ????? ????????' if lang != 'en'
+                     else ' Would you like to check a different date?')
         lines.append(text)
     return booking.result(' '.join(lines), topic='doctors')
 
@@ -145,8 +156,29 @@ def booking_query(sid, question, connection):
     return 'book doctor ' + named[1] + ' ' + q
 
 
+def _requested_day(question):
+    day = care.date_for(question)
+    if day:
+        return day
+    patterns = ((r'\b\d{4}-\d{2}-\d{2}\b', '%Y-%m-%d'),
+                (r'\b\d{1,2} [a-z]+ \d{4}\b', '%d %B %Y'),
+                (r'\b\d{1,2} [a-z]+\b', '%d %B'))
+    for pattern, fmt in patterns:
+        match = re.search(pattern, question.casefold())
+        if match:
+            try:
+                value = match[0]
+                if '%Y' not in fmt:
+                    value += ' ' + str(care.now().year)
+                    fmt += ' %Y'
+                return dt.datetime.strptime(value, fmt).date()
+            except ValueError:
+                continue
+    return None
+
+
 def _opening(connection, doc, q):
-    day = care.date_for(q)
+    day = _requested_day(q)
     after = int(care.now().timestamp())
     hour = care.hour(q)
     if hour is not None:
@@ -217,7 +249,7 @@ def answer(question, connection=None, sid=''):
         _selection(sid, named[0])
         _offer(sid, 'details')
         return _details(connection, [named], normalized,
-                        'hi' if re.search(r'[\u0900-\u097f]', q) else 'en')
+                        'hi' if re.search(r'[\u0900-\u097f]', q) else 'en', sid=sid)
     hi = bool(re.search(r'[\u0900-\u097f]|\b(kaun\w*|kis|liye|dard|milne|madad|hai|hain)\b', q))
     if not target and not named:
         if re.search(r'\b(names?|list|who|fees?|cost|price|hours?|timings?)\b|नाम|सूची|फीस|शुल्क', q):
@@ -255,13 +287,13 @@ def answer(question, connection=None, sid=''):
             if len(matches) == 1:
                 _selection(sid, matches[0][0])
                 _offer(sid, 'details')
-            return _details(connection, matches, normalized, 'hi' if hi else 'en')
+            return _details(connection, matches, normalized, 'hi' if hi else 'en', sid=sid)
         if len(matches) == 1:
             _selection(sid, matches[0][0])
             _offer(sid, 'details')
         names = ', '.join(f'Dr {d[1]} ({d[2]})' for d in matches)
         text = (f'{label} के लिए हमारी डॉक्टर सूची में {names} हैं। क्या आप अगली उपलब्ध तारीख और फीस जानना चाहते हैं?'
-                if hi else f'Our directory lists {names}. Would you like the next available dates and consultation fees?')
+                if hi else f'For your concern, the available doctor options are {names}. Would you like the next available dates and consultation fees?')
     else:
         general = [d for d in docs if re.search(r'general physician|general medicine', d[2], re.I)]
         text = (f'हमारी डॉक्टर सूची में {label} विशेषज्ञ उपलब्ध नहीं है।' if hi
