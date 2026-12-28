@@ -49,7 +49,7 @@ export function BookForm() {
 
   useEffect(() => {
     if (!token) {
-      setInfo({ ok: false, error: "Please open the personal booking link sent to your email by Vani." });
+      setInfo({ ok: false, error: "Missing booking form link token." });
       setLoading(false);
       return;
     }
@@ -149,7 +149,6 @@ export function BookForm() {
         {!loading && info && !info.ok && (
           <div style={{ padding: 14, background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 10, color: "#991b1b" }}>
             {info.error}
-            {!token && <p><a href="/">Return to Vani voice calls</a></p>}
           </div>
         )}
 

@@ -1,4 +1,4 @@
-"""Normalize and localize English, Hindi and Kannada conversation turns."""
+"""Normalize common Hindi and mixed-language booking phrases."""
 import re
 
 WORDS={}
@@ -112,9 +112,6 @@ def number(text):
     return under_hundred(words)
 
 def normalize(text,step):
-    if re.search(r'[\u0C80-\u0CFF]', text):
-        from server.telephony.dialogue import kannada_question
-        return kannada_question(text, step)
     q=' '.join(text.lower().translate(str.maketrans('०१२३४५६७८९','0123456789',',!?।')).split())
     q=re.sub(r'(?<!\d)\.|\.(?!\d)','',q)
     if re.search(r'(?:^| )(?:नहीं|नही|nahi|nahin|मत|mat)(?: |$)',q) and step not in ('name','pickup','destination'):
@@ -126,7 +123,7 @@ def normalize(text,step):
     for word in sorted(WORDS,key=len,reverse=True):
         if word in q:
             q=re.sub(r'(?<!\S)'+re.escape(word)+r'(?!\S)',WORDS[word],q)
-    q=re.sub(r'(morning|evening|afternoon) (?:के |ke )?(\d{1,2}(?::\d\d)?)',lambda m:m[2]+(' am' if m[1]=='morning' else ' pm'),q)
+    q=re.sub(r'(morning|evening|afternoon) (\d{1,2}(?::\d\d)?)',lambda m:m[2]+(' am' if m[1]=='morning' else ' pm'),q)
     q=' '.join(w for w in q.split() if w not in 'मुझे है हैं की का के लिए को बजे साल उम्र जी करें mujhe hai hain ki ka ke liye ko baje saal ji'.split())
     if step in ('otp','mobile','age'):
         q=re.sub(r'^(?:मेरा नंबर|मेरा मोबाइल नंबर|ओटीपी|otp|मेरी उम्र) ','',q)
@@ -152,23 +149,6 @@ PROMPTS={
 }
 
 def translate(r,lang):
-    if r.get('symptom') and not r.get('safety') and lang in ('hi','hinglish','kn'):
-        text=('ಇದನ್ನು ಕೇಳಿ ವಿಷಾದಿಸುತ್ತೇನೆ. ಇಲ್ಲಿ ರೋಗನಿರ್ಣಯ ಅಥವಾ ನಿರ್ದಿಷ್ಟ ತಜ್ಞರ ಲಭ್ಯತೆಯನ್ನು ದೃಢೀಕರಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ — ಸ್ವಾಗತ ವಿಭಾಗವು ಸರಿಯಾದ ವೈದ್ಯರತ್ತ ಮಾರ್ಗದರ್ಶನ ನೀಡುತ್ತದೆ. ಸ್ವಾಗತ ವಿಭಾಗವನ್ನು ಸಂಪರ್ಕಿಸಬೇಕೇ ಅಥವಾ ಸಾಮಾನ್ಯ ಸಮಾಲೋಚನೆ ಬುಕ್ ಮಾಡಬೇಕೇ?'
-              if lang=='kn' else 'यह सुनकर अफ़सोस हुआ। यहाँ मैं बीमारी की पहचान या उस स्थिति के लिए विशेषज्ञ की उपलब्धता की पुष्टि नहीं कर सकती — रिसेप्शन आपको सही विभाग या डॉक्टर से जोड़ सकता है। क्या आप रिसेप्शन से बात करना या सामान्य परामर्श बुक करना चाहेंगे?')
-        return dict(r,reply=text)
-    if r.get('cancelled') and lang in ('hi', 'hinglish', 'kn'):
-        email_only = r.get('cancellationScope') == 'email'
-        messages = {
-            'hi': 'ईमेल अनुरोध रद्द है; बुकिंग में बदलाव नहीं हुआ।' if email_only else 'आपका मौजूदा अनुरोध रद्द कर दिया गया है।',
-            'hinglish': 'Email request cancel hai; booking unchanged hai.' if email_only else 'Aapka current request cancel ho gaya hai.',
-            'kn': 'ಇಮೇಲ್ ವಿನಂತಿಯನ್ನು ನಿಲ್ಲಿಸಲಾಗಿದೆ; ಬುಕಿಂಗ್ ಬದಲಾಗಿಲ್ಲ.' if email_only else 'ಪ್ರಸ್ತುತ ವಿನಂತಿಯನ್ನು ನಿಲ್ಲಿಸಲಾಗಿದೆ.',
-        }
-        return dict(r, reply=messages[lang])
-    if lang == 'kn':
-        from server.telephony.dialogue import spoken_reply
-        if r.get('step') == 'otp' and not r.get('safety'):
-            return dict(r, reply='ನಿಮ್ಮ ಮೊಬೈಲ್‌ಗೆ ಬಂದ ಆರು ಅಂಕಿಯ ಪರಿಶೀಲನೆ ಕೋಡ್ ಹೇಳಿ ಅಥವಾ ನಮೂದಿಸಿ.' if not r.get('otp') else 'ಇದು ಡೆಮೊ ಪರಿಶೀಲನೆ ಕೋಡ್ ಮಾತ್ರ. ಪರದೆಯಲ್ಲಿರುವ ಆರು ಅಂಕಿಯ ಕೋಡ್ ಹೇಳಿ ಅಥವಾ ನಮೂದಿಸಿ.')
-        return dict(r, reply=spoken_reply(r, 'kn'))
     if lang not in ('hi','hinglish'):return r
     mixed=lang=='hinglish'
     text=r['reply']
@@ -181,27 +161,10 @@ def translate(r,lang):
                 msg=re.sub(r'\b'+eng+r'\b',hi,msg)
         r['reply']=msg
         return r
-    if r.get('safety'):
-        return say('भारत में आपातकालीन सहायता के लिए अभी 112 पर कॉल करें। पंजीकरण, अपॉइंटमेंट या कॉलबैक का इंतज़ार न करें। मैं निदान, आपातकालीन इलाज या मदद भेजने में सक्षम नहीं हूँ।')
-    if text.startswith('Please contact reception for'):
-        return say('मरीज़ के रिकॉर्ड या स्टाफ के काम के लिए अस्पताल के रिसेप्शन से संपर्क करें। गोपनीय जानकारी के लिए पहचान की जाँच और उचित अनुमति ज़रूरी है। सिर्फ नाम और फ़ोन नंबर से किसी दूसरे के रिकॉर्ड देखने की अनुमति नहीं मिलती।')
-    if text.startswith('I could not find verified'):
-        return say('इस सवाल का जवाब देने के लिए सत्यापित जानकारी नहीं मिली। शुल्क, भुगतान या अस्पताल की नीति के बारे में रिसेप्शन से पुष्टि करें।')
-    if step == 'form-email':
-        return say('बुकिंग के बाकी विवरण भरने के लिए फ़ॉर्म का लिंक ईमेल से भेजा जाता है। यहाँ पता देने पर आप फ़ॉर्म भेजने के लिए कह रहे हैं; इससे भुगतान की पुष्टि नहीं होती। कौन सा ईमेल पता इस्तेमाल करूँ? नहीं चाहिए तो रद्द कहें।')
-    if step == 'lookup-id':
-        return say('अपने ईमेल में दिया गया चार अंकों का बुकिंग कोड बताएँ या टाइप करें। नहीं चाहिए तो रद्द कहें।')
-    if text.startswith('Cancelled the current form'):
-        return say('मौजूदा फ़ॉर्म या खोज का अनुरोध रद्द कर दिया गया है। इससे पहले से बुक अपॉइंटमेंट रद्द नहीं होता और भेजा गया ईमेल वापस नहीं आता। और क्या मदद करूँ?')
-    if text.startswith('There is no pending link'):
-        return say('इस कॉल का कोई बकाया भुगतान लिंक नहीं है। मैं इस कॉल की बुकिंग से जुड़े भुगतान लिंक की स्थिति ही जाँच सकती हूँ।')
     if text.startswith("You're speaking with "):
         return say('आप '+text.split(' with ')[1].split('. How')[0].replace(' in ', ', ')+' से बात कर रहे हैं। मैं आपकी कैसे मदद करूँ?')
     if step in PROMPTS:
         prompt=PROMPTS[step][mixed]
-        if step=='arrival' and 'What time will you arrive on ' in text:
-            date=text.split('What time will you arrive on ',1)[1].split('?',1)[0]
-            prompt=f'{date} का दिन नोट कर लिया है। कितने बजे आएँगे?'
         if step=='mobile' and 'used for' in text:prompt='बुकिंग के समय दिया गया मोबाइल नंबर बताइए।'
         if step=='time' and 'Say yes' in text:
             info=text.split(' is ',1)[-1].split('. Say')[0]
@@ -211,10 +174,6 @@ def translate(r,lang):
             prompt=text.split('. What is')[0].replace(' is on hold for ten minutes',' दस मिनट के लिए रोका गया है').replace(' at ', ' · ')+'. '+prompt
         if step=='arrival' and 'rupees' in text:
             prompt=text.split('rupees')[0].replace(' costs ',' ')+'रुपये प्रति दिन। '+prompt
-        arrival=re.search(r'\bArrival ([^.]+)\.',text)
-        if arrival:
-            when=arrival[1].replace(' AM',' बजे सुबह').replace(' PM',' बजे अपराह्न')
-            prompt=f'आने का समय {when} नोट कर लिया है। '+prompt
         if 'full for that period' in text:prompt='पूरे समय के लिए बेड खाली नहीं है। दूसरा प्रकार चुनें। '+prompt
         elif 'full' in text and 'beds are full' in text:prompt='इस समय कोई बेड उपलब्ध नहीं है। '+prompt
         if text.startswith(('Invalid','Wrong','Number not','Unavailable','Please repeat','Please give a valid')):prompt='कृपया फिर कोशिश करें। '+prompt
@@ -247,40 +206,11 @@ _HINGLISH_MARKERS = re.compile(
 
 
 def detect_language(text, fallback='en'):
-    """Detect switches each turn; keep numbers, email and short answers neutral."""
+    """Detect Devanagari Hindi or Romanized Hinglish mid-call."""
     if not isinstance(text, str) or not text.strip() or '@' in text:
         return fallback
-    requested = requested_language(text)
-    if requested:
-        return requested
-    if re.search(r'[\u0C80-\u0CFF]', text):
-        return 'kn'
     if re.search(r'[\u0900-\u097F]', text):
         return 'hi'
     if len(_HINGLISH_MARKERS.findall(text)) >= 1:
         return 'hinglish'
-    # Clear English words/date-time answers switch back to English cleanly
-    # instead of staying trapped in a prior Hindi/Kannada turn.
-    if re.search(r'\b(?:today|tomorrow|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|'
-                 r'january|february|march|april|june|july|august|september|october|november|december|'
-                 r'jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|morning|afternoon|evening|night|'
-                 r'what|which|where|when|how|please|would|could|can|want|need|tell|book|cancel|'
-                 r'confirm|next|available|appointment|doctor|bed|general|private|icu|emergency|slot|time|date)\b', text, re.I):
-        return 'en'
-    if re.search(r'\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?\b', text, re.I):
-        return 'en'
     return fallback
-
-
-SUPPORTED = ('en', 'hi', 'kn', 'hinglish')
-
-
-def requested_language(text):
-    """Recognize only a language-change command, never a booking confirmation."""
-    q = ' '.join(text.casefold().strip(' .!?।').split())
-    for lang, names in (('en', 'english|ಇಂಗ್ಲಿಷ್|ಇಂಗ್ಲಿಷ್‌ನಲ್ಲಿ|ಅಂಗ್ಲಿಷ್|ಅಂಗ್ಲಿಷ್‌ನಲ್ಲಿ|अंग्रेजी|अंग्रेज़ी'),
-                        ('hi', 'hindi|हिंदी|हिन्दी|ಹಿಂದಿ|ಹಿಂದಿಯಲ್ಲಿ'),
-                        ('kn', 'kannada|ಕನ್ನಡ|ಕನ್ನಡದಲ್ಲಿ|कन्नड़')):
-        if re.fullmatch(r'(?:(?:please )?(?:speak|reply|answer|switch|talk|continue)(?: to| in)? |(?:please )?in )?(?:'+names+r')(?: please| में बोलो| में बताओ| में जवाब दो| में बात करें| ಮಾತನಾಡಿ| ಮಾತಾಡಿ| ಉತ್ತರಿಸಿ)?', q):
-            return lang
-    return None

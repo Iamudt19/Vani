@@ -1,8 +1,8 @@
-import threading, json, os, mimetypes, time, queue
+import threading, json, os, mimetypes, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import care, booking, services, desk, checkout, delivery, language
+import care, booking, services, desk, checkout, delivery
 import storage, waitlist, reminders, front_call, public_api
 from tts_runtime import SpeechRuntime, SpeechUnavailable
 from dotenv import load_dotenv
@@ -23,8 +23,6 @@ if public and storage.backend() == 'mongodb':
         raise RuntimeError('Run scripts/upgrade_runtime.py before enabling public bookings.')
 elif os.getenv('VANI_SKIP_STARTUP_SETUP') != '1':
     care.setup(); booking.setup(); desk.setup()
-    import booking_forms
-    booking_forms.setup_sqlite()
 runtime = SpeechRuntime(root, public=public)
 _response_cache = {}
 _cache_lock = threading.Lock()
@@ -208,9 +206,6 @@ def ready():
 import re as _top_re
 _live_transcripts = {}
 _tx_lock = threading.Lock()
-_live_events = queue.Queue(maxsize=1024)
-_event_worker_lock = threading.Lock()
-_event_worker = None
 
 
 def _mask_pii(text):
@@ -219,36 +214,10 @@ def _mask_pii(text):
     # Mask 10-digit mobile numbers and 6-digit OTPs in the live monitor view.
     t = _top_re.sub(r'\b[6-9]\d{9}\b', '••••••••••', text)
     t = _top_re.sub(r'\b\d{6}\b', '••••••', t)
-    t = _top_re.sub(r'\S+@\S+', '[email hidden]', t)
     return t[:260]
 
 
 def record_live_event(sid, lang, result, caller_text=''):
-    """Queue monitoring writes off the caller's response path."""
-    global _event_worker
-    if not sid or not isinstance(result, dict):
-        return
-    snapshot = dict(result)
-    result.pop('_whisperNote', None)
-    with _event_worker_lock:
-        if _event_worker is None or not _event_worker.is_alive():
-            def consume():
-                while True:
-                    item = _live_events.get()
-                    try:
-                        _write_live_event(*item)
-                    finally:
-                        _live_events.task_done()
-            _event_worker = threading.Thread(target=consume, daemon=True, name='live-monitor')
-            _event_worker.start()
-    try:
-        _live_events.put_nowait((sid, lang, snapshot, _mask_pii(caller_text), booking.stamp()))
-    except queue.Full:
-        import logging
-        logging.warning('Live monitoring queue full; event dropped')
-
-
-def _write_live_event(sid, lang, result, caller_text, at):
     """Log privacy-safe metadata, sentiment radar & masked live chat preview."""
     if not sid or not isinstance(result, dict):
         return
@@ -256,7 +225,7 @@ def _write_live_event(sid, lang, result, caller_text, at):
         import sentiment
         tok = desk.token(sid)
         prefix = tok[:8]
-        now = at
+        now = booking.stamp()
         reply_text = _mask_pii(str(result.get('reply') or ''))
         whisper_note = result.pop('_whisperNote', None)
         sentiment.observe(prefix, caller_text, result)
@@ -272,17 +241,12 @@ def _write_live_event(sid, lang, result, caller_text, at):
             if len(buf) > 40:
                 del buf[:-40]
         service = result.get('department') or result.get('service') or result.get('topic') or 'General'
-        stage = ('Staff request' if result.get('handoff') else 'Safety guidance' if result.get('safety')
-                 else 'Booking updated' if result.get('booking') else 'Payment received' if result.get('paidReference')
-                 else 'Payment pending' if result.get('linkReference') else 'Cancelled' if result.get('cancelled')
-                 else result.get('step') or 'Answer')
+        stage = result.get('step') or ('Staff request' if result.get('handoff') else 'Booking updated' if result.get('booking') else 'Answer')
         ref = result.get('booking') or result.get('linkReference') or result.get('paidReference') or result.get('handoff')
         source = result.get('source') or 'CarePlus'
         lat = int(result['responseMs']) if isinstance(result.get('responseMs'), (int, float)) else None
         def write(c):
             c.upsert('desk_calls', {'token': tok}, {'seen': now}, dict(started=now, ended=None))
-            if result.get('safety') and not result.get('handoff'):
-                desk.queue_safety_review(c,tok,now)
             c.insert('desk_events', dict(
                 id=None, token=tok, at=now, language=lang or 'en',
                 service=str(service)[:40], stage=str(stage)[:40],
@@ -291,9 +255,8 @@ def _write_live_event(sid, lang, result, caller_text, at):
             ))
         care.transact(write, guards=[])
         clear_cache('/api/desk','/api/records','queue_count')
-    except Exception as exc:
-        import logging
-        logging.warning('Live monitoring write failed (%s)', type(exc).__name__)
+    except Exception:
+        pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -319,9 +282,6 @@ class Handler(BaseHTTPRequestHandler):
             pass  # The client cancelled while synthesis was in progress.
 
     def payload(self,obj,status=200):
-        if self.path.split('?')[0]=='/api/ask':
-            import reply_policy
-            obj=reply_policy.apply(obj)
         # /api/records is a map of table names to row arrays; metadata belongs
         # on wrapped responses so existing call clients can iterate every table.
         if isinstance(obj,dict) and self.path.split('?')[0]!='/api/records':
@@ -355,29 +315,6 @@ class Handler(BaseHTTPRequestHandler):
                     rows=c.select('hospital',['detail','value'],{'detail':{'$in':keys}}).fetchall()
                     return dict(directory=dict(hospital=[['detail','value'],*rows]))
             return self.payload(cached_json('directory',30,load_directory))
-        if path=='/api/public-dashboard':
-            import public_dashboard
-            return self.payload(cached_json('public-dashboard',15,public_dashboard.snapshot))
-        if path=='/api/call-history':
-            import public_dashboard
-            from urllib.parse import parse_qs
-            page=parse_qs(self.path.partition('?')[2]).get('page',['0'])[0]
-            if not _top_re.fullmatch('[0-9]{1,5}',page):return self.send_error(400)
-            return self.payload(public_dashboard.history(int(page)))
-        if path=='/api/live-activity':
-            import public_dashboard
-            return self.payload(cached_json('live-activity',3,public_dashboard.live_snapshot))
-        if path=='/api/booking-form':
-            from urllib.parse import parse_qs
-            import booking_forms
-            tok_q=(parse_qs(self.path.split('?',1)[1] if '?' in self.path else '').get('token') or [''])[0].strip()
-            res=booking_forms.load_form(tok_q)
-            return self.payload(res,200 if res.get('ok') else 400)
-        if path=='/api/qr':
-            # The public dialer URL contains no patient or session information.
-            import checkin
-            base=os.getenv('VANI_ALLOWED_ORIGINS','https://vani-sepia-five.vercel.app').split(',')[0].strip().rstrip('/')
-            return self.send(checkin.qr_svg(base+'/phone'),'image/svg+xml')
         if public and path=='/api/queue-count' and not public_api.admin(self.headers):
             return self.payload({'count':0,'available':False})
         if public and not public_api.admin(self.headers):
@@ -422,6 +359,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload(cached_json('evals',30,load_evals))
             except (OSError,ValueError):
                 return self.payload({'available':False,'outcomes':[],'live_reviews':[]},500)
+        if path=='/api/qr':
+            import io, qrcode, qrcode.image.svg
+            base=os.getenv('VANI_ALLOWED_ORIGINS','https://vani-sepia-five.vercel.app').split(',')[0].strip().rstrip('/')
+            target=base+'/phone'
+            img=qrcode.make(target,image_factory=qrcode.image.svg.SvgPathImage,border=2)
+            buf=io.BytesIO()
+            img.save(buf)
+            return self.send(buf.getvalue(),'image/svg+xml')
+        if path=='/api/booking-form':
+            from urllib.parse import parse_qs
+            import booking_forms
+            tok_q=(parse_qs(self.path.split('?',1)[1] if '?' in self.path else '').get('token') or [''])[0].strip()
+            res=booking_forms.load_form(tok_q)
+            return self.payload(res,200 if res.get('ok') else 400)
         if path=='/api/checkin/qr':
             from urllib.parse import parse_qs
             import checkin
@@ -496,13 +447,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_error(400)
                 raw=self.rfile.read(size).decode('utf-8','replace')
                 form={k:v[0] for k,v in parse_qs(raw,keep_blank_values=True).items()}
-                if public:
-                    from twilio.request_validator import RequestValidator
-                    token=os.getenv('TWILIO_AUTH_TOKEN','')
-                    base=os.getenv('RENDER_EXTERNAL_URL','https://vani-rfih.onrender.com').rstrip('/')
-                    if not token or not RequestValidator(token).validate(
-                            base+'/api/twilio/voice',form,self.headers.get('X-Twilio-Signature','')):
-                        return self.send_error(403)
                 call_sid=(form.get('CallSid') or '').strip()
                 if not call_sid or len(call_sid)>80:
                     return self.send_error(400)
@@ -550,8 +494,7 @@ class Handler(BaseHTTPRequestHandler):
                     elapsed_ms=int((time.monotonic()-t0)*1000)
                     import logging
                     logging.info('twilio_turn ms=%d step=%s',elapsed_ms,(result or {}).get('step') or 'info')
-                    if result:result['responseMs']=elapsed_ms
-                    record_live_event(sid,'en',result,user_text)
+                    threading.Thread(target=record_live_event,args=(sid,'en',result,user_text),daemon=True).start()
                     reply=(result or {}).get('reply') or 'Sorry, I did not catch that. How can I help you?'
                     if result.get('handoff'):
                         reply+=' Our team has received your call summary.'
@@ -587,9 +530,9 @@ class Handler(BaseHTTPRequestHandler):
                 ).encode('utf-8')
                 return self.send(fallback,'text/xml; charset=utf-8')
         webhook=self.path=='/api/razorpay/webhook'
-        patient_routes=('/api/session','/api/call','/api/heartbeat','/api/end','/api/ask','/api/prefetch','/api/voice','/api/transcribe',
+        patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/prefetch','/api/voice',
                         '/api/create-order','/api/verify-payment','/api/payment-status','/api/payment',
-                          '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token','/api/checkin','/api/booking-form/submit')
+                        '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token','/api/checkin','/api/booking-form/submit')
         staff=public_api.admin(self.headers) if public else True
         if public and not webhook and self.path not in patient_routes and not staff:
             return self.payload({'error':'Staff authorization required.'},403)
@@ -601,7 +544,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(415)
         try:
             size=int(self.headers.get('Content-Length','0'))
-            if not 0<size<=(2100000 if self.path=='/api/transcribe' else 65536 if webhook else 8192):
+            if not 0<size<=(65536 if webhook else 8192):
                 return self.send_error(400)
             raw=self.rfile.read(size)
             if webhook:
@@ -618,19 +561,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not public_api.permit('new:'+self.client_address[0],count=30,seconds=60):
                     return self.payload({'error':'Too many sessions. Please wait.'},429)
                 return self.payload(public_api.new_session(data.get('mailbox')))
-            if self.path == '/api/booking-form/submit':
-                import booking_forms
-                if public and public_api.workflow()!='booking':
-                    return self.payload({'ok':False,'error':'Online booking is currently unavailable.'},503)
-                if not (public_api.permit('booking-form:'+self.client_address[0],count=30,seconds=600)
-                        and public_api.permit('booking-form-global',count=200,seconds=600)):
-                    return self.payload({'ok':False,'error':'Too many booking requests. Please try later.'},429)
-                try:
-                    result=booking_forms.submit_form(data.get('token',''),data)
-                    clear_cache('/api/desk','/api/records','queue_count')
-                    return self.payload(result)
-                except ValueError as exc:
-                    return self.payload({'ok':False,'error':str(exc)},400)
             sid=data.get('session','')
             if not isinstance(sid,str) or len(sid)>80:return self.send_error(400)
             production=public and public_api.workflow()=='booking'
@@ -640,23 +570,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.payload({'error':'Too many requests. Please wait.'},429)
             if public and not public_api.permit('ip:'+self.client_address[0],count=180,seconds=60):
                 return self.payload({'error':'Too many requests. Please wait.'},429)
-            if self.path=='/api/heartbeat':
-                if not public_api.valid_session(sid):
-                    return self.payload({'error':'Session expired. Start a new call.'},401)
-                if production:desk.heartbeat(sid)
-                return self.payload({'ok':True})
-            if self.path=='/api/transcribe':
-                import transcription
-                # Unlike text-only directory queries, audio requests always
-                # require a signed session before using the speech provider.
-                if public and not public_api.valid_session(sid):
-                    return self.payload({'error':'Session expired. Start a new call.'},401)
-                try:
-                    return self.payload(transcription.transcribe(data.get('audio'),data.get('mime')))
-                except ValueError as exc:
-                    return self.payload({'error':str(exc)},400)
-                except transcription.TranscriptionUnavailable as exc:
-                    return self.payload({'error':str(exc)},503)
             if production and public_api.valid_session(sid):
                 # Reminder mailboxes are derived from the authenticated session;
                 # caller-supplied mailbox IDs never grant access to another inbox.
@@ -701,17 +614,14 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     return self.payload({'error':f'LiveKit token failed ({type(exc).__name__}).'},500)
             if self.path=='/api/twilio/call-me':
-                import hashlib
-                import twilio_support
-                if not public_api.valid_session(sid) or data.get('consent') is not True:
-                    return self.payload({'error':'Start a call test and consent to the callback first.'},401)
-                number=twilio_support.call_number(data.get('mobile'))
-                if not number:
-                    return self.payload({'error':'Enter a 10-digit Indian number or an international number with +country code.'},400)
-                target=hashlib.sha256(number.encode()).hexdigest()
-                if not (public_api.permit('call-target:'+target,count=2,seconds=600) and
-                        public_api.permit('call-global',count=10,seconds=60)):
-                    return self.payload({'error':'Call test limit reached. Please wait before retrying.'},429)
+                import re as _re
+                number=_re.sub(r'\D','',str(data.get('mobile') or ''))
+                if _re.fullmatch(r'[6-9]\d{9}',number):
+                    number='+91'+number
+                elif _re.fullmatch(r'91[6-9]\d{9}',number):
+                    number='+'+number
+                else:
+                    return self.payload({'error':'Enter a valid 10-digit Indian mobile number.'},400)
                 if not all(os.getenv('TWILIO_'+k) for k in ('ACCOUNT_SID','AUTH_TOKEN','PHONE_NUMBER')):
                     return self.payload({'error':'Twilio Voice is not configured on Render.'},503)
                 try:
@@ -727,15 +637,16 @@ class Handler(BaseHTTPRequestHandler):
                         status_callback=base_url+'/api/twilio/voice',
                         status_callback_event=['completed'],
                     )
-                    try:
-                        desk.call('twilio-'+call.sid,'start')
-                    except Exception:
-                        pass  # The call was already accepted by Twilio.
+                    desk.call('twilio-'+call.sid,'start')
                     clear_cache('/api/desk')
-                    return self.payload({'ok':True,'status':call.status,'message':'Twilio accepted the call request. Your phone may ring shortly.'})
+                    return self.payload({'ok':True,'callSid':call.sid,'message':f'Calling {number} from Vani…'})
                 except Exception as exc:
                     code=getattr(exc,'code',None)
-                    return self.payload({'error':'Call could not be placed. '+twilio_support.error_message(code,voice=True)},502)
+                    if code==21608:
+                        return self.payload({'error':'Twilio trial: verify this number under Verified Caller IDs in Twilio Console first.'},400)
+                    if code==21215:
+                        return self.payload({'error':'Twilio Geo Permissions: enable India (+91) under Voice → Settings → Geo permissions.'},400)
+                    return self.payload({'error':f'Could not place call ({type(exc).__name__}).'},502)
             if self.path=='/api/notify':
                 import notifications,payment_email
                 ref,channel=data.get('reference'),data.get('channel')
@@ -813,8 +724,16 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/prefetch':
                 q=str(data.get('question') or '')
                 lang=data.get('lang','en')
-                if lang not in language.SUPPORTED:lang='en'
+                if lang not in ('en','hi','hinglish'):lang='en'
                 return self.payload(public_api.prefetch(q,lang))
+            if self.path=='/api/booking-form/submit':
+                import booking_forms
+                try:
+                    res=booking_forms.submit_form(data.get('token',''),data)
+                    clear_cache('/api/desk','/api/records','queue_count')
+                    return self.payload(res)
+                except ValueError as exc:
+                    return self.payload({'ok':False,'error':str(exc)},400)
             if self.path=='/api/whisper':
                 import whisper
                 sess_prefix=str(data.get('session') or '').strip()
@@ -847,14 +766,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self.payload({'ok':True,**info,'message':f"Queued delay alert (+{mins} min) for {info['queued']} patient(s) of {info['doctor']}."})
                 except ValueError as exc:
                     return self.payload({'error':str(exc)},400)
-            if self.path=='/api/record-edit':
-                import record_edit
-                try:
-                    record_edit.save(data)
-                except ValueError as error:
-                    return self.payload({'error':str(error)},400)
-                clear_cache('/api/desk','/api/records','public-dashboard','directory')
-                return self.payload({'message':'Saved.'})
             if self.path=='/api/staff':
                 if data.get('action')=='Send reminder':
                     result_msg=reminders.send_now(data['id'])
@@ -868,44 +779,21 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(q,str) or not 0<len(q)<=400 or not isinstance(topic,str):
                     return self.send_error(400)
                 lang=data.get('lang','en')
-                if lang not in language.SUPPORTED:return self.send_error(400)
-                lang=language.detect_language(q,lang)
-                if not production:
-                    with care.connect(readonly=True) as context_db:
-                        context_draft=context_db.select('booking_calls',['state'],{'session':sid}).fetchone()
-                        grounded=public_api.contextual_reply(sid,q,topic,context_draft,context_db)
-                    if grounded:
-                        grounded=language.translate(grounded,lang)
-                        grounded['detectedLang']=lang
-                        public_api.conversation_context.remember(sid,q,grounded)
-                        return self.payload(grounded)
+                if lang not in ('en','hi','hinglish'):return self.send_error(400)
                 if public:
                     started=time.monotonic()
                     if public_api.private_question(q):
-                        return self.payload(dict(language.translate(booking.result('Please contact reception for patient records. '
-                                                          'Confidential information requires identity verification and appropriate authorization. '
-                                                          'A name and phone number alone do not establish authorization to access someone else\'s records.'), lang),detectedLang=lang))
+                        return self.payload(booking.result('Please contact reception for patient records.'))
                     answer=(public_api.answer(sid,q,topic,lang,data.get('reminderMailbox')) if production else
-                            front_call.answer(sid,q) if lang=='en' else language.translate(care.answer(language.normalize(q,''), readonly=True,public=True),lang))
-                    answer.setdefault('detectedLang',lang)
-                    if not production:
-                        public_api.conversation_context.remember(sid,q,answer)
+                            front_call.answer(sid,q) if lang=='en' else care.answer(q, readonly=True,public=True))
                     answer['responseMs']=round((time.monotonic()-started)*1000,2)
                     if answer.get('booking') or answer.get('paidReference') or answer.get('receptionReference') or answer.get('handoff') or answer.get('link'):
                         clear_cache('/api/desk','/api/records','queue_count')
                     if production and sid:
-                        record_live_event(sid,answer.get('detectedLang',lang),answer,q)
+                        threading.Thread(target=record_live_event,args=(sid,answer.get('detectedLang',lang),answer,q),daemon=True).start()
                     return self.payload(answer)
                 inbox_id=data.get('reminderMailbox')
                 if inbox_id is not None:reminders.mailbox(inbox_id)
-                if language.requested_language(q):
-                    return self.payload(public_api.answer(sid,q,topic,lang,inbox_id))
-                engine_lang=lang
-                if lang=='kn':
-                    with care.connect(readonly=True) as c:
-                        active=c.select('booking_calls',['state'],{'session':sid}).fetchone()
-                    q=language.normalize(q,json.loads(active[0]).get('step','') if active else '')
-                    engine_lang='en'
                 telephone=data.get('channel')=='sip-demo'
                 # An already-open demo tab can opt in without losing its hold.
                 upgrade=q.strip().lower().rstrip('.!')=='send real sms' and bool(sid) and not telephone
@@ -920,10 +808,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.payload(booking.result('Start a new telephone demo call. SMS is disabled for this channel.'))
                 if sms and not public_api.sms_configured():
                     return self.payload(booking.result('SMS is unavailable. Start a new demo call.'))
-                r=desk.route(sid,q,engine_lang,payments=not telephone,
+                r=desk.route(sid,q,lang,payments=not telephone,
                              live_transfer=telephone and data.get('transfer') is True)
                 if not r:
-                    r=booking.turn(sid,q,topic,engine_lang)
+                    r=booking.turn(sid,q,topic,lang)
                     if sms:delivery.notify(sid,r,lang)
                 if sms:r.pop('otp',None)
                 if r.get('booking') and inbox_id and not telephone:
@@ -933,10 +821,6 @@ class Handler(BaseHTTPRequestHandler):
                         row=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
                     if row:r['mobileSuffix']=json.loads(row[0]).get('mobile','')[-4:]
                 r['smsEnabled']=sms
-                if lang=='kn' or (lang in ('hi','hinglish') and language.detect_language(r['reply'],'en')=='en'):
-                    r=language.translate(r,lang)
-                r['detectedLang']=lang
-                public_api.conversation_context.remember(sid,q,r)
                 return self.payload(desk.record(sid,lang,r,payments=not telephone))
             if self.path=='/api/voice' or opening:
                 text,voice,speed=data['text'],data['voice'],data['speed']
@@ -959,16 +843,12 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,KeyError):
             self.send_error(400)
         except storage.TransactionRetryExhausted as exc:
-            import logging
-            logging.warning('Database transaction exhausted stage=%s cause=%s', exc.stage, type(exc.__cause__).__name__)
-            self.payload({'error':'The server is busy right now. Please wait a moment and try again.' if not exc.outcome_unknown else 'Database busy. Check booking or payment status before retrying.',
-                          'retryable':not exc.outcome_unknown,
+            self.payload({'error':'Database busy. Check booking or payment status before retrying.',
                           'outcomeUnknown':exc.outcome_unknown},503)
         except Exception as error:
             import logging
             logging.error('Request failed route=%s type=%s',self.path if self.path in patient_routes else 'other',type(error).__name__)
-            self.payload({'error':'The server is temporarily unavailable or updating. Please wait a moment and try again.',
-                          'retryable':True},503)
+            self.payload({'error':'A required service is temporarily unavailable. Please try again later.'},503)
 
 def _warm_desk_cache():
     try:

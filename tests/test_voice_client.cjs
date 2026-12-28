@@ -51,20 +51,11 @@ function harness(options={}) {
   }
   const module={exports:{}};
   const context={exports:module.exports,module,window,fetch,Response,Headers,AbortController,DOMException,crypto:webcrypto,
-    location:options.location??{hostname:'test.invalid',port:''},navigator:{userAgent:'Desktop'},matchMedia:()=>({matches:false}),
-    localStorage:{getItem:()=>options.savedLanguage},
     performance,console,setTimeout:window.setTimeout,clearTimeout:window.clearTimeout,
     SpeechSynthesisUtterance:class {constructor(text){this.text=text}},
-    AudioContext:options.AudioContext??class {constructor(){throw Error('No audio device in test')}},
+    AudioContext:class {constructor(){throw Error('No audio device in test')}},
     require(name){
-      if(name==='./replyMessages'){
-        const source=fs.readFileSync(path.join(__dirname,'../web/call/src/hooks/replyMessages.ts'),'utf8');
-        const exports={};
-        vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports});
-        return exports;
-      }
       if(name==='react')return react;
-      if(name==='./multilingualMicrophone')return {MultilingualMicrophone:{supported:()=>false}};
       if(name==='./conversation')return {command:()=>undefined,resemblesPlayback:()=>false};
       if(name==='./reminderMailbox')return {reminderMailbox:()=> 'private-mailbox'};
       throw Error('Unexpected module '+name);
@@ -79,13 +70,6 @@ function harness(options={}) {
     errors:()=>states.map(s=>s.value).filter(value=>typeof value==='string'),
   };
 }
-
-test('new calls start in English and local callers can keep their chosen language',()=>{
-  const location={hostname:'127.0.0.1',port:'8789'};
-  assert.equal(harness().call.lang,'en');
-  assert.equal(harness({location}).call.lang,'en');
-  assert.equal(harness({location,savedLanguage:'hi'}).call.lang,'hi');
-});
 
 test('public calls obtain a server session and declined browser voice leaves usable text', async()=>{
   const h=harness();
@@ -367,35 +351,4 @@ test('reminder capability repairs malformed or nonUUID4 browser storage before s
     assert.equal(module.exports.reminderMailbox(),repaired);
     assert.equal(stored,repaired);
   }
-});
-
-test('optimized speech starts before the second sentence is ready and reports the slowest stage',async()=>{
-  const players=[];
-  class AudioContext {
-    state='running';
-    async resume(){}
-    async decodeAudioData(){return {}}
-    createGain(){return {connect(){},disconnect(){},gain:{}}}
-    createBufferSource(){return {connect(){},disconnect(){},stop(){},start(){players.push(this)}}}
-  }
-  const first='The reception desk is open every day.';
-  const rest='Our team can help you with appointment scheduling and directions to the correct department.';
-  let complete;
-  const audio=()=>new Response('audio',{headers:{'Server-Timing':'tts_queue;dur=1, tts_synthesis;dur=500'}});
-  const h=harness({tts:'kokoro',AudioContext,fetch(route,init,body){
-    if(route==='/api/ask')return json({reply:first+' '+rest});
-    if(route==='/api/voice')return body.text===rest?new Promise(resolve=>{complete=resolve}):audio();
-  }});
-  await h.call.startCall();
-  await new Promise(setImmediate);
-  const previous=players.length;
-  await h.call.sendTextTurn('When is reception open?');
-  h.rerender();
-  assert.equal(players.length,previous+1);
-  assert.match(h.call.lastLatency.report,/Longest stage: Synthesis/);
-  assert.equal(h.requests.filter(r=>r.route==='/api/ask').length,1);
-  assert.deepEqual(h.requests.filter(r=>r.route==='/api/voice').slice(-2).map(r=>r.body.text),[first,rest]);
-  complete(audio());
-  await players.at(-1).onended();
-  assert.equal(players.length,previous+2);
 });

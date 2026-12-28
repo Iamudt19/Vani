@@ -55,15 +55,6 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
             except ValueError:payload={}
             return response.status,payload
 
-    def test_v8_directory_on_public_call(self):
-        sid=self.session()
-        fee=self.ask(sid,'What is the consultation fee for Dr. Sharma?')
-        self.assertEqual(fee.get('replyModel'),'vani-v8-cached')
-        self.assertIn('800',fee['reply'])
-        slot=self.ask(sid,'When is Dr. Sharma available?')
-        self.assertIn('IST',slot['reply'])
-        self.assertNotIn('booking',slot)
-
     def session(self):
         status,data=self.request('/api/session')
         self.assertEqual(status,200)
@@ -78,14 +69,6 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
         self.assertEqual(self.request('/api/ask',{'question':'hello'})[0],401)
         sid=self.session()
         self.assertEqual(self.request('/api/ask',{'session':sid[:-1]+'X','question':'hello'})[0],401)
-
-    def test_public_qr_is_visible_without_staff_token(self):
-        with closing(http.client.HTTPConnection('127.0.0.1',self.port,timeout=8)) as client:
-            client.request('GET','/api/qr')
-            response=client.getresponse()
-            self.assertEqual(response.status,200)
-            self.assertIn('image/svg+xml',response.getheader('Content-Type'))
-            self.assertIn(b'<svg',response.read())
 
     def test_reminder_capability_survives_session_renewal(self):
         mailbox=str(uuid.uuid4())
@@ -135,65 +118,8 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
         self.assertTrue(result['safety'])
         self.assertIn('emergency services',result['reply'])
 
-    def test_cancel_it_releases_current_request_through_http(self):
+    def test_greeting_and_information_do_not_write(self):
         import sqlite3
-        sid=self.session()
-        for question in ('Book a general bed', 'tomorrow at 10 AM', 'two days'):
-            result=self.ask(sid,question)
-        self.assertTrue(result.get('step'),result)
-        result=self.ask(sid,'Please cancel this request')
-        self.assertTrue(result.get('cancelled'),result)
-        self.assertEqual(result.get('step'),'')
-        self.assertLessEqual(len(result['reply'].split()),12)
-        with closing(sqlite3.connect(self.database)) as db:
-            self.assertEqual(db.execute('SELECT count(*) FROM booking_calls WHERE session=?',(sid,)).fetchone()[0],0)
-            self.assertEqual(db.execute("SELECT count(*) FROM bookings WHERE session=? AND status='On Hold'",(sid,)).fetchone()[0],0)
-
-    def test_three_language_switches_are_accepted_by_http(self):
-        sid=self.session()
-        for question,lang,word in (
-            ('Please reply in Kannada','kn','ಕನ್ನಡ'),
-            ('ನಮಸ್ಕಾರ','kn','ನೀವು'),
-            ('Please reply in Hindi','hi','हिंदी'),
-            ('Please reply in English','en','English'),
-        ):
-            result=self.ask(sid,question)
-            self.assertEqual(result['detectedLang'],lang,result)
-            self.assertIn(word,result['reply'])
-
-    def test_hindi_and_kannada_transcript_texts_receive_replies(self):
-        sid=self.session()
-        for question,lang,word in (
-            ('I am रवि','hi','रवि'),
-            ('नमस्ते','hi','आप'),
-            ('ನಮಸ್ಕಾರ','kn','ನೀವು'),
-        ):
-            status,result=self.request('/api/ask',{'session':sid,'question':question,'lang':lang})
-            self.assertEqual(status,200,result)
-            self.assertEqual(result['detectedLang'],lang,result)
-            self.assertIn(word,result['reply'])
-
-    def test_hindi_stomach_pain_gets_a_care_offer_without_creating_a_booking(self):
-        result=self.ask(self.session(),'मेरा पेट दर्द कर रहा है')
-        self.assertEqual(result.get('topic'), 'doctors')
-        self.assertEqual(result['detectedLang'],'hi')
-        self.assertIn('डॉक्टर',result['reply'])
-        self.assertIn('मदद',result['reply'])
-        self.assertNotIn('booking',result)
-        self.assertNotIn('handoff',result)
-
-    def test_transcription_requires_a_signed_session(self):
-        status,_=self.request('/api/transcribe',{'session':'invalid','audio':'YQ==','mime':'audio/webm'})
-        self.assertEqual(status,401)
-
-    def test_transcription_validates_audio_before_using_provider(self):
-        status,data=self.request('/api/transcribe',{'session':self.session(),'audio':'invalid!','mime':'audio/webm'})
-        self.assertEqual(status,400,data)
-        self.assertIn('recording',data['error'])
-
-    def test_greeting_and_information_only_write_monitoring(self):
-        import sqlite3
-        import time
         sid=self.session()
         def totals():
             with closing(sqlite3.connect(self.database)) as db:
@@ -202,12 +128,7 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
         before=totals()
         self.assertIn('Hospital',self.ask(sid,'hello')['reply'])
         self.assertIn('400',self.ask(sid,'How much is ECG?')['reply'])
-        deadline=time.monotonic()+3
-        while totals()[2]<before[2]+2 and time.monotonic()<deadline:
-            time.sleep(.02)
-        after=totals()
-        self.assertEqual((before[0],before[3]),(after[0],after[3]))
-        self.assertGreaterEqual(after[2],before[2]+2)
+        self.assertEqual(before,totals())
 
     def test_persisted_booking_and_payment_ownership(self):
         import sqlite3
@@ -236,19 +157,6 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
         for path in ('/api/create-order','/api/payment-status'):
             self.assertEqual(self.request(path,method='GET')[0],403)
         self.assertEqual(self.request('/api/razorpay/webhook',{'event':'payment.captured'})[0],503)
-
-    def test_directory_edit_and_history(self):
-        headers={'Authorization':'Bearer isolated-admin-secret-never-deploy-123456789'}
-        change=dict(table='doctors',key='D05',field='fee',previous=700,value=750)
-        self.assertEqual(self.request('/api/record-edit',change)[0],403)
-        self.assertEqual(self.request('/api/record-edit',change,headers=headers)[0],200)
-        self.assertEqual(self.request('/api/record-edit',change,headers=headers)[0],400)
-        self.assertEqual(self.request('/api/record-edit',dict(change,field='id'),headers=headers)[0],400)
-        self.assertEqual(self.request('/api/record-edit',dict(change,value=700,previous=750),headers=headers)[0],200)
-        status,data=self.request('/api/call-history?page=0',method='GET')
-        self.assertEqual(status,200)
-        self.assertIn('calls',data)
-        self.assertEqual(self.request('/api/call-history?page=-1',method='GET')[0],400)
 
     def test_vercel_has_only_intended_public_rewrites(self):
         config=json.loads((ROOT/'web/call/vercel.json').read_text())

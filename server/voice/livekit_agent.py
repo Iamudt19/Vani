@@ -1,6 +1,6 @@
 """LiveKit Cloud + Deepgram STT/TTS voice worker powered by Vani's backend.
 
-Uses Deepgram for multilingual streaming speech recognition (nova-3, multi)
+Uses Deepgram for ultra-low-latency streaming speech recognition (nova-2, en-IN)
 and voice synthesis (aura-asteria-en), Silero VAD for local turn detection, and
 Vani's deterministic public_api.answer() engine for grounded hospital responses,
 bookings, OTP verification, Email OTP lookup, and Razorpay payment links.
@@ -79,10 +79,8 @@ async def entrypoint(ctx):
 
     vad = silero.VAD.load()
     dg_stt = deepgram.STT(
-        # Legacy en-IN/nova-2 environment settings must not silently disable
-        # the three-language microphone after a deployment.
-        model=os.getenv('DEEPGRAM_MULTILINGUAL_STT_MODEL', 'nova-3'),
-        language='multi',
+        model=os.getenv('DEEPGRAM_STT_MODEL', 'nova-2'),
+        language=os.getenv('DEEPGRAM_STT_LANGUAGE', 'en-IN'),
         interim_results=True,
         smart_format=True,
     )
@@ -100,37 +98,28 @@ async def entrypoint(ctx):
         if not text:
             return
         await _publish_transcript(room, 'assistant', text, extra)
-        # Aura's configured English voice must not read Hindi or Kannada.
-        # The web caller uses its matching browser voice for these languages.
-        if extra and extra.get('browserSpeech'):
-            return
         async with speak_lock:
             stream = dg_tts.synthesize(text)
             async for chunk in stream:
                 await audio_source.capture_frame(chunk.frame)
 
-    current_lang = 'en'
-
     async def handle_user_text(user_text: str):
-        nonlocal current_lang
         clean = (user_text or '').strip()
         if not clean:
             return
         await _publish_transcript(room, 'user', clean)
         loop = asyncio.get_running_loop()
         try:
-            result = await loop.run_in_executor(None, _answer_sync, room.name, clean, current_lang)
+            result = await loop.run_in_executor(None, _answer_sync, room.name, clean, 'en')
         except Exception as exc:
             log.warning('Vani answer failed (%s)', type(exc).__name__)
             result = {'reply': 'Sorry, I hit a temporary issue. Please try again.'}
         reply = (result or {}).get('reply') or 'Sorry, I did not catch that.'
-        current_lang = result.get('detectedLang', current_lang)
         extra = {
             k: result[k]
             for k in ('step', 'booking', 'bookings', 'link', 'handoff', 'verified', 'afterHours')
             if k in (result or {})
         }
-        extra.update(detectedLang=current_lang, browserSpeech=current_lang in ('hi', 'kn', 'hinglish'))
         await speak(reply, extra)
 
     # Allow typed turns / OTP keypad entries from /phone over DataChannel.

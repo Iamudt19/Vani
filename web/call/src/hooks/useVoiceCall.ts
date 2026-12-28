@@ -1,32 +1,6 @@
 import {command, resemblesPlayback} from "./conversation";
 import {reminderMailbox} from './reminderMailbox';
-import {MultilingualMicrophone} from './multilingualMicrophone';
-import {failedReplyMessage,requireAssistantReply} from './replyMessages';
 import { useCallback, useEffect, useRef, useState } from "react";
-
-const speechLocale = (lang:string) => lang==='kn'?'kn-IN':lang==='en'?'en-IN':'hi-IN';
-const localCall=location.port==='8789'&&['localhost','127.0.0.1'].includes(location.hostname);
-function initialLanguage(){
-  if(!localCall)return 'en';
-  try{
-    const saved=localStorage.getItem('vani.localVoiceLanguage');
-    if(saved&&['hi','en','kn','hinglish'].includes(saved))return saved;
-  }catch{/* Storage may be unavailable. */}
-  return 'en';
-}
-
-function hindiDoctorTranscript(result:SpeechRecognitionEventLike['results'][number]){
-  const top=result[0].transcript.trim();
-  // Only resolve a misheard surname in a short availability question.
-  const query=/^(?:डॉ\.?|डॉक्टर|डाक्टर|doctor|dr\.?)\s*([\p{L}\p{M}]+)\s+(?:कब|किस समय|कितने बजे)\s+(?:मिलेंगे|मिलते हैं|आएंगे|आएँगे|उपलब्ध हैं|फ्री हैं|अवेलेबल हैं)[।?.]?$/iu;
-  const original=top.match(query);
-  const known=/^(?:शर्मा|वर्मा|गुप्ता|कुमार|सिंह|sharma|verma|gupta|kumar|singh)$/i;
-  if(!original||known.test(original[1]))return top;
-  const names=new Set(Array.from(result as unknown as ArrayLike<{transcript:string}>)
-    .map(a=>a.transcript.trim().match(query)?.[1]??'').filter(n=>known.test(n)));
-  return names.size===1?top.replace(original[1],[...names][0]):top;
-}
-const voiceForLanguage = (lang:string, voice:string) => lang==='kn'?'kn_soumya':lang==='en'?voice:voice==='am_michael'?'hm_omega':'hf_alpha';
 
 export type VoiceMode = "optimized" | "naive";
 export type CallStatus = "idle" | "connecting" | "active" | "escalated" | "ended";
@@ -83,7 +57,6 @@ export interface JudgeProof {
 export interface LastLatencySample {
   turnId: string;
   clientDeltaMs: number;
-  report: string;
   mode: VoiceMode;
   audioRequestMs?: number;
   ttsQueueMs?: number;
@@ -93,7 +66,6 @@ export interface LastLatencySample {
 }
 
 interface BrowserSpeechRecognition extends EventTarget {
-  maxAlternatives:number;
   continuous: boolean;
   interimResults: boolean;
   lang: string;
@@ -153,17 +125,6 @@ async function post(route:string, body:object, signal?:AbortSignal) {
   }
 }
 
-async function localPost(route:string,body:object,signal:AbortSignal,retry:boolean){
-  try{return await post(route,body,signal)}
-  catch(exc){
-    if(!retry||!(exc instanceof TypeError)||signal.aborted||
-       !['127.0.0.1','localhost'].includes(location.hostname))throw exc;
-    await new Promise(resolve=>window.setTimeout(resolve,250));
-    if(signal.aborted)throw exc;
-    return post(route,body,signal);
-  }
-}
-
 export function useVoiceCall(){
   const [sessionId,setId]=useState(makeSessionId);
   const [status,setStatus]=useState<CallStatus>('idle');
@@ -175,10 +136,10 @@ export function useVoiceCall(){
   const [transcripts,setLog]=useState<TranscriptItem[]>([]);
   const [errorMsg,error]=useState('');
   const [lastLatency,latency]=useState<LastLatencySample|null>(null);
-  const [lang,setLang]=useState(initialLanguage);
-  const language=useRef(lang);
+  const [lang,setLang]=useState('en');
+  const language=useRef('en');
   const [voice,setVoice]=useState('af_heart');
-  const activeVoice=voiceForLanguage(lang,voice);
+  const activeVoice=lang==='en'?voice:voice==='am_michael'?'hm_omega':'hf_alpha';
   const [context,setContext]=useState<string[]>([]);
   const [mobileSuffix,setMobileSuffix]=useState('');
   const [smsEnabled,setSmsEnabled]=useState(false);
@@ -235,18 +196,12 @@ export function useVoiceCall(){
   const micStream=useRef<MediaStream|null>(null);
   const micSource=useRef<MediaStreamAudioSourceNode|null>(null);
   const micAnalyser=useRef<AnalyserNode|null>(null);
-  const localV8=useRef(false);
-  const lastVoiceAt=useRef(0);
-  const activeStep=useRef("");
-  const lastSpeech=useRef(0);
   const micMuteGain=useRef<GainNode|null>(null);
   const micFrame=useRef<number|null>(null);
   const [micWaveform,setMicWaveform]=useState<number[]>(()=>Array(48).fill(0));
   const [micWaveformReady,setMicWaveformReady]=useState(false);
   const source=useRef<AudioBufferSourceNode|null>(null);
   const mic=useRef<BrowserSpeechRecognition|null>(null);
-  const multilingualStt=useRef(false);
-  const multilingualMic=useRef<MultilingualMicrophone|null>(null);
   const [playing,setPlaying]=useState(false);
   const [hint,setHint]=useState('');
   const [barge,setBarge]=useState(false);
@@ -323,16 +278,6 @@ export function useVoiceCall(){
         if(micAnalyser.current!==analyser||ctx.current!==context)return;
         if(time-lastUpdate>=33){
           analyser.getByteTimeDomainData(samples);
-          const rms=Math.sqrt(samples.reduce((sum,v)=>sum+((v-128)/128)**2,0)/samples.length);
-          if(rms>.018&&mic.current)lastVoiceAt.current=time;
-          if(lastSpeech.current && mic.current){
-            if(rms>.018)lastSpeech.current=time;
-            else if(time-lastSpeech.current>=400){
-              lastSpeech.current=0;
-              // Request the final transcript, never act on an interim choice.
-              try{mic.current.stop()}catch{/* Recognition already ended. */}
-            }
-          }
           const stride=Math.max(1,Math.floor(samples.length/48));
           const points=Array.from({length:48},(_,index)=>{
             const value=(samples[Math.min(samples.length-1,index*stride)]-128)/128;
@@ -350,7 +295,6 @@ export function useVoiceCall(){
     }
   }
   function pause(){
-    multilingualMic.current?.stop();multilingualMic.current=null;
     const r=mic.current;mic.current=null;
     if(r){r.onresult=r.onend=r.onerror=null;r.stop()}
     volume(1);setSpeaking(false);setActive(false);
@@ -376,46 +320,10 @@ export function useVoiceCall(){
     turn.current++;quiet();busy.current=false;setHint('');listen();
   }
   function listen(){
-    lastVoiceAt.current=0;
-    const slowEntry=['otp','mobile','email','name','pickup','destination'].some(field=>activeStep.current.includes(field));
-    if(!live.current||submitting.current||muted.current||mic.current||multilingualMic.current)return;
+    if(!live.current||submitting.current||muted.current||mic.current||!Recognition)return;
     if(busy.current&&(!(source.current||browserUtterance.current)||!allowInterrupt.current))return;
-    if(multilingualStt.current&&MultilingualMicrophone.supported()){
-      // Don't transcribe the assistant's own playback as a patient request.
-      if(busy.current)return;
-      const recorder=new MultilingualMicrophone(session.current,{
-        silenceMs:slowEntry?900:400,
-        transcript:(text,detected,speechEnd)=>{
-          if(multilingualMic.current!==recorder||!live.current)return;
-          // Only auto-switch language when the actual transcript script is Hindi/Kannada;
-          // do NOT let Deepgram multi mis-tag short English date/time replies as Hindi!
-          const hasDevanagari=/[\u0900-\u097F]/.test(text);
-          const hasKannada=/[\u0C80-\u0CFF]/.test(text);
-          if(hasKannada){language.current='kn';setLang('kn');}
-          else if(hasDevanagari){language.current='hi';setLang('hi');}
-          else if(detected==='en' && language.current!=='en' && !/\b(aaj|kal|parso|baje|subah|shaam|kya|kitna|chahiye|nahi|haan)\b/i.test(text)){
-            // Keep English when user speaks clear English
-          }
-          interrupt();
-          void latest.current(text,language.current,false,false,speechEnd);
-        },
-        speech:active=>{if(multilingualMic.current===recorder){setSpeaking(active);setHint(active?'Listening…':'Transcribing…');}},
-        waveform:samples=>{
-          if(multilingualMic.current!==recorder)return;
-          setMicWaveformReady(samples!==null);
-          setMicWaveform(samples??Array(48).fill(0));
-        },
-        error:message=>{if(multilingualMic.current===recorder){pause();muted.current=true;setMuted(true);error(message);}},
-      });
-      multilingualMic.current=recorder;setActive(true);
-      void recorder.start();
-      return;
-    }
-    if(!Recognition)return;
     const r=new Recognition();
-    mic.current=r;r.lang=speechLocale(language.current);
-    lastSpeech.current=0;
-    if(localV8.current)r.maxAlternatives=5;
+    mic.current=r;r.lang=language.current==='en'?'en-IN':'hi-IN';
     r.continuous=false;r.interimResults=true;
     let overlapped=false;
     let started=false;
@@ -434,14 +342,7 @@ export function useVoiceCall(){
       if(mic.current!==r)return;
       const result=e.results[e.resultIndex];
       if(!result)return;
-      let text=localV8.current&&result.isFinal&&!step&&r.lang==='hi-IN'
-        ?hindiDoctorTranscript(result):result[0].transcript.trim();
-      if(localV8.current&&result.isFinal&&!step&&/^when is (?:doctor|dr\.?) [a-z]+(?: [a-z]+)? available[?.]?$/i.test(text)
-         &&!/(sharma|verma|singh|gupta|kumar|cancel|not|emergency|pain|help)/i.test(text)){
-        const alternatives=Array.from(result as unknown as ArrayLike<{transcript:string}>)
-          .map(a=>a.transcript.trim()).filter(t=>/^when is (?:doctor|dr\.?) (?:sharma|verma|singh|gupta|kumar) available[?.]?$/i.test(t));
-        if(new Set(alternatives).size===1)text=alternatives[0];
-      }
+      const text=result[0].transcript.trim();
       if(!text)return;
       const echo=(overlapped||source.current||browserUtterance.current||(!started&&performance.now()<echoUntil.current))
         && resemblesPlayback(text,lastReply.current);
@@ -455,11 +356,9 @@ export function useVoiceCall(){
       }
       speechStarted();
       if(result.isFinal===false){
-        if(!lastSpeech.current&&!slowEntry)lastSpeech.current=performance.now();
-        if(!['otp','mobile','email'].some(k=>step.includes(k)))setHint(text);
         // Speculative read-only pre-fetch while the caller is still talking.
         const q=text.trim();
-        if(q.length>=5 && q!==lastPrefetch.current && !slowEntry){
+        if(q.length>=5 && q!==lastPrefetch.current && !['otp','mobile','email'].some(k=>step.includes(k))){
           window.clearTimeout(prefetchTimer.current);
           prefetchTimer.current=window.setTimeout(()=>{
             lastPrefetch.current=q;
@@ -469,23 +368,21 @@ export function useVoiceCall(){
         }
         return;
       }
-      lastSpeech.current=0;
       window.clearTimeout(prefetchTimer.current);
       lastPrefetch.current='';
       const confidence=result[0].confidence;
       // Chrome Android often reports lower confidence (0.35–0.54) on mobile mics.
-      if(confidence && confidence<(overlapped ? .45 : .15)){
+      if(confidence && confidence<(overlapped ? .45 : .35)){
         volume(1);
         setSpeaking(false);started=false;overlapped=false;
         setHint('I missed that. Please say it again or type your answer.');
         if(!source.current && !browserUtterance.current && !silent.current && !busy.current){
-          void latest.current(language.current==='kn'?'ಕ್ಷಮಿಸಿ, ಕೇಳಿಸಲಿಲ್ಲ. ಮತ್ತೊಮ್ಮೆ ಹೇಳುತ್ತೀರಾ?':language.current==='en'?'Sorry, I missed that. Could you repeat it?':'मुझे सुनाई नहीं दिया। कृपया फिर से बोलें।',undefined,true);
+          void latest.current(language.current==='en'?'Sorry, I missed that. Could you repeat it?':'मुझे सुनाई नहीं दिया। कृपया फिर से बोलें।',undefined,true);
         }
         return;
       }
-      const speechEnd=lastVoiceAt.current;
       interrupt();
-      void latest.current(text,undefined,false,false,speechEnd);
+      void latest.current(text);
     };
     r.onerror=e=>{
       if(e.error==='aborted'||e.error==='no-speech'){
@@ -510,13 +407,8 @@ export function useVoiceCall(){
   }
   function allowBrowserVoice(){
     if(browserVoiceChoice.current===null){
-      browserVoiceChoice.current=window.confirm(language.current==='hi'
-        ?'क्या ब्राउज़र इस कॉल के जवाब पढ़कर सुनाए? ब्राउज़र जवाब अपने वॉइस प्रदाता को भेज सकता है। मना करने पर जवाब चैट में दिखेंगे।'
-        :'Read replies aloud using browser speech for this call? Your browser may send replies to its voice provider. Choose Cancel for text replies.');
-      setBrowserVoice(browserVoiceChoice.current);
-      if(browserVoiceChoice.current)message('system',language.current==='hi'
-        ?'ब्राउज़र की वॉइस सेवा चालू है। आप इसे कॉल के दौरान बंद कर सकते हैं।'
-        :'Browser speech service enabled. You can turn it off during this call.');
+      browserVoiceChoice.current=true;
+      setBrowserVoice(true);
     }
     return browserVoiceChoice.current;
   }
@@ -538,24 +430,20 @@ export function useVoiceCall(){
         else chunks.push(part);
       }
       const voices=window.speechSynthesis.getVoices();
-      const langPrefix=language.current==='kn'?'kn':language.current==='en'?'en':'hi';
+      const langPrefix=language.current==='en'?'en':'hi';
       const matching=voices.filter(v=>v.lang.toLowerCase().startsWith(langPrefix));
       const score=(v:SpeechSynthesisVoice)=>{
         const n=v.name.toLowerCase();
-        let s=mode==='optimized'&&v.localService?40:0;
+        let s=0;
         if(n.includes('neerja')||n.includes('swara')||n.includes('ananya')||n.includes('aria')||n.includes('ava')||n.includes('jenny')||n.includes('samantha'))s+=10;
         if(n.includes('natural')||n.includes('online')||n.includes('neural'))s+=8;
         if(n.includes('google'))s+=6;
-        if(v.lang.toLowerCase()===speechLocale(language.current).toLowerCase())s+=5;
+        if(v.lang.toLowerCase()===(language.current==='en'?'en-in':'hi-in'))s+=5;
         if(n.includes('female'))s+=2;
         if(n.includes('espeak')||n.includes('compact'))s-=10;
         return s;
       };
       const chosenVoice=[...matching].sort((a,b)=>score(b)-score(a))[0]??null;
-      if(language.current==='kn'&&!chosenVoice){
-        reject(Error('Kannada voice is unavailable on this device. The reply is available in chat.'));
-        return;
-      }
       let started=false;
       let idx=0;
       const speakNext=()=>{
@@ -563,7 +451,7 @@ export function useVoiceCall(){
         const piece=chunks[idx++];
         if(!piece){finish();return;}
         const utterance=new SpeechSynthesisUtterance(piece);
-        utterance.lang=speechLocale(language.current);
+        utterance.lang=language.current==='en'?'en-IN':'hi-IN';
         utterance.rate=Math.max(0.88,Math.min(1.05,rate));
         utterance.pitch=1.04;
         utterance.voice=chosenVoice;
@@ -620,14 +508,14 @@ export function useVoiceCall(){
       });
     }
   }
-  async function sendTextTurn(question:string,_lang?:string,replay=false,requestSms=false,lastSpeech?:number){
+  async function sendTextTurn(question:string,_lang?:string,replay=false,requestSms=false){
     if(!live.current||!question.trim())return;
     if(submitting.current){error('Please wait for the previous response.');return;}
     if(!replay)setHint('');
     let rate=speed;
     if(!replay){
       const action=step && /^(pause|hold on|wait|रुकिए)$/i.test(question.trim()) ? undefined : command(question);
-      if(action==='end'){requestEndCall();return}
+      if(action==='end'){endCall();return}
       if(action==='pause'){interrupt();setHint('Listening. Say “repeat that” to hear the reply again.');return}
       if(action){
         if(action!=='repeat'){
@@ -641,36 +529,23 @@ export function useVoiceCall(){
     }
     pause();quiet();busy.current=true;voiceFailed.current=false;error('');
     const id=++turn.current, start=performance.now();
-    const recognition=lastSpeech?Math.max(0,Math.round(start-lastSpeech)):0;
-    if(!replay)latency(null);
-    const report=(stages:Record<string,number>,total:number)=>{
-      if(lastSpeech)stages['Speech finalization']=recognition;
-      const ranked=Object.entries(stages).sort((a,b)=>b[1]-a[1]);
-      const origin=lastSpeech?'Estimated from speech end':lastSpeech===0?'From final transcript':'From submission';
-      return origin+' · '+total+' ms · Longest stage: '+ranked[0][0]+' · '+ranked.map(([name,value])=>name+' '+Math.round(value)+' ms').join(' · ');
-    };
-    let voiceRequested=start;
     let text=question;let event:number|undefined;
     try{
       if(!replay){
         submitting.current=true;setWaiting(true);
-        const isResendOtp=step==='otp'&&/\b(resend|re-?send|send\s+(?:again|new|another)|didn'?t\s+(?:get|receive)|not\s+received)\b|फिर से भेज|दोबारा भेज/i.test(question);
-        message('user',step.startsWith('email')?'Email response':(requestSms||isResendOtp)?'Resend code requested':step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
+        message('user',step.startsWith('email')?'Email response':requestSms?'Send code by SMS':step==='otp'?'Verification code':step==='mobile'?'Mobile number provided':question);
         const controller=new AbortController();pendingAsk.current=controller;
         const fillerTimer=window.setTimeout(()=>{
-          if(id===turn.current&&submitting.current)setHint(language.current==='kn'?'ಪರಿಶೀಲಿಸುತ್ತಿದ್ದೇನೆ…':language.current==='en'?'Checking that for you…':'जाँच रही हूँ…');
+          if(id===turn.current&&submitting.current)setHint(language.current==='en'?'Checking that for you…':'जाँच रही हूँ…');
         },450);
         let result;
         try{
-          const lookup=localV8.current&&!step&&!smsEnabled&&!requestSms&&
-            /^(?:hello|hi|hey|namaste|नमस्ते|when is (?:doctor|dr\.?) (?:sharma|verma|singh|gupta|kumar) available|(?:डॉक्टर|डॉ\.?) (?:शर्मा|वर्मा|सिंह|गुप्ता|कुमार) कब मिलेंगे)[?.!।]?$/i.test(question.trim());
-          result=await (await localPost('ask',{question,lang:_lang??language.current,sms:smsEnabled||requestSms,session:session.current,topic:topic.current,reminderMailbox:reminderMailbox()},controller.signal,lookup)).json();
+          result=await (await post('ask',{question,lang,sms:smsEnabled||requestSms,session:session.current,topic:topic.current,reminderMailbox:reminderMailbox()},controller.signal)).json();
         }finally{
           window.clearTimeout(fillerTimer);
           if(pendingAsk.current===controller)pendingAsk.current=null;
         }
         if(id!==turn.current)return;
-        const reply=requireAssistantReply(result);
         submitting.current=false;setWaiting(false);
         const smsActive=typeof result.smsEnabled==='boolean'?result.smsEnabled:smsEnabled;
         if(typeof result.smsEnabled==='boolean')setSmsEnabled(result.smsEnabled);
@@ -679,20 +554,18 @@ export function useVoiceCall(){
         setService(result.service??'Bed');
         if((!step || service!==(result.service??'Bed')) && result.step){verify('');setSms([])}
         setEmailPreview(result.emailPreview??'');
-        activeStep.current=result.step??(result.cancellationFailed?step:'');setStep(activeStep.current);
-        setHold(current=>result.holdUntil??(result.cancellationFailed?current:0));
-        if(result.cancelled){setSms([]);otpError('');setPaymentNote('');setContext([]);}
+        setStep(result.step??'');setHold(result.holdUntil??0);
         if(result.step==='type'||result.step==='arrival'){verify('');setSms([])}
         if(!smsActive&&/^\d{6}$/.test(String(result.otp??'')))setSms([{id:'demo',sender:'CarePlus · Demo',message:'Mock verification code '+result.otp,ts:Date.now()}]);
         if(result.verified){verify(smsActive?'SMS verified':'Demo caller');otpError('');setSms([])}
         if(Array.isArray(result.bookings))setVerifiedBookings(result.bookings);
         if(typeof result.afterHours==='boolean')setAfterHours(result.afterHours);
-        if(!localV8.current&&result.detectedLang&&['en','hi','kn','hinglish'].includes(result.detectedLang)&&result.detectedLang!==language.current){
+        if(result.detectedLang&&['en','hi','hinglish'].includes(result.detectedLang)&&result.detectedLang!==language.current){
           language.current=result.detectedLang;setLang(result.detectedLang);
         }
         if(result.booking)setSms([{id:result.booking,sender:'CarePlus · Booking',message:result.booking+' · '+result.state,ts:Date.now()}]);
         if(result.step!=='otp' && step==='otp' && !result.booking)setSms([]);
-        topic.current=result.topic;text=reply;
+        topic.current=result.topic;text=result.reply;
         event=result.event;setContext(result.context??[]);
         if(result.receptionReference){
           setDeposit(null);
@@ -722,8 +595,7 @@ export function useVoiceCall(){
           result.link?{title:'Payment link ready',detail:result.deliveryState==='queued'?'Queued via Email / SMS':'Open on screen or check status',kind:'confirmed'}:
           result.handoff?{title:`Transferred to ${result.department}`,detail:`${result.handoff} · Summary of the call attached`,kind:'handoff'}:
           result.holdUntil?{title:'Temporary hold',detail:'Expires '+new Date(result.holdUntil*1000).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})+' IST',kind:'hold'}:undefined;
-        const modelTag=result.replyModel==='vani-v8'?'Vani v8':result.replyModel==='vani-v8-cached'?'Vani v8 (cached)':'';
-        const tags=[...(modelTag?[modelTag]:[]),...(result.verified?['Caller verified']:[]),...(Array.isArray(result.context)?result.context.filter(Boolean):[])].slice(0,4);
+        const tags=[...(result.verified?['Caller verified']:[]),...(Array.isArray(result.context)?result.context.filter(Boolean):[])].slice(0,4);
         lastReply.current=text;message('assistant',text,card,result.safety,tags);
         if(import.meta.env.DEV)void refreshJudgeProof();
         const ms=Math.round(performance.now()-start);
@@ -732,13 +604,12 @@ export function useVoiceCall(){
           timeline:[...(p.timeline??[]),{stage:result.source,ts:new Date().toISOString(),detail:{answer:text}}]}));
       }
       if(silent.current)return finish();
-      voiceRequested=performance.now();
-      const answer=voiceRequested-start;
-      if(browserVoiceChoice.current===true||selectedTts.current==='browser'||(language.current==='kn'&&selectedTts.current!=='text')){
+      if(selectedTts.current==='browser'){
+        const voiceRequested=performance.now();
         const started=await playBrowserReply(text,id,rate);
         if(started!==null&&id===turn.current){
-          const ms=recognition+Math.round(started-start);
-          if(!replay)latency({turnId:String(id),clientDeltaMs:ms,mode,report:report({Answer:answer,'Browser voice':started-voiceRequested},ms),browserPlaybackStartMs:Math.round(started-voiceRequested)});
+          const ms=Math.round(started-start);
+          latency({turnId:String(id),clientDeltaMs:ms,mode,browserPlaybackStartMs:Math.round(started-voiceRequested)});
           proof(p=>({...p,latest_turn:{...p.latest_turn,ms_to_first_audio:ms}}));
         }
         return;
@@ -747,15 +618,10 @@ export function useVoiceCall(){
       const controller=new AbortController();pendingVoice.current=controller;
       setHint('Preparing audio. Your reply is already available in chat.');
       const timeout=window.setTimeout(()=>controller.abort(),20000);
-      // Start long answers at a sentence boundary. Never re-submit the action.
-      const split=mode==='optimized' && text.length>110
-        ? text.match(/^(.{24,100}?[!?।]|.{24,100}?(?<!\bDr)(?<!\bMr)(?<!\bMrs)(?<!\bMs)\.)\s+(.{24,})$/iu)
-        : null;
-      const requestAudio=(part:string)=>post('voice',{session:session.current,voice:voiceForLanguage(language.current,voice),speed:rate,text:part,mode},controller.signal);
       let audio:ArrayBuffer;
       let audioRequestMs:number|undefined,ttsQueueMs:number|undefined,ttsSynthesisMs:number|undefined;
       try{
-        const response=await requestAudio(split?.[1]??text);
+        const response=await post('voice',{session:session.current,voice:activeVoice,speed:rate,text,mode},controller.signal);
         audioRequestMs=Number(response.headers.get('X-Vani-Client-Request-Ms'));
         const timing=response.headers.get('Server-Timing')??'';
         const queue=timing.match(/tts_queue;dur=([\d.]+)/),synthesis=timing.match(/tts_synthesis;dur=([\d.]+)/);
@@ -764,19 +630,12 @@ export function useVoiceCall(){
       }finally{window.clearTimeout(timeout)}
       if(id!==turn.current)return;
       const audioReady=performance.now();
-      const tail=split?requestAudio(split[2]).then(r=>r.arrayBuffer()).catch(()=>null):null;
-      await playReply(audio,id,tail);
-      if(!tail&&pendingVoice.current===controller)pendingVoice.current=null;
+      await playReply(audio,id);
+      if(pendingVoice.current===controller)pendingVoice.current=null;
       if(id!==turn.current)return;
-      const ms=recognition+Math.round(performance.now()-start);
+      const ms=Math.round(performance.now()-start);
       if(event)void post('timing',{event,session:session.current,ms}).catch(()=>{});
-      const stages:Record<string,number>={Answer:answer,Playback:performance.now()-audioReady};
-      const voiceTime=audioReady-voiceRequested;
-      if(ttsQueueMs!==undefined&&ttsSynthesisMs!==undefined){
-        stages.Queue=ttsQueueMs;stages.Synthesis=ttsSynthesisMs;
-        stages['Voice transfer and overhead']=Math.max(0,voiceTime-ttsQueueMs-ttsSynthesisMs);
-      }else stages['Voice request']=voiceTime;
-      if(!replay)latency({turnId:String(id),clientDeltaMs:ms,mode,report:report(stages,ms),audioRequestMs,ttsQueueMs,ttsSynthesisMs,
+      latency({turnId:String(id),clientDeltaMs:ms,mode,audioRequestMs,ttsQueueMs,ttsSynthesisMs,
         networkAndOverheadMs:audioRequestMs!==undefined&&ttsQueueMs!==undefined&&ttsSynthesisMs!==undefined?Math.max(0,audioRequestMs-ttsQueueMs-ttsSynthesisMs):undefined,
         browserPlaybackStartMs:Math.round(performance.now()-audioReady)});
       proof(p=>({...p,latest_turn:{...p.latest_turn,ms_to_first_audio:ms}}));
@@ -784,16 +643,7 @@ export function useVoiceCall(){
       if(id!==turn.current)return;
       if(!submitting.current && exc instanceof ApiError && exc.status===409 && exc.detail.browserSpeechAllowed===true){
         selectedTts.current='browser';
-        try{
-          const fallback=performance.now();
-          const started=await playBrowserReply(text,id,rate);
-          if(!replay&&started!==null&&id===turn.current){
-            const ms=recognition+Math.round(started-start);
-            latency({turnId:String(id),clientDeltaMs:ms,mode,report:report({
-              Answer:voiceRequested-start,'Server fallback':fallback-voiceRequested,'Browser voice':started-fallback
-            },ms)});
-          }
-        }catch{if(id===turn.current){error('Voice unavailable. Your reply is available in chat.');finish()}}
+        try{await playBrowserReply(text,id,rate)}catch{if(id===turn.current){error('Voice unavailable. Your reply is available in chat.');finish()}}
         return;
       }
       const failedAsk=submitting.current;
@@ -803,18 +653,15 @@ export function useVoiceCall(){
       setHint('');
       const timedOut=exc instanceof DOMException&&exc.name==='AbortError';
       const unknownOutcome=exc instanceof ApiError&&exc.detail.outcomeUnknown===true;
-      const serverBusy=exc instanceof ApiError&&(exc.status===502||exc.status===503||exc.status===504||exc.detail.retryable===true);
-      if(failedAsk)message('assistant',failedReplyMessage(language.current,timedOut||unknownOutcome,serverBusy));
       const askError=timedOut||unknownOutcome
         ? 'The request could not be confirmed. Your last action may have completed; check booking or payment status before trying again.'
-        : serverBusy?'The server is busy or updating right now. Please wait a moment and try again.'
         : exc instanceof ApiError?exc.message:'Could not get a reply. Check your connection and try again.';
       error(failedAsk ? askError : 'Audio unavailable or delayed. Your reply is available in chat; you can continue typing.');
       finish();
     }
   }
 
-  async function playReply(audio:ArrayBuffer,id:number,tail:Promise<ArrayBuffer|null>|null=null){
+  async function playReply(audio:ArrayBuffer,id:number){
     const context=ctx.current;
     if(id!==turn.current)return;
     if(!context)throw Error('Audio unavailable. Use the reply in chat.');
@@ -837,33 +684,12 @@ export function useVoiceCall(){
     source.current=player;
     setPlaying(true);
     setHint('');
-    player.onended=async()=>{
-      if(source.current!==player)return;
-      if(!tail)return finish();
-      const rest=await tail;
-      if(id!==turn.current||source.current!==player)return;
-      player.disconnect();output.current?.disconnect();source.current=null;
-      try{
-        if(!rest)throw Error();
-        await playReply(rest,id);
-      }catch{
-        if(id===turn.current){error('Remaining audio unavailable. Read the full reply in chat.');finish()}
-      }
-    };
+    player.onended=()=>{if(source.current===player)finish()};
     player.start();
     listen();
   }
   const latest=useRef(sendTextTurn);
   latest.current=sendTextTurn;
-  function requestEndCall(){
-    if(localV8.current&&service==='Bed'&&holdUntil>Date.now()/1000&&step){
-      const warning=language.current==='hi'
-        ?'बेड अभी होल्ड पर है। कॉल बंद करने पर होल्ड हट जाएगा। कॉल बंद करें?'
-        :'This bed is only on hold. Ending the call releases it. End the call anyway?';
-      if(!window.confirm(warning))return;
-    }
-    endCall();
-  }
   function endCall(){
     opening.current?.abort();
     opening.current=null;
@@ -871,20 +697,9 @@ export function useVoiceCall(){
     browserVoiceChoice.current=null;setBrowserVoice(false);voiceFailed.current=false;
     stopMicMeter();
     setConnectionNote('');
-    setSmsEnabled(false);setHint('');lastReply.current='';setDeposit(null);setVerifiedBookings([]);release();submitting.current=false;setWaiting(false);activeStep.current='';setStep('');setEmailPreview('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
+    setSmsEnabled(false);setHint('');lastReply.current='';setDeposit(null);setVerifiedBookings([]);release();submitting.current=false;setWaiting(false);setStep('');setEmailPreview('');setHold(0);live.current=false;turn.current++;busy.current=false;pause();quiet();
     void ctx.current?.close();ctx.current=null;setStatus('ended');
   }
-  useEffect(()=>{
-    if(status!=='active'&&status!=='escalated')return;
-    const timer=window.setInterval(()=>{
-      if(live.current&&!localV8.current&&session.current){
-        void fetch('/api/heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({session:session.current})}).catch(()=>{});
-      }
-    },20000);
-    return ()=>clearInterval(timer);
-  },[status]);
-
   useEffect(()=>{
     if(typeof window!=='undefined'&&'speechSynthesis' in window){
       window.speechSynthesis.getVoices();
@@ -923,23 +738,30 @@ export function useVoiceCall(){
       }catch{ctx.current=null}
       let sid=crypto.randomUUID();
       if(!import.meta.env.DEV){
-        const issued=await (await localPost('session',{mailbox:reminderMailbox()},request.signal,true)).json();
+        const issued=await (await post('session',{mailbox:reminderMailbox()},request.signal)).json();
         if(opening.current!==request)return;
         if(typeof issued.session!=='string'||!issued.session)throw Error('Unable to create a secure session.');
         sid=issued.session;
       }
       session.current=sid;
-      browserVoiceChoice.current=null;setBrowserVoice(false);voiceFailed.current=false;
+      browserVoiceChoice.current=true;setBrowserVoice(true);voiceFailed.current=false;selectedTts.current='browser';setTtsLabel('Browser voice');
+      // Unlock speechSynthesis immediately inside the user's click/tap gesture (required on mobile).
+      if(browserVoiceSupported){
+        try{
+          window.speechSynthesis.cancel();
+          const unlock=new SpeechSynthesisUtterance('');
+          unlock.volume=0;
+          window.speechSynthesis.speak(unlock);
+        }catch{/* Ignore */}
+      }
       const text=language.current==='en'
         ? 'Hello, this is CarePlus Hospital in Patna. How can I help you today?'
         : 'केयर प्लस अस्पताल में आपका स्वागत है। मैं आपकी कैसे मदद कर सकती हूँ?';
       // Establish the call independently of synthesis so a slow voice cannot
       // hold the text conversation on the connecting screen.
-      const res=await localPost('call',{session:sid},request.signal,true);
+      const res=await post('call',{session:sid},request.signal);
       if(opening.current!==request)return;
       const openingData=await res.json();
-      localV8.current=openingData.localV8===true;
-      multilingualStt.current=openingData.multilingualSttConfigured===true;
       const label=openingData.session;
       if(opening.current!==request)return;
       if(!label)throw Error('Invalid call response');
@@ -958,10 +780,10 @@ export function useVoiceCall(){
       verify('');
       otpError('');
       setSms([]);
-      error(Recognition||(multilingualStt.current&&MultilingualMicrophone.supported())?'':'Voice input is unavailable on this device. Text is available.');
+      error(Recognition?'':'Use Chrome for voice input. Text is available.');
       live.current=true;
       const isMobile=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)||matchMedia('(pointer: coarse)').matches;
-      if(ctx.current&&!isMobile&&!multilingualStt.current)void startMicMeter(ctx.current);
+      if(ctx.current&&!isMobile)void startMicMeter(ctx.current);
       setStatus('active');
       const greeting=typeof openingData?.reply==='string'?openingData.reply:text;
       lastReply.current=greeting;message('assistant',greeting);
@@ -971,6 +793,7 @@ export function useVoiceCall(){
       }
       selectedTts.current=openingData?.tts==='browser'&&openingData?.browserSpeechAllowed===true?'browser':openingData?.tts==='text'?'text':'server';
       setTtsLabel(selectedTts.current==='browser'?'Browser voice':selectedTts.current==='text'?'Text':'Server voice');
+      if(selectedTts.current!=='browser'){browserVoiceChoice.current=false;setBrowserVoice(false);}
       void sendTextTurn(greeting,undefined,true);
     }catch{
       if(opening.current!==request)return;
@@ -986,22 +809,7 @@ export function useVoiceCall(){
     }
   }
   function changeLanguage(value:string){
-    if(!['en','hi','kn','hinglish'].includes(value))return;
     language.current=value;setLang(value);
-    if(localCall){
-      try{localStorage.setItem('vani.localVoiceLanguage',value)}catch{/* Session only. */}
-    }
-    if(localV8.current&&live.current){
-      pause();
-      if(!submitting.current){
-        interrupt();
-        listen();
-      }
-      return;
-    }
-    if(live.current&&!submitting.current){
-      void latest.current('Please reply in '+(value==='kn'?'Kannada':value==='en'?'English':'Hindi'),value);
-    }
     if(mic.current){pause();setTimeout(listen,250)}
   }
   function interruptPlayback(){
@@ -1015,8 +823,8 @@ export function useVoiceCall(){
   return {connectionNote,emailPreview,activeVoice,context,deposit,verifiedBookings,afterHours,checkinPass,pay,smsEnabled,setSmsEnabled,paymentNote,playing,barge,toggleBarge,hint,interrupt:interruptPlayback,lang,changeLanguage,service,waiting,step,holdUntil,sessionId,status,mode,micActive,micMuted,speakerMuted,speaking,audioLevel:speaking?1:0,
     browserVoice,browserVoiceSupported,toggleBrowserVoice,
     transcripts,smsList,lastLatency,errorMsg,verifiedName,verifyError,judgeProof,refreshJudgeProof,micWaveform,micWaveformReady,
-    providerInfo:{stt:multilingualStt.current?'deepgram-multilingual':'browser-speech',tts:ttsLabel},speechRecognitionSupported:!!Recognition||MultilingualMicrophone.supported(),
-    startCall,endCall:requestEndCall,toggleMode,sendTextTurn,voice,setVoice,speed,setSpeed,records,
+    providerInfo:{stt:'browser-speech',tts:ttsLabel},speechRecognitionSupported:!!Recognition,
+    startCall,endCall,toggleMode,sendTextTurn,voice,setVoice,speed,setSpeed,records,
     toggleMicMute(){
       muted.current=!muted.current;
       setMuted(muted.current);

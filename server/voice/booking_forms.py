@@ -34,19 +34,6 @@ _LOCK = threading.Lock()
 _VOICE_SESSIONS: dict[str, dict] = {}
 _ephemeral_secret = secrets.token_bytes(32)
 
-
-def setup_sqlite():
-    """Add the form table to local SQLite databases, including older installs."""
-    import storage
-    if storage.backend() != 'sqlite':
-        return
-    with care.connect() as c:
-        c.execute('''CREATE TABLE IF NOT EXISTS booking_forms (
-            id TEXT PRIMARY KEY, token TEXT NOT NULL, service TEXT NOT NULL,
-            email TEXT NOT NULL, payload TEXT, reference TEXT, state TEXT NOT NULL,
-            created INTEGER NOT NULL, expires INTEGER NOT NULL
-        )''')
-
 _REQ_RE = re.compile(r'\b(?:req|r\s*e\s*q)\s*-?\s*((?:\d\s*){4,5})\b', re.I)
 _REF_RE = re.compile(r'\b(van|trip|lab|a)\s*-?\s*(\d[\d\s]{0,6})', re.I)
 _BOOK_TRIGGER = re.compile(
@@ -177,10 +164,6 @@ def _detect_service_and_prefill(question: str) -> tuple[str, dict]:
             prefill['test'] = test
         return 'Lab', prefill
     if re.search(r'\b(doctor|appointment|opd|physician|cardiolog|neurolog|pediatric|ortho)\b', q):
-        with care.connect(readonly=True) as c:
-            doctor = care.match_doctor(c.select('doctors', None).fetchall(), q)
-        if doctor:
-            prefill['doctor'] = doctor[0]
         return 'Doctor', prefill
     if slots.get('kind'):
         prefill['kind'] = slots['kind']
@@ -365,7 +348,7 @@ def lookup_status(raw_id: str, lang: str = 'en') -> dict:
     )
 
 
-def route(sid: str, question: str, lang: str = 'en', *, selected_doctor=False) -> dict | None:
+def route(sid: str, question: str, lang: str = 'en') -> dict | None:
     """Handle Voice-vs-Email choice, form email collection, and Unique ID lookup."""
     en = lang == 'en'
     clean = ' '.join((question or '').strip().split())
@@ -375,10 +358,9 @@ def route(sid: str, question: str, lang: str = 'en', *, selected_doctor=False) -
         _sweep(now_m)
         state = _VOICE_SESSIONS.get(sid)
 
-    import request_control
-    if state and (_CANCEL_RE.fullmatch(low) or request_control.is_cancellation(low)):
+    if state and _CANCEL_RE.fullmatch(low):
         clear(sid)
-        return booking.result('Current form request cancelled; existing bookings are unchanged.', step='', cancelled=True)
+        return booking.result('Cancelled. Let me know if you need anything else.')
 
     # Active flow continuation
     if state:
@@ -404,7 +386,7 @@ def route(sid: str, question: str, lang: str = 'en', *, selected_doctor=False) -
                 with _LOCK:
                     state.update(step='collect_email', expires=now_m + _VOICE_TTL)
                 return booking.result(
-                    'The email is used to deliver your booking form link. Providing an address here asks me to send that form. What email address would you like to use?'
+                    'Sure! What email address should I send the booking form to? You can say it or type it.'
                     if en else 'ठीक है! बुकिंग फॉर्म किस ईमेल पर भेजूँ? बोलें या टाइप करें।',
                     step='form-email', service=state['service'],
                 )
@@ -432,9 +414,9 @@ def route(sid: str, question: str, lang: str = 'en', *, selected_doctor=False) -
             addr = _extract_inline_email(clean) or payment_email.address(clean)
             if not addr:
                 return booking.result(
-                    'I have noted those details. This email step sends a booking form link so you can complete the remaining details. What email address would you like to use?'
+                    'Got it. What email address should I send the booking form and payment link to?'
                     if (extra_slots and en) else
-                    ('To receive the booking form by email, please say or type a complete email address, or say cancel to leave this form request. Providing an address here asks me to send the form; it does not confirm payment.'
+                    ('Please say or type a complete email address like name@gmail.com, or say cancel.'
                      if en else 'कृपया पूरा ईमेल पता बताएं या टाइप करें, या cancel कहें।'),
                     step='form-email', service=state['service'],
                 )
@@ -452,7 +434,9 @@ def route(sid: str, question: str, lang: str = 'en', *, selected_doctor=False) -
             with _LOCK:
                 _LAST_REQ[sid] = rid
             return booking.result(
-                f'Form emailed to {mask_email(addr)} with code {" ".join(digits_only)}; complete it to request booking—payment is not confirmed.'
+                f'Done! Sent your booking form link to {mask_email(addr)}. '
+                f'Your 4-digit code is {" ".join(digits_only)}. '
+                'Open the email to finish details and pay online. Dial or say that 4-digit code anytime to confirm.'
                 if en else f'हो गया! {mask_email(addr)} पर फॉर्म लिंक भेजा गया है। आपका 4 अंकों का कोड {digits_only} है।',
                 step='', service=state['service'], formRequestId=rid, emailPreview=mask_email(addr),
             )
@@ -474,9 +458,9 @@ def route(sid: str, question: str, lang: str = 'en', *, selected_doctor=False) -
             step='lookup-id', service='Lookup',
         )
 
-    # Preserve the selected doctor's email workflow when configured.
-    wants_form = re.search(r'\b(?:email|form|link)\b|ईमेल|फॉर्म',low) or _extract_inline_email(clean)
-    if _BOOK_TRIGGER.search(low) and (wants_form or selected_doctor) and payment_email.configured():
+    # Universal low-hop booking flow: capture EVERYTHING the caller already said,
+    # and immediately ask ONLY for email to send the pre-filled form + payment link!
+    if _BOOK_TRIGGER.search(low) and payment_email.configured():
         service, prefill = _detect_service_and_prefill(clean)
         inline_email = _extract_inline_email(clean)
         if inline_email:
@@ -487,7 +471,9 @@ def route(sid: str, question: str, lang: str = 'en', *, selected_doctor=False) -
                 with _LOCK:
                     _LAST_REQ[sid] = rid
                 return booking.result(
-                    f'Form emailed to {mask_email(inline_email)} with code {" ".join(digits_only)}; complete it to request booking—payment is not confirmed.'
+                    f'Got it! Sent your booking form link to {mask_email(inline_email)}. '
+                    f'Your 4-digit code is {" ".join(digits_only)}. '
+                    'Open the email to finish details and pay online. Dial or say that 4-digit code anytime to confirm.'
                     if en else f'हो गया! {mask_email(inline_email)} पर फॉर्म लिंक भेजा गया है। आपका कोड {digits_only} है।',
                     step='', service=service, formRequestId=rid, emailPreview=mask_email(inline_email),
                 )
@@ -501,7 +487,7 @@ def route(sid: str, question: str, lang: str = 'en', *, selected_doctor=False) -
             }
         recap = _prefill_summary(service, prefill)
         return booking.result(
-            f'What email address should receive your {service.lower()} booking form?'
+            f'Got it — {recap}. What email address should I send the form and payment link to for the remaining details?'
             if en else f'नोट किया — {recap}। बाकी विवरण और पेमेंट लिंक के लिए आपका ईमेल पता क्या है?',
             step='form-email', service=service,
         )
@@ -724,6 +710,6 @@ def submit_form(token: str, data: dict) -> dict:
         'message': (
             f'Request submitted! Your booking ID is {ref}. Staff approval is pending; check {mask_email(saved["email"])} for updates.'
             if saved['needsApproval'] else
-            f'Form submitted. Your booking ID is {ref}. Check {mask_email(saved["email"])} for booking and payment instructions. Email delivery and payment are not confirmed by form submission. If no online link arrives, contact reception. Quote ID {ref} to check the current status.'
+            f'Form submitted! Your unique booking ID is {ref}. We have sent the payment link strictly to {mask_email(saved["email"])}. Complete payment there, then call Vani with ID {ref} to confirm.'
         ),
     }

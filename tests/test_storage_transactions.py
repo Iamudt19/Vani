@@ -48,17 +48,6 @@ class MongoTransactionRegression(unittest.TestCase):
         self.database.stop()
         self.env.stop()
 
-    def test_doctor_intake_only_updates_unstarted_or_doctor_drafts(self):
-        from pymongo.errors import DuplicateKeyError
-        self.db.__getitem__.return_value.find_one_and_update.return_value = {'value': 42}
-        self.assertTrue(storage.save_doctor_intake('session', {'step': 'name'}, 100, 10))
-        query, update = self.db.booking_calls.update_one.call_args.args
-        self.assertEqual(query['$or'], [{'expires': {'$lte': 10}}, {'state.step': 'doctor'}])
-        self.assertEqual(update['$set']['state']['step'], 'name')
-        self.db.booking_calls.update_one.side_effect = DuplicateKeyError('already advanced')
-        self.assertFalse(storage.save_doctor_intake('session', {'step': 'doctor'}, 100, 10))
-        self.db.client.start_session.assert_not_called()
-
     def test_readonly_never_starts_session_or_writes_guard(self):
         self.db.__getitem__.return_value.count_documents.return_value = 3
         with storage.MongoStore(readonly=True) as connection:

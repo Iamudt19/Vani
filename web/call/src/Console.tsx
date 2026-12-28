@@ -1,6 +1,5 @@
 import React,{useEffect,useState} from "react";
 import {staffFetch} from "./staffAuth";
-import {requestTwilioCall} from './TwilioCallTest';
 import {HandoffRoutingMap} from "./components/HandoffRoutingMap";
 
 type Ticket={id:number;session:string;at:number;department:string;reason:string;priority:string;owner:string;status:string;summary?:string;transfer?:string};
@@ -86,7 +85,7 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
    setSelectedSession(session);
    if(!silent){setDetailBusy(true);setDetailError('');userClosedRef.current='';}
    try{
-     const r=await staffFetch(`/api/call-detail?session=${encodeURIComponent(session)}`,{cache:'no-store'});
+     const r=await fetch(`/api/call-detail?session=${encodeURIComponent(session)}`,{cache:'no-store'});
      const j=await r.json();
      if(!r.ok)throw new Error(j.error||'Could not load call details.');
      setCallDetail(j);
@@ -128,7 +127,7 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
    let cancelled=false;
    const loadMeta=async()=>{
      try{
-       const [evRes,rdRes]=await Promise.all([staffFetch('/api/evals'),fetch('/ready')]);
+       const [evRes,rdRes]=await Promise.all([fetch('/api/evals'),fetch('/ready')]);
        if(!cancelled&&evRes.ok)setEvals(await evRes.json());
        if(!cancelled&&rdRes.ok)setHealth(await rdRes.json());
      }catch{/* Keep previous state if offline */}
@@ -175,7 +174,7 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
              if(!callPhone.trim()||calling)return;
              setCalling(true);setNotice('');
              try{
-               const r=await requestTwilioCall(callPhone.trim());
+               const r=await fetch('/api/twilio/call-me',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mobile:callPhone.trim()})});
                const j=await r.json();
                setNotice(j.message||j.error||'Call status unavailable.');
                if(r.ok){setCallPhone('');refresh();}
@@ -472,7 +471,7 @@ export function Console({data,tables,refresh,review,liveOnly=false}:{data:Summar
            if(!callPhone.trim()||calling)return;
            setCalling(true);setNotice('');
            try{
-             const r=await requestTwilioCall(callPhone.trim());
+             const r=await fetch('/api/twilio/call-me',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mobile:callPhone.trim()})});
              const j=await r.json();
              setNotice(j.message||j.error||'Call status unavailable.');
              if(r.ok){setCallPhone('');refresh();}

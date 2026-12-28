@@ -26,9 +26,6 @@ public class Main extends Activity {
     boolean visible,busy,polling,live,muted,speaker,pad,connected;
     volatile int capture;
     long started;
-    volatile boolean extendedPause;
-    int pauseMs;
-    String latencyReport="";
     MediaPlayer player;
     AudioManager audio;
     byte[] last;
@@ -187,7 +184,7 @@ public class Main extends Activity {
         if(pad){keypad();TextView done=label(screen,"Hide keypad   •   # sends digits",15,ink,42);pill(done,0,()->{pad=false;inCall();listen();});}
         else{
             reply=label(screen,answer,16,ink,72);reply.setMaxLines(3);reply.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            reply.setOnClickListener(v->sheet("Vani",answer+latencyReport));box(screen,false,0,1);
+            reply.setOnClickListener(v->sheet("Vani",answer));box(screen,false,0,1);
             LinearLayout row=box(screen,true,dp(98),0);
             action(row,"Mute","mic",muted,()->{muted=!muted;capture++;inCall();listen();});
             action(row,"Keypad","pad",false,()->{capture++;pad=true;digits="";inCall();});
@@ -266,8 +263,6 @@ public class Main extends Activity {
     }
     void turn(String path,byte[] data){
         capture++;stopAudio();busy=true;update();
-        final long submitted=SystemClock.elapsedRealtime();
-        final int endpoint=path.equals("audio")?pauseMs:0;
         int id=generation,seq=++segment;String h=ip,p=pin,t=token;
         jobs.execute(()->{
             try{
@@ -279,23 +274,7 @@ public class Main extends Activity {
                     if(started==0)started=SystemClock.elapsedRealtime();
                     answer=obj.optString("reply");last=bytes;
                     if(obj.optBoolean("ended"))token="";
-                    extendedPause=obj.optBoolean("extendedPause");
                     if(!pad)reply.setText(answer);play();
-                    JSONObject timing=obj.optJSONObject("timingMs");
-                    latencyReport="";
-                    if(timing!=null&&timing.has("voice")&&player!=null){
-                        int elapsed=(int)(SystemClock.elapsedRealtime()-submitted);
-                        int queue=timing.optInt("queue"),recognition=timing.optInt("recognition"),route=timing.optInt("answer"),voice=timing.optInt("voice");
-                        int[] times={endpoint,queue,recognition,route,voice,Math.max(0,elapsed-queue-recognition-route-voice)};
-                        String[] names={"Pause","Queue","Recognition","Answer","Voice","Transfer and playback"};
-                        int longest=0;
-                        StringBuilder details=new StringBuilder();
-                        for(int i=0;i<times.length;i++){
-                            if(times[i]>times[longest])longest=i;
-                            details.append("\n").append(names[i]).append(" ").append(times[i]).append(" ms");
-                        }
-                        latencyReport="\n\nEstimated "+(elapsed+endpoint)+" ms · Longest stage: "+names[longest]+details;
-                    }
                 });
             }catch(Exception e){ui.post(()->{if(id==generation){
                 hangup();if(visible)sheet("Call interrupted",e.getMessage()==null?"Check your Wi-Fi.":e.getMessage());
@@ -336,11 +315,10 @@ public class Main extends Activity {
                 if(power/n>320*320){voice++;quiet=0;}else quiet++;
                 if(voice<3&&quiet>=5)voice=0;
                 if(voice==0&&size>4800){System.arraycopy(pcm,size-4800,pcm,0,4800);size=4800;}
-                if(voice>=3&&quiet>=(extendedPause||voice<6?23:10))break;
+                if(voice>=3&&quiet>=23)break;
             }
             byte[] data=java.util.Arrays.copyOf(pcm,size);
-            int pause=quiet*40;
-            ui.post(()->{if(id==capture){pauseMs=pause;turn("audio",data);}});
+            ui.post(()->{if(id==capture)turn("audio",data);});
         }catch(Exception e){ui.post(()->{if(id==capture){muted=true;inCall();sheet("Microphone unavailable","Use Message or unmute to try again.");}});}
         finally{if(r!=null)r.release();}
     }

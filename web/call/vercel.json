@@ -1,28 +1,6 @@
 {
   "installCommand": "npm install",
   "rewrites": [
-    {"source":"/api/call-history","destination":"https://vani-rfih.onrender.com/api/call-history"},
-    {"source":"/api/record-edit","destination":"https://vani-rfih.onrender.com/api/record-edit"},
-    {
-      "source": "/api/heartbeat",
-      "destination": "https://vani-rfih.onrender.com/api/heartbeat"
-    },
-    {
-      "source": "/api/live-activity",
-      "destination": "https://vani-rfih.onrender.com/api/live-activity"
-    },
-    {
-      "source": "/staff",
-      "destination": "/index.html"
-    },
-    {
-      "source": "/api/public-dashboard",
-      "destination": "https://vani-rfih.onrender.com/api/public-dashboard"
-    },
-    {
-      "source": "/api/transcribe",
-      "destination": "https://vani-rfih.onrender.com/api/transcribe"
-    },
     {
       "source": "/phone",
       "destination": "/index.html"

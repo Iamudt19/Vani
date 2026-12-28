@@ -153,8 +153,7 @@ def staff(action,key,time=None):
         return f'{key} · {new}'
 
 def result(text,**extra):
-    import reply_policy
-    return reply_policy.apply({'reply':text,'topic':'beds','source':'CarePlus',**extra})
+    return dict(reply=text,topic='beds',source='CarePlus',**extra)
 
 def cancel(c,sid):
     c.update('bookings', {'status': 'Cancelled'}, {'$and': [{'session': {'$eq': sid}}, {'status': {'$eq': 'On Hold'}}]})
@@ -166,15 +165,15 @@ def end(sid):
 def prompt(d):
     step=d['step']
     if step=='arrival' and d.get('arrival_date'):
-        return f"What time will you arrive on {d['arrival_date']}?"
+        return f"What time will you arrive on {d['arrival_date']}? For example, 10 AM."
     if step=='confirm':
         return (f"{d['name']}, age {d['age']}. {d['kind']} bed {d['bed']}, {display(d['arrival'])}, "
                 f"for {d['days']} days. Estimated bed charges {d['total']} rupees. "
                 +('Staff approval required. ' if d['kind'] in ('ICU','Emergency') else '')+
                 'Say confirm to submit or cancel to release.')
     return {
-      'type':'Which bed type: general, private, ICU or emergency?',
-      'arrival':'What day and time will you arrive?',
+      'type':'Which bed type? General, private, ICU or emergency?',
+      'arrival':'When will you arrive? Say now, or a day and time like tomorrow at 10 AM.',
       'days':'How many days, from 1 to 30?',
       'name':'What is the patient’s full name?',
       'age':'How old is the patient?',
@@ -182,26 +181,7 @@ def prompt(d):
       'otp':'Please enter the six-digit code shown in the caller panel.'
     }[step]
 
-_MONTHS = {name: number for number, names in enumerate((
-    ('january', 'jan'), ('february', 'feb'), ('march', 'mar'), ('april', 'apr'),
-    ('may',), ('june', 'jun'), ('july', 'jul'), ('august', 'aug'),
-    ('september', 'sep', 'sept'), ('october', 'oct'), ('november', 'nov'),
-    ('december', 'dec'),
-), 1) for name in names}
-_MONTH_PATTERN = '(?:' + '|'.join(sorted(_MONTHS, key=len, reverse=True)) + ')'
-
-
-def _arrival_text(q):
-    q = ' '.join(q.casefold().split())
-    q = re.sub(r'\b(?:tommrow|tommorow|tommorrow|tomorow|tmrw)\b', 'tomorrow', q)
-    q = re.sub(r'\b(\d{1,2})\s*(?:st|nd|rd|th)\b', r'\1', q)
-    q = re.sub(r'\b([ap])\s*\.?\s*m\.?\b', r'\1m', q)
-    q = re.sub(r'(?<=\d)\s*:\s*(?=\d)', ':', q)
-    return q
-
-
 def arrival_date(q):
-    q = _arrival_text(q)
     date=care.date_for(q)
     if 'day after tomorrow' in q:
         date=care.now().date()+dt.timedelta(days=2)
@@ -209,35 +189,15 @@ def arrival_date(q):
     if match:
         try:return dt.date.fromisoformat(match[0])
         except ValueError:return None
-    named = re.search(r'\b(\d{1,2})\s+(?:of\s+)?(' + _MONTH_PATTERN + r')\b'
-                      r'(?:[ ,]+(\d{4})\b)?', q)
-    if named:
-        day, month, year = named.groups()
-    else:
-        named = re.search(r'\b(' + _MONTH_PATTERN + r')\s+(\d{1,2})\b'
-                          r'(?:[ ,]+(\d{4})\b)?', q)
-        if named:
-            month, day, year = named.groups()
-    if named:
-        today = care.now().date()
-        try:
-            chosen = dt.date(int(year) if year else today.year, _MONTHS[month], int(day))
-            if not year and chosen < today:
-                chosen = chosen.replace(year=today.year + 1)
-            return chosen
-        except ValueError:
-            return None
     return date
 
 
 def parse_arrival(q,default_date=None):
-    q = _arrival_text(q)
     now=care.now()
     if re.search(r'\byesterday\b',q):return None
     if q in ('now','right now','immediately','today now','as soon as possible'): return stamp()
     date=arrival_date(q)
-    if (re.search(r'\d{4}-\d\d-\d\d|\b' + _MONTH_PATTERN + r'\b',q)
-            and date is None):
+    if re.search(r'\d{4}-\d\d-\d\d',q) and date is None:
         return None
     if date is None and default_date:
         try:date=dt.date.fromisoformat(default_date)
@@ -248,8 +208,8 @@ def parse_arrival(q,default_date=None):
         m=re.search(r'\b([01]?\d|2[0-3]):([0-5]\d)\b',q)
         if m: h=int(m[1])+int(m[2])/60
         else:
-            m=re.search(r'\b(morning|evening|afternoon)\s+(?:at\s+)?(\d{1,2})(?::([0-5]\d))?\b',q)
-            if m: h=care.hour(m[2]+(':'+m[3] if m[3] else '')+(' am' if m[1]=='morning' else ' pm'))
+            m=re.search(r'\b(morning|evening|afternoon) at (\d{1,2})\b',q)
+            if m: h=care.hour(m[2]+(' am' if m[1]=='morning' else ' pm'))
     if h is None:return None
     arrival=dt.datetime.combine(date,dt.time(),now.tzinfo)+dt.timedelta(minutes=round(h*60))
     return int(arrival.timestamp()) if arrival>now else None
@@ -262,19 +222,15 @@ def quantity(q,field):
         q=q.replace('years-old','years old').replace('year-old','year old')
         q=re.sub(r"^(?:(?:i am|i'm|im|he is|she is|the patient is|patient is)|(?:my |his |her |the patient's |patient's )?age(?: is)?)\s+",'',q)
         q=re.sub(r'(?:\s+|-)(?:years?|yrs?)(?: old)?$','',q)
-        if re.search(r'[-+]\s*\d',q):
-            return None
+        nums=re.findall(r'\b(\d{1,3})\b',q)
+        if nums and len(set(nums))==1:
+            return int(nums[0])
     else:
         q=re.sub(r'^(?:(?:i|we) (?:(?:will|would like to) )?(?:need|want|stay)(?: (?:it|a bed|the bed))?(?: for)?|(?:a |my )?stay(?: is)?(?: for| of)?|for)\s+','',q)
         q=re.sub(r'\s+(?:days?|nights?)$','',q)
     return language.number(q)
 
 def turn(sid,question,previous,lang='en',*,readonly=False,public=False,draft_loaded=False,draft_row=None,slots=None):
-    import request_control
-    cancelled = request_control.cancel_request(sid, question, fallback_to_management=True)
-    if cancelled:
-        import language
-        return language.translate(cancelled, lang)
     import language
     if draft_loaded:
         row=draft_row
@@ -340,28 +296,12 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
         if not c.is_mongo or (row and step_now not in ('type','arrival','name','age','mobile','otp')):
             expire(c, include_waitlist=(step_now not in ('days','confirm')))
         d=json.loads(row[0]) if row else None
-        if d and d['step']=='otp' and re.search(
-            r'\b(resend|re-?send|send\s+(?:the\s+|a\s+|me\s+|my\s+)?(?:otp|code|sms|new\s+code|another\s+code)(?:\s+again)?|'
-            r'send\s+again|new\s+(?:otp|code)|another\s+(?:otp|code)|did\s*not\s+(?:get|receive)|didn\'?t\s+(?:get|receive)|not\s+received)\b|'
-            r'फिर से भेज|दोबारा भेज|dobara bhej|phir se bhej|resend',
-            q, re.I
-        ):
+        if d and d['step']=='otp' and q in ('resend','resend otp','resend code','फिर से भेजें'):
             code=delivery.issue(c,sid,d)
             if code:
                 c.update('booking_calls', {'state': json.dumps(d)}, {'session': {'$eq': sid}})
             return result('Please wait before requesting another code.',otp=code,step='otp',
                           service=d.get('service','Bed'),holdUntil=d.get('expires'),limited=not code)
-        if d and d['step']=='otp':
-            # Allow cancel/pause/change-mobile/questions through conversation.control(),
-            # but NEVER pass non-6-digit commands (like "resend" or stray speech) to delivery.check()!
-            control_word=bool(re.search(
-                r'\b(cancel|stop|never ?mind|no|no thanks|pause|wait|hold on|resume|continue|change|correct|wrong number|mobile|number)\b|'
-                r'रद्द|रुको|रोकें|जारी|नंबर बदल',
-                q, re.I
-            ))
-            if not info and not control_word and len(delivery.spoken_digits(q))!=6:
-                return result('Please say or enter the 6-digit verification code sent to your mobile, or say resend code.',
-                              step='otp',service=d.get('service','Bed'),holdUntil=d.get('expires'),localized=True)
         if d:
             decision=conversation.control(c,sid,d,q,lang,info)
             if isinstance(decision,dict):return decision
@@ -380,30 +320,18 @@ def process_turn(sid,question,previous,lang='en',info=None,*,readonly=False,publ
     if r is not None:return r
     return care.answer(question,previous,readonly=readonly or public,public=readonly or public)
 
-_KIND_SYNONYMS = {
-    'General': re.compile(r'\b(?:general|regular|normal|ordinary|common|standard|ward)\b|जनरल|सामान्य|वार्ड|ಸಾಮಾನ್ಯ', re.I),
-    'Private': re.compile(r'\b(?:private|single|separate|deluxe|cabin|ac room)\b|प्राइवेट|निजी|ಖಾಸಗಿ', re.I),
-    'ICU': re.compile(r'\b(?:icu|intensive(?: care)?|critical(?: care)?|ventilator)\b|आईसीयू|ಐಸಿಯು', re.I),
-    'Emergency': re.compile(r'\b(?:emergency|casualty|trauma|urgent)\b|इमरजेंसी|आपात|ತುರ್ತು', re.I),
-}
-
-
-def _extract_bed_slots(q, hinted=None, *, default_date=None):
+def _extract_bed_slots(q, hinted=None):
     """Extract multiple bed-booking fields from a single natural utterance."""
     out={}
     hinted=hinted if isinstance(hinted,dict) else {}
     kind=next((k for k in KINDS if re.search(r'\b'+k.lower()+r'\b',q)),None)
     if not kind and isinstance(hinted.get('kind'),str):
         hk=hinted['kind'].strip().lower()
-        cand=next((k for k in KINDS if k.lower()==hk),None)
-        # Only trust an LLM-suggested bed type if the caller actually mentioned it
-        # or a clear synonym — never silently default to General.
-        if cand and _KIND_SYNONYMS[cand].search(q):
-            kind=cand
+        kind=next((k for k in KINDS if k.lower()==hk),None)
     if kind:
         out['kind']=kind
     # Arrival time/date (supports "for tomorrow at 10 am", "right now", "starting today 5 pm")
-    arr=parse_arrival(q, default_date)
+    arr=parse_arrival(q)
     if arr is None and re.search(r'\b(now|immediately|right now|as soon as possible)\b',q):
         arr=stamp()
     if arr is None and isinstance(hinted.get('arrival'),str) and hinted['arrival'].strip():
@@ -496,12 +424,8 @@ def _available_summary(c, *, exclude=None, start=None, end=None):
 
 
 def advance(c,sid,d,q,approved=None,*,slots=None):
-    before = {key: d.get(key) for key, _ in _MISSING_LABELS}
     def ask(prefix='',grouped=False,**extra):
         body=_grouped_prompt(d) if grouped else prompt(d)
-        if any(d.get(key) != value for key, value in before.items()):
-            d.pop('last_step', None)
-            d.pop('tries', None)
         text=conversation.remember(d,prefix+body)
         c.insert('booking_calls', {'session': sid, 'state': json.dumps(d), 'expires': d.get('expires',stamp()+TTL)}, replace=True)
         return result(text,step=d['step'],holdUntil=d.get('expires'),**extra)
@@ -509,14 +433,11 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
     if re.fullmatch(r'(please )?(cancel|stop|never mind|nevermind|no|no thanks)( (my |the |this )?(reservation|booking|it|please))?',q):
         cancel(c,sid)
         return result('Booking cancelled. No bed is held.')
-    extracted=_extract_bed_slots(q,slots,default_date=d.get('arrival_date'))
+    extracted=_extract_bed_slots(q,slots)
     kind=extracted.get('kind')
     # Handle natural ANY-format multi-slot requests in 1 hop — extract everything
     # given and ask for ALL remaining missing details in a single grouped question!
-    # If the caller explicitly names a DIFFERENT bed type than their current hold,
-    # fall through to the switch handler below even without "switch/change/instead".
-    switching_kind = bool(kind and 'id' in d and kind != d.get('kind'))
-    if step in ('type','arrival','days','name','age','mobile') and not switching_kind:
+    if step in ('type','arrival','days','name','age','mobile') and not (kind and 'id' in d and re.search('switch|change|instead',q)):
         if extracted or step=='type':
             notes=[]
             if not d.get('kind') and extracted.get('kind'):
@@ -579,7 +500,7 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
                 return ask((' '.join(notes)+' ') if notes else '',otp=code)
             d['step']='mobile'
             return ask((' '.join(notes)+' ') if notes else '')
-    if step=='type' or (kind and (switching_kind or re.search('switch|change|instead|bed|room',q))):
+    if step=='type' or (kind and re.search('switch|change|instead|bed|room',q)):
         if not kind:
             avail,full=_available_summary(c)
             if not avail:
@@ -589,16 +510,12 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
             return ask(f"{', '.join(avail)} beds are available. ")
         if 'id' in d:
             changed=dict(d,kind=kind)
-            if extracted.get('arrival') and extracted['arrival']!=d.get('arrival'):
-                changed['arrival']=extracted['arrival']
-            if extracted.get('days') and extracted['days']!=d.get('days'):
-                changed['days']=extracted['days']
             if not allocate(c,sid,changed):
-                avail,_=_available_summary(c,exclude=kind,start=changed['arrival'],end=changed['arrival']+changed['days']*86400)
+                avail,_=_available_summary(c,exclude=kind,start=d['arrival'],end=d['arrival']+d['days']*86400)
                 alt=f" Only {', '.join(avail)} available for your stay." if avail else ' No other bed types are available for those dates.'
                 return ask(f'{kind} beds are full for your dates.{alt} Your original hold remains. ')
             d.update(changed)
-            return ask(f"Switched to {kind} ({d['bed']}, {d['total']} rupees). ",grouped=True)
+            return ask(f"Switched to {kind} for {d['total']} rupees. ")
         d.update(kind=kind,step='arrival')
         rate_row=c.select('beds', ['daily'], where={'type': {'$eq': kind}}).fetchone()
         if not rate_row:
@@ -623,7 +540,6 @@ def advance(c,sid,d,q,approved=None,*,slots=None):
             return ask('Please give a valid future time in India. ')
         d.pop('arrival_date',None)
         d.update(arrival=start,step='days')
-        return ask(f'Arrival {display(start)}. ')
     elif step=='days':
         n=quantity(q,'days')
         if n is None or not 1<=n<=30:return ask()

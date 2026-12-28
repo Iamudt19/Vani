@@ -23,11 +23,6 @@ from server.tools.razorpay_checkout import (create_razorpay_order, verify_razorp
                                            RazorpayAuthError, RazorpayAPIError)
 
 locks = [threading.RLock() for _ in range(64)]
-_worker_wake = threading.Event()
-
-
-def wake_worker():
-    _worker_wake.set()
 
 
 def setup(c):
@@ -505,14 +500,13 @@ def _sweep_stale_calls():
 def watch():
     """Process leased jobs while this service instance is awake."""
     import logging
-    last_sweep = time.monotonic()
+    ticks = 0
     while True:
-        _worker_wake.wait(10)
-        _worker_wake.clear()
+        time.sleep(10)
+        ticks += 1
         try:
             durable_jobs.run_once()
         except Exception as error:
             logging.warning('Payment worker temporarily unavailable (%s)', type(error).__name__)
-        if time.monotonic() - last_sweep >= 60:
+        if ticks % 6 == 0:
             _sweep_stale_calls()
-            last_sweep = time.monotonic()

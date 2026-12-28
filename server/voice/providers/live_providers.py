@@ -17,7 +17,7 @@ from .mock_providers import MockSTTProvider, MockTTSProvider
 
 
 class DeepgramSTTProvider:
-    """Persistent multilingual streaming STT for English, Hindi and Kannada."""
+    """Persistent WebSocket streaming STT via Deepgram Nova (EN + HI/Hinglish multi)."""
 
     name = "deepgram"
 
@@ -35,7 +35,7 @@ class DeepgramSTTProvider:
         url = (
             f"wss://api.deepgram.com/v1/listen"
             f"?encoding=linear16&sample_rate={self._sample_rate}&channels=1"
-            f"&model=nova-3&language=multi&language_hint=en&language_hint=hi&language_hint=kn&interim_results=true"
+            f"&model=nova-2&language=multi&interim_results=true"
             f"&endpointing={self._endpoint_ms}&smart_format=true"
         )
         self._ws = await websockets.connect(
@@ -45,8 +45,6 @@ class DeepgramSTTProvider:
         self._recv_task = asyncio.create_task(self._reader_loop())
 
     async def _reader_loop(self) -> None:
-        final_parts: list[str] = []
-        last_lang = 'en'
         try:
             async for raw in self._ws:
                 if self._closed:
@@ -54,29 +52,22 @@ class DeepgramSTTProvider:
                 data = json.loads(raw)
                 if data.get("type") != "Results":
                     continue
-                channel = data.get("channel", {})
-                alt = (channel.get("alternatives") or [{}])[0]
+                alt = data.get("channel", {}).get("alternatives", [{}])[0]
                 transcript = (alt.get("transcript") or "").strip()
+                if not transcript:
+                    continue
                 is_final = bool(data.get("is_final"))
                 speech_final = bool(data.get("speech_final"))
-                detected_lang = next(iter(alt.get('languages') or []), None) or channel.get("detected_language") or last_lang
-                last_lang = detected_lang
-                if is_final and transcript:
-                    final_parts.append(transcript)
-                text = ' '.join(final_parts + ([transcript] if transcript and not is_final else []))
-                if not text:
-                    continue
+                detected_lang = data.get("channel", {}).get("detected_language") or "en"
                 await self._queue.put(
                     STTEvent(
-                        kind="final" if speech_final else "interim",
-                        text=text,
+                        kind="final" if (is_final and speech_final) else "interim",
+                        text=transcript,
                         lang=detected_lang,
                         is_endpoint=speech_final,
                         ts=time.time(),
                     )
                 )
-                if speech_final:
-                    final_parts.clear()
         except Exception:
             pass
         finally:

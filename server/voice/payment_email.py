@@ -231,7 +231,7 @@ def route(owner,q,lang,sid=None):
         payment=latest(owner)
         if not payment:
             if resume_confirm:return
-            return booking.result('There is no pending link for this call. I can only check a payment link associated with a booking in this call.' if en else 'इस कॉल का कोई बकाया लिंक नहीं है। मैं इस कॉल की बुकिंग से जुड़े भुगतान लिंक की स्थिति ही जाँच सकती हूँ।')
+            return booking.result('There is no pending link for this call.' if en else 'इस कॉल का कोई बकाया लिंक नहीं है।')
         if resume_confirm and (payment.get('notify_email') or payment.get('preference')=='Reception'):
             return  # a bare yes after an already completed choice is not fresh consent
         if not configured():return unavailable_link(owner,payment['reference'],lang)

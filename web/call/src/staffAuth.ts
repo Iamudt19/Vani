@@ -6,7 +6,6 @@ export function getStaffToken(){
 
 export function setStaffToken(value:string){
   staffToken=value.trim();
-  window.dispatchEvent(new Event('vani-staff-auth'));
 }
 
 export function staffFetch(input:RequestInfo|URL,init:RequestInit={}){

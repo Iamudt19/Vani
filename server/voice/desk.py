@@ -50,7 +50,7 @@ def call(sid,event):
     now=booking.stamp()
     def record_call(c):
         if event=='end':
-            c.upsert('desk_calls', {'token': token(sid)}, {'ended': now}, dict(started=now,seen=now))
+            c.update('desk_calls', {'ended': now}, {'token': {'$eq': token(sid)}})
             try:
                 import notifications
                 notifications.queue_post_call_summary(c, token(sid))
@@ -59,21 +59,6 @@ def call(sid,event):
         else:
             c.upsert('desk_calls',{'token':token(sid)},{'seen':now},dict(started=now,ended=None))
     care.transact(record_call,guards=[])
-
-def queue_safety_review(c,tok,now):
-    # A queued review never represents a completed clinical transfer.
-    if c.select('desk_handoffs',['id'],{'token':tok,'priority':'Urgent','status':{'$ne':'Resolved'}}).fetchone():
-        return
-    c.insert('desk_handoffs',dict(id=None,token=tok,at=now,department=queues[0],
-        priority='Urgent',reason='Safety guidance',owner='Unassigned',status=states[0],
-        summary='Safety guidance given during the call. Review urgently. No transfer confirmed.',transfer='Queued'))
-
-
-def heartbeat(sid):
-    if not sid:return
-    care.transact(lambda c: c.update('desk_calls', {'seen':booking.stamp()},
-                                    {'token':token(sid),'ended':None}), guards=[])
-
 
 def handoff_summary(c,sid,lang,department,reason):
     """Use known booking facts, never raw transcripts, codes or payment secrets."""
@@ -139,10 +124,6 @@ def route(sid,q,lang,*,payments=True,live_transfer=False,draft_loaded=False,draf
         if current and json.loads(current[0])['step']=='type' and not red.matched:
             urgent=False
     if not urgent:
-        import request_control
-        cancelled = request_control.cancel_request(sid, q, fallback_to_management=True)
-        if cancelled:
-            return language.translate(cancelled, lang)
         if draft_loaded:
             active=draft_row
         else:
@@ -156,30 +137,14 @@ def route(sid,q,lang,*,payments=True,live_transfer=False,draft_loaded=False,draf
         # is clearly not about payments or emails.
         ql=q.lower()
         maybe_payment=bool(re.search(r'\b(pay|payment|paid|deposit|link|email|e-?mail|mail|whatsapp|sms|reception|counter|cash|resend|bhugtan|paisa|paise)\b|@|पेमेंट|भुगतान|रिसेप्शन|ईमेल|लिंक',ql))
-        if payments and not active_step and not maybe_payment:
-            with payment_email.lock:
-                maybe_payment=token(sid) in payment_email.pending
-        # During an active booking draft before checkout, don't let a casual mention
-        # of "pay" (e.g. "I will try to pay for two days, tomorrow at 10AM") hijack
-        # the turn into "There is no deposit for this call yet."
-        active_obj=json.loads(active[0]) if active else None
-        in_booking_intake=bool(active_obj and active_obj.get('step') in ('type','arrival','days','name','age','mobile','date','time'))
-        has_booking_details=bool(in_booking_intake and (
-            active_obj.get('service','Bed')=='Bed' and booking._extract_bed_slots(ql)
-        ))
-        payment_status_query=bool(re.search(r'\b(payment status|already paid|i paid|have paid|deposit status|resend(?: payment| the)? link|send(?: me)?(?: the)?(?: payment)? link)\b',ql))
-        answer=((None if (active_step or not maybe_payment) else payment_email.route(token(sid),q,lang,sid))
-                or (payment_question(sid,q,lang) if (maybe_payment and (not has_booking_details or payment_status_query)) else None)) if payments else None
+        answer=((None if (active_step or not maybe_payment) else payment_email.route(token(sid),q,lang,sid)) or (payment_question(sid,q,lang) if maybe_payment else None)) if payments else None
         if answer:return answer
-    if not urgent and not re.search(r'\b(human|receptionist|talk to a person|call ?back|billing help|pre.approval|(?:speak|talk|transfer|connect).{0,24}(?:billing|diagnostics|on.call|triage|nurse|lab)|speak to staff|transfer me|(?:speak|talk|connect|transfer).{0,30}(?:reception|person|staff))\b|इंसान से|रिसेप्शनिस्ट|रिसेप्शन.{0,15}बात|reception se baat',q,re.I):
+    if not urgent and not re.search(r'\b(human|receptionist|talk to a person|call ?back|billing help|pre.approval|speak to staff|transfer me|(?:speak|talk|connect|transfer).{0,30}(?:reception|person|staff))\b|इंसान से|रिसेप्शनिस्ट|रिसेप्शन.{0,15}बात|reception se baat',q,re.I):
         return None
     if not sid:return booking.result('Start a call before requesting staff.')
     dept=queues[0] if urgent else next((name for pattern,name in [
         ('bill|payment|insurance|approval',queues[1]),('lab|test|diagnostic',queues[2]),
         ('on.call',queues[4]),('nurse|triage',queues[0])] if re.search(pattern,q,re.I)),queues[3])
-    if not urgent and dept==queues[3]:
-        import public_api
-        if public_api.is_after_hours():dept=queues[4]
     with care.connect() as c:
         c.execute('BEGIN IMMEDIATE')
         row=c.select('desk_handoffs', ['id'], where={'$and': [{'$and': [{'$and': [{'token': {'$eq': token(sid)}}, {'department': {'$eq': dept}}]}, {'priority': {'$eq': 'Urgent' if urgent else 'Normal'}}]}, {'status': {'$ne': 'Resolved'}}]}).fetchone()
@@ -195,9 +160,9 @@ def route(sid,q,lang,*,payments=True,live_transfer=False,draft_loaded=False,draf
             c.update('desk_handoffs',{'summary':summary,'transfer':transfer},{'id':key})
         if urgent: booking.cancel(c,sid)
         draft=c.select('booking_calls', ['state'], where={'session': {'$eq': sid}}).fetchone()
-    msg='This demo cannot provide emergency assistance. Call 112 for emergency services in India now. Do not wait for registration, an appointment or a callback.' if urgent else f'Request recorded for {dept} with a summary for staff. Your request reference is H-{key}. This is a staff queue entry, not a live transfer or a scheduled callback. Please use the hospital\'s official contact details to reach reception directly.'
+    msg='This demo cannot provide emergency assistance. Contact local emergency services immediately.' if urgent else f'Request recorded for {dept} with a summary for staff. This channel cannot connect a live call or place a callback.'
     if lang!='en':
-        msg='यह डेमो आपातकालीन मदद नहीं भेज सकता। भारत में आपातकालीन सहायता के लिए अभी 112 पर कॉल करें। पंजीकरण, अपॉइंटमेंट या कॉलबैक का इंतज़ार न करें।' if urgent else f'स्टाफ के लिए सारांश के साथ अनुरोध दर्ज है। अनुरोध संख्या H-{key} है। यह लाइव ट्रांसफर या तय कॉलबैक नहीं है। रिसेप्शन से सीधे बात करने के लिए अस्पताल के आधिकारिक संपर्क विवरण का उपयोग करें।'
+        msg='यह डेमो आपातकालीन मदद नहीं भेज सकता। तुरंत स्थानीय आपातकालीन सेवा से संपर्क करें।' if urgent else 'स्टाफ के लिए सारांश के साथ अनुरोध दर्ज है। इस चैनल पर लाइव ट्रांसफर या कॉलबैक उपलब्ध नहीं है।'
     if connect:
         msg=('Your reception transfer is already in progress.' if duplicate else 'Please hold while I connect you to reception. Staff will hear a summary before you are connected.') if lang=='en' else ('आपका ट्रांसफर जारी है।' if duplicate else 'कृपया प्रतीक्षा करें। मैं रिसेप्शन से जोड़ रही हूँ। स्टाफ को पहले आपकी जानकारी का सारांश सुनाया जाएगा।')
     result=booking.result(msg,handoff=f'H-{key}',department=dept,safety=urgent)

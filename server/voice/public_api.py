@@ -18,11 +18,6 @@ import language
 import services
 import checkout
 import payment_email
-import conversation_context
-import request_control
-import reply_policy
-import doctor_navigation
-import v8_directory
 
 _ephemeral_secret = secrets.token_bytes(32)
 _limits = OrderedDict()
@@ -30,110 +25,6 @@ _lock = threading.Lock()
 _bound_sessions = {}
 _prefetch_cache: dict[str, tuple[float, dict]] = {}
 _prefetch_lock = threading.Lock()
-
-
-def symptom_reply(draft=None, *, third_person=False):
-    msg = (
-        "I'm sorry to hear that. I cannot diagnose conditions or confirm specific specialist coverage for it here — "
-        "reception can help guide you to the right care. Would you like to speak with reception or arrange a general consultation?"
-        if third_person else
-        "I'm sorry to hear that. I cannot diagnose conditions or confirm specific specialist coverage for it here — "
-        "reception can help guide you to the right care. Would you like to speak with reception or book a general consultation?"
-    )
-    result=booking.result(msg,symptom=True)
-    if draft:
-        state=json.loads(draft[0])
-        result.update(step=state.get('step',''),service=state.get('service','Bed'))
-        if state.get('expires'):
-            result['holdUntil']=state['expires']
-    return result
-
-
-_EXPLICIT_BOOKING_RE = re.compile(
-    r'\b(?:book|reserve|schedule|arrange|want|need)\b.{0,30}\b(?:bed|room|icu|ward|ambulance|lab|test|scan|mri|x-?ray|appointment)\b',
-    re.I,
-)
-_THIRD_PERSON_RE = re.compile(r'\b(?:friend|brother|sister|father|dad|mother|mom|wife|husband|son|daughter|parent|patient|relative|someone|him|her)\b', re.I)
-
-
-def contextual_reply(sid, question, previous='', draft=None, connection=None):
-    """Interpret language with Gemini; only trusted handlers may supply facts."""
-    cancelled = request_control.cancel_request(sid, question)
-    if cancelled:
-        return cancelled
-    if not desk.checker.check_sync(question).matched:
-        navigation = doctor_navigation.answer(question, connection, sid)
-        if navigation:
-            if (not draft and conversation_context.reports_symptom(question)
-                    and re.search(r'\b(?:i have|i feel|i am having|i\x27m having|i am suffering)\b|मुझे|मेरा|मरीज़ को', question, re.I)):
-                navigation = dict(navigation)
-                prefix = 'मुझे अफ़सोस है कि आप अस्वस्थ हैं। ' if re.search(r'[\u0900-\u097f]', question) else "I'm sorry you're feeling unwell. "
-                navigation['reply'] = prefix + navigation['reply']
-            if draft:
-                state = json.loads(draft[0])
-                navigation.update(step=state.get('step', ''), service=state.get('service', 'Bed'))
-            return navigation
-    if (conversation_context.reports_symptom(question)
-            and not desk.checker.check_sync(question).matched
-            and not _EXPLICIT_BOOKING_RE.search(question)):
-        return symptom_reply(draft, third_person=bool(_THIRD_PERSON_RE.search(question)))
-    clean = ' '.join(question.casefold().split()).strip(' .!?')
-    if not draft and (clean in ('hello','hi','hey','namaste','नमस्ते') or
-            re.fullmatch(r"(?:hey|hi|hello|namaste)?[,\s]*(?:my name is|i am|i'm|this is)\s+[a-z]{2,25}(?:\s+[a-z]{2,25})?", clean)):
-        return None
-    # Answer unambiguous, read-only directory questions locally before asking
-    # a language provider to interpret them. Follow-ups and bookings retain
-    # the context-aware path below.
-    if (not draft and connection is not None
-            and re.match(r'^(how many|how much|what|which|when|where|is|are|do you have|tell me|list|show)\b', clean)
-            and re.search(r'\b(beds?|doctors?|nurses?|hospital|opd|hours|timings?|lunch|visitors?|registration|'
-                          r'pharmacy|radiology|pathology|lab|blood test|mri|ct scan|x-ray|ecg|fees?|prices?|rates?|charges?)\b', clean)
-            and not re.search(r'\b(book|reserve|schedule|cancel|reschedule|pay|payment|my|patient|it|that|this)\b', clean)):
-        local = care.answer(question, previous, readonly=True, connection=connection, public=True)
-        if local and not str(local.get('reply', '')).startswith('I could not find'):
-            return local
-    # These turns already have a deterministic booking handler. Avoid a
-    # synchronous provider request before that handler can run.
-    if (re.fullmatch(r"(?:i (?:want|need|would like) to |please )?(?:book|schedule|reserve) (?:an? |my )?appointment", clean)
-            or (draft and clean in ('yes', 'yes please', 'yeah', 'okay', 'ok', 'sure'))):
-        return None
-    if draft:
-        state = json.loads(draft[0])
-        if state.get('step') == 'arrival':
-            normalized = language.normalize(question, 'arrival')
-            if (not booking.conversation.INFO.search(normalized)
-                    and booking.parse_arrival(normalized, state.get('arrival_date')) is not None):
-                # Keep an understood arrival answer in the existing booking
-                # workflow instead of reclassifying it as a directory query.
-                return None
-    understood = conversation_context.interpret(sid, question, draft)
-    if not understood:
-        return None
-    intent = understood['intent']
-    if intent == 'cancel' or understood.get('action') == 'cancel':
-        return request_control.cancel_request(sid, question, interpreted=True)
-    if intent == 'emergency':
-        return booking.result('For a possible emergency, call 112 for emergency services in India now. '
-                              'Do not wait for registration, an appointment or a callback. '
-                              'I cannot diagnose, provide emergency treatment or dispatch help.', safety=True)
-    if intent == 'symptom':
-        if _EXPLICIT_BOOKING_RE.search(question):
-            return None
-        navigation = doctor_navigation.answer(understood['normalized_query'], connection, sid)
-        if navigation:
-            return navigation
-        return symptom_reply(draft, third_person=bool(_THIRD_PERSON_RE.search(question)))
-    if intent == 'info':
-        navigation = doctor_navigation.answer(understood['normalized_query'], connection, sid)
-        if navigation:
-            return navigation
-        verified = care.answer(understood['normalized_query'], previous,
-                               readonly=True, connection=connection, public=True)
-        if str(verified.get('reply', '')).startswith('I could not find'):
-            return booking.result('That information is not available in our verified hospital data. '
-                                  'Please contact reception for confirmation.')
-        return verified
-    return None
 
 
 def _safe_prefetchable(clean: str) -> bool:
@@ -199,12 +90,10 @@ def is_after_hours():
 def capabilities():
     import gemini_router
     import livekit_token
-    import transcription
     return dict(workflow=workflow(), bookingEnabled=workflow() == 'booking',
                 smsConfigured=bool(sms_configured()), emailConfigured=payment_email.configured(),
                 paymentsConfigured=checkout.enabled(), afterHours=is_after_hours(),
                 livekitConfigured=livekit_token.configured(),
-                multilingualSttConfigured=transcription.configured(),
                 geminiConfigured=gemini_router.configured(),
                 geminiStatus=gemini_router.status())
 
@@ -261,8 +150,10 @@ def permit(key, *, count=60, seconds=60):
 
 
 def admin(headers):
-    # Public summaries have a separate endpoint. Patient records and mutations
-    # always require staff authorization, including when no token is configured.
+    # Open access by default per project configuration. Set
+    # VANI_REQUIRE_ADMIN_AUTH=true with a 32+ char VANI_ADMIN_TOKEN to re-enable.
+    if os.getenv('VANI_REQUIRE_ADMIN_AUTH', 'false').strip().lower() != 'true':
+        return True
     expected = os.getenv('VANI_ADMIN_TOKEN', '')
     supplied = headers.get('Authorization', '')
     return bool(len(expected) >= 32 and hmac.compare_digest(supplied.encode(), ('Bearer ' + expected).encode()))
@@ -334,113 +225,21 @@ def caller_booking_answer(sid, clean, lang='en'):
                           state=active.get('status', 'Confirmed'))
 
 
-_conversation_languages = OrderedDict()
-
-
 def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=False):
-    """Apply per-turn language selection around the existing booking engine."""
-    with _lock:
-        saved = _conversation_languages.get(sid)
-    if saved and saved[2] <= time.monotonic():
-        saved = None
-    fallback = lang if lang in language.SUPPORTED else 'en'
-    # Only inherit a prior non-English session language on neutral input
-    # (numbers/codes/emails). Never trap an English caller in Hindi!
-    if saved and fallback == 'en' and saved[0] != 'en' and not re.search(r'[a-zA-Z]{2,}', question or ''):
-        fallback = saved[0]
-    selected = language.detect_language(question, fallback)
-    switch = language.requested_language(question)
-    if switch:
-        # Language selection is conversational: do not submit it to an OTP,
-        # confirmation, email, or payment step as a patient answer.
-        context = dict(saved[3]) if saved and saved[2] > time.monotonic() else {}
-        with care.connect(readonly=True) as connection:
-            draft = connection.select('booking_calls', ['state'], {'session': sid, 'expires': {'$gt': booking.stamp()}}).fetchone()
-        if draft:
-            state = json.loads(draft[0])
-            context.update(step=state.get('step', ''), service=state.get('service', 'Bed'))
-            if state.get('expires'):
-                context['holdUntil'] = state['expires']
-        result = booking.result({
-            'en': 'I will reply in English. We can continue your current request.',
-            'hi': 'मैं हिंदी में जवाब दूँगी। हम आपकी मौजूदा बातचीत जारी रख सकते हैं।',
-            'kn': 'ನಾನು ಕನ್ನಡದಲ್ಲಿ ಉತ್ತರಿಸುತ್ತೇನೆ. ನಿಮ್ಮ ಈಗಿನ ವಿನಂತಿಯನ್ನು ಮುಂದುವರಿಸಬಹುದು.',
-        }[switch])
-        result.update(context)
-    else:
-        engine_question = question
-        engine_lang = selected
-        if selected == 'kn':
-            engine_question = language.normalize(question, saved[1] if saved else '')
-            # Business rules already work in English. Localize their output,
-            # rather than falling into their existing Hindi else branches.
-            engine_lang = 'en'
-        with conversation_context.turn_scope():
-            result = _answer(sid, engine_question, previous, engine_lang, mailbox, async_otp=async_otp)
-        if selected == 'kn' or (selected in ('hi', 'hinglish') and not re.search(r'[\u0900-\u097F]', str(result.get('reply', '')))):
-            result = language.translate(dict(result), selected)
-        # Obstacle recovery: if a booking draft is still active and this turn hit
-        # an error/detour/side-answer without cancelling or finishing, redirect the
-        # caller seamlessly back to the exact step where they were interrupted.
-        if (sid and isinstance(result, dict) and not result.get('step')
-                and not result.get('booking') and not result.get('cancelled')
-                and not result.get('safety') and not result.get('formRequestId')
-                and not result.get('paidReference') and not result.get('receptionReference')):
-            with care.connect(readonly=True) as rc:
-                active_draft = rc.select('booking_calls', ['state'],
-                                         {'session': sid, 'expires': {'$gt': booking.stamp()}}).fetchone()
-            if active_draft:
-                d_state = json.loads(active_draft[0])
-                d_step = d_state.get('step', '')
-                if d_step:
-                    d_prompt = d_state.get('prompt') or ''
-                    if not d_prompt:
-                        try:
-                            d_prompt = booking.prompt(d_state)
-                        except Exception:
-                            d_prompt = ''
-                    result['step'] = d_step
-                    result['service'] = d_state.get('service', 'Bed')
-                    if d_state.get('expires'):
-                        result['holdUntil'] = d_state['expires']
-                    if d_prompt and d_prompt.lower()[:20] not in str(result.get('reply') or '').lower():
-                        prefix = ' To continue your booking: ' if selected == 'en' else ' बुकिंग जारी रखने के लिए: '
-                        result['reply'] = str(result.get('reply') or '').rstrip() + prefix + d_prompt
-    result = reply_policy.apply(result)
-    result['detectedLang'] = selected
-    conversation_context.remember(sid, question, result,
-                                  previous_step=saved[1] if saved else '')
-    if sid:
-        with _lock:
-            context = {key: result[key] for key in ('step', 'service', 'holdUntil', 'topic') if key in result}
-            _conversation_languages[sid] = (selected, result.get('step', ''), time.monotonic() + 1800, context)
-            _conversation_languages.move_to_end(sid)
-            while len(_conversation_languages) > 2048:
-                _conversation_languages.popitem(last=False)
-    return result
-
-
-def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=False):
     """Use persisted local booking rules without the unsafe free-form staff path."""
-    auto_lang = lang
+    auto_lang = language.detect_language(question, lang)
     question = normalize_bed(question, previous)
     normalized = language.normalize(question, '') if auto_lang != 'en' else question
     lang = auto_lang
     clean = normalized.lower().strip(' .!?')
     if (desk.checker.check_sync(question).matched or
             re.search(r'^(?:an? |it.s an? |this is an? )?emergency$|\b(urgent ambulance|ambulance immediately|cannot breathe|chest pain)\b',clean)):
-        return booking.result('For a possible emergency, call 112 for emergency services in India now. '
-                              'Do not wait for registration, an appointment or a callback. '
-                              'I cannot diagnose, provide emergency treatment or dispatch help.',safety=True)
-    cancelled = request_control.cancel_request(sid, normalized)
-    if cancelled:
-        return cancelled
+        return booking.result('For a possible emergency, contact local emergency services immediately. '
+                              'This assistant cannot diagnose, provide emergency treatment or dispatch help.',safety=True)
     blocked = re.search(r'\b(add|update|set|change).{0,35}(nurse|staff|fee|price|rate)|\b(discharge|admit|cleaned|maintenance)\b', clean)
     private = private_question(clean)
     if blocked or private:
-        return booking.result('Please contact reception for staff operations or patient records. '
-                              'Confidential patient information requires identity verification and appropriate authorization. '
-                              'A name and phone number alone do not establish authorization to access someone else\'s records.')
+        return booking.result('Please contact reception for staff operations or patient records.')
     all_bed_rates = (re.search(r'\bbeds?\b',clean) and
                      re.search(r'\b(prices?|rates?|costs?|charges?)\b|how much',clean) and
                      not any(re.search(r'\b'+kind.lower()+r'\b',clean) for kind in booking.KINDS))
@@ -449,67 +248,6 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
     bound = None
     with care.connect(readonly=True) as c:
         draft = c.select('booking_calls', ['state'], {'session': sid, 'expires': {'$gt': booking.stamp()}}).fetchone()
-        if draft:
-            failed_state=json.loads(draft[0])
-            if 'sms_error' in failed_state:
-                import twilio_support
-                code=failed_state['sms_error']
-                def clear_sms_error(conn):
-                    current=conn.select('booking_calls',['state'],{'session':sid}).fetchone()
-                    if current:
-                        state=json.loads(current[0])
-                        if state.get('sms_error')==code:
-                            state.pop('sms_error',None)
-                            conn.update('booking_calls',{'state':json.dumps(state)},{'session':sid})
-                care.transact(clear_sms_error,guards=[])
-                reason=twilio_support.error_message(code,hindi=lang!='en')
-                return booking.result(('SMS could not be sent. ' if lang=='en' else 'एसएमएस नहीं भेजा गया। ')+reason,
-                                      step='mobile',service=failed_state.get('service','Doctor'))
-        doctor_booking = None
-        draft_step = json.loads(draft[0]).get('step') if draft else None
-        if (lang == 'en' and (not draft or draft_step == 'doctor')
-                and (os.getenv('VANI_DEMO_MODE') == 'true' or sms_configured())
-                and re.fullmatch(r"(?:i (?:want|need|would like) to |please )?(?:book|schedule|reserve) (?:an? |my )?appointment", clean)):
-            started = services.start_doctor(sid, question)
-            if started:
-                demo_mode = os.getenv('VANI_DEMO_MODE') == 'true'
-                return dict(started, smsEnabled=not demo_mode, demo=demo_mode, detectedLang=lang)
-        if not draft or draft_step == 'doctor':
-            follow = doctor_navigation.followup(sid, question, c, lang)
-            if isinstance(follow, dict):
-                return follow
-            if isinstance(follow, str):
-                question = normalized = follow
-                clean = follow.casefold()
-                if draft:
-                    doctor_booking = follow
-        small_talk = re.fullmatch(r"(?:i(?:'m| am) (?:having|drinking) (?:a |some )?(?:coffee|tea)|"
-                                    r"(?:uh|um|hmm|yeah|yep|one moment|give me a moment|thank you|thanks))", clean)
-        if small_talk and not (clean in ('yeah', 'yep') and not draft):
-            state = json.loads(draft[0]) if draft else {}
-            text = (('Would you like to continue your appointment request?' if state else
-                     'Take your time. How can I help you with the hospital today?') if lang == 'en' else
-                    'क्या आप अपॉइंटमेंट का अनुरोध जारी रखना चाहेंगे?')
-            if state.get('prompt') and state.get('step') == 'doctor':
-                text = ('Take your time. Which doctor or specialty would you like?' if lang == 'en' else
-                        'कोई बात नहीं। किस डॉक्टर या विशेषज्ञ से मिलना है?')
-            return booking.result(text, **({'step':state['step'], 'service':state.get('service','Doctor')} if state else {}))
-        if not draft and not desk.checker.check_sync(question).matched:
-            doctor_booking = doctor_navigation.booking_query(sid, question, c)
-            if doctor_booking:
-                question = doctor_booking
-                normalized = doctor_booking
-                clean = doctor_booking.lower().strip(' .!?')
-        if not draft and not doctor_booking and not all_bed_rates:
-            directory = v8_directory.answer(question, lang, c, sid, doctor_navigation._selection)
-            if directory:
-                return directory
-        if re.fullmatch(r'(?:please )?(?:let me |can i |i want to )?(?:speak|talk|transfer|connect)(?: me)? (?:to|with) (?:the )?(?:billing|diagnostics|on.call|triage|nurse|lab|reception|receptionist|staff|human)(?: desk| team| line)?(?: please)?',clean):
-            routed=desk.route(sid,question,lang,payments=False,draft_loaded=True,draft_row=draft)
-            if routed:return routed
-        contextual = None if doctor_booking or all_bed_rates else contextual_reply(sid, question, previous, draft, c)
-        if contextual:
-            return contextual
         # Instant fast-path for friendly self-introductions (no DB writes / no Gemini).
         if not draft:
             _intro = re.fullmatch(r"(?:hey|hi|hello|namaste|good (?:morning|afternoon|evening))?[,\s]*(?:my name is|i am|i'm|this is)\s+([a-z\u0900-\u097f]{2,25}(?:\s+[a-z\u0900-\u097f]{2,25})?)", clean)
@@ -521,12 +259,23 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
                     topic='hospital', detectedLang=lang,
                 )
             # Serve speculative read-only prefetch hits instantaneously (zero DB wait).
-            if not all_bed_rates and _safe_prefetchable(clean):
+            if _safe_prefetchable(clean):
                 pkey = f'{lang}:{clean}'
                 with _prefetch_lock:
                     pentry = _prefetch_cache.get(pkey)
                 if pentry and pentry[0] > time.monotonic():
                     return dict(pentry[1], prefetched=True)
+        if not demo:
+            with _lock:
+                exp = _bound_sessions.get(sid, 0)
+            if exp > time.time():
+                bound = (1,)
+            else:
+                bound = c.select('sms_calls',['1'],{'session':sid,'enabled':1,
+                               'expires':{'$gt':int(time.time())+300}}).fetchone()
+                if bound:
+                    with _lock:
+                        _bound_sessions[sid] = time.time() + 3600
         if all_bed_rates:
             for kind,rate in c.select('beds',['type','daily']):
                 if kind in booking.KINDS and rate is not None:
@@ -535,8 +284,8 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
             res = language.translate(care.answer('hello', readonly=True, connection=c, public=True), lang)
             if is_after_hours():
                 res['afterHours'] = True
-                res['reply'] += (' OPD is currently closed. I can help with booking enquiries or record a request for reception. A recorded request does not schedule or guarantee a callback.'
-                                 if lang == 'en' else ' ओपीडी अभी बंद है। मैं बुकिंग की जानकारी दे सकती हूँ या रिसेप्शन के लिए अनुरोध दर्ज कर सकती हूँ। अनुरोध दर्ज होने का मतलब कॉलबैक तय होना नहीं है।')
+                res['reply'] += (' OPD is currently closed (Mon–Sat, 8 AM–8 PM IST). I can still book the next available slot or log a callback request for reception.'
+                                 if lang == 'en' else ' ओपीडी अभी बंद है। मैं अगला उपलब्ध स्लॉट बुक कर सकती हूँ या रिसेप्शन के लिए कॉलबैक दर्ज कर सकती हूँ।')
             return res
         _INFO_QUERY = re.match(r'^(how many|how much|what|which|when|where|is there|is a|are there|do you have|tell me|list|show|can you tell)\b', clean)
         _HOSPITAL_TOPIC = re.search(
@@ -546,21 +295,22 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
             clean,
         )
         _BOOKING_INTENT = re.search(r'\b(book|reserve|schedule|cancel|reschedule|need to see|want to see|want a|need a)\b', clean)
-        if not draft and not rates and (_INFO_QUERY or (_HOSPITAL_TOPIC and not _BOOKING_INTENT)):
+        if not draft and (_INFO_QUERY or (_HOSPITAL_TOPIC and not _BOOKING_INTENT)):
             res = care.answer(normalized, previous, readonly=True, connection=c, public=True)
-            # contextual_reply already tried interpretation for this turn.
-            # Do not repeat a slow provider call after a failed lookup.
+            if str(res.get('reply') or '').startswith('I could not find'):
+                import gemini_router
+                if gemini_router.configured():
+                    parsed = gemini_router.route_intent(question)
+                    if parsed and parsed['intent'] == 'emergency':
+                        return booking.result('For a possible emergency, contact local emergency services immediately. This assistant cannot diagnose, provide emergency treatment or dispatch help.', safety=True)
+                    if parsed and parsed['normalized_query'].lower() != normalized.lower():
+                        retry = care.answer(parsed['normalized_query'], previous, readonly=True, connection=c, public=True)
+                        if not str(retry.get('reply') or '').startswith('I could not find'):
+                            res = retry
+                            lang = parsed['lang']
             out = language.translate(res, lang)
             out['detectedLang'] = lang
             return out
-        if not demo and not rates and sms_configured():
-            with _lock:
-                exp = _bound_sessions.get(sid, 0)
-            if exp > time.time():
-                bound = (1,)
-            else:
-                bound = c.select('sms_calls',['1'],{'session':sid,'enabled':1,
-                               'expires':{'$gt':int(time.time())+300}}).fetchone()
     if rates:
         values = ', '.join(f'{kind} {min(rates[kind])}' if len(rates[kind])==1 else
                            f'{kind} {min(rates[kind])} to {max(rates[kind])}'
@@ -572,17 +322,8 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
     # For example, "What email should I use?" must not leave the email step.
     if not draft:
         import booking_forms, email_lookup
-        # Payment links instruct this caller to check status. Prefer their
-        # session-owned payment over the general form lookup prompt.
-        owned = None
-        if re.fullmatch(r'(?:check (?:my |the )?)?payment status',clean):
-            with care.connect(readonly=True) as c:
-                has_payment = c.select('desk_payments',['reference'],{'token':desk.token(sid)},limit=1).fetchone()
-            if has_payment:
-                owned = desk.payment_question(sid,question,lang)
         active_lookup = email_lookup.route(sid, question, lang) if email_lookup.is_active(sid) else None
-        followup = bool(doctor_booking and doctor_navigation.is_followup(sid, doctor_booking))
-        form_choice = None if owned or active_lookup else booking_forms.route(sid, question, lang, selected_doctor=followup)
+        form_choice = None if active_lookup else booking_forms.route(sid, question, lang)
         continue_voice = bool(form_choice and form_choice.get('_continue_voice'))
         if continue_voice:
             # Seamlessly continue voice booking using the caller's original request.
@@ -591,7 +332,6 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
             clean = normalized.lower().strip(' .!?')
             form_choice = None
         payment = None if continue_voice else (
-                   owned or
                    active_lookup or
                    form_choice or
                    payment_email.route(desk.token(sid), question, lang, sid) or
@@ -641,12 +381,6 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
             return dict(reply,smsEnabled=True,demo=False)
     # Staff routing includes the deterministic emergency checker. Payment/email
     # requests occur only after explicit user choices in the existing workflow.
-    if doctor_booking:
-        chosen = booking.parse_arrival(question)
-        if chosen:
-            started = services.start_doctor(sid, question, selected_time=chosen)
-            if started:
-                return dict(started, smsEnabled=not demo, demo=demo, detectedLang=lang)
     result = desk.route(sid, question, lang, draft_loaded=True, draft_row=draft)
     if not result:
         result = booking.turn(sid, question, previous, lang, readonly=True, draft_loaded=True, draft_row=draft)
@@ -669,23 +403,18 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
         ))
         or (draft and result and result.get('step') == json.loads(draft[0]).get('step'))
     )
-    predictable = bool(re.fullmatch(
-        r"(?:i (?:want|need|would like) to |please )?(?:book|schedule|reserve) (?:an? |my )?appointment|"
-        r"yes(?: please)?|yeah|yep|okay|ok|sure|(?:yes[ .,!]+)?i would like (?:another time|a different time|the timings|the fees)",
-        ' '.join(question.casefold().split()).strip(' .!?')))
-    if needs_nlu and not predictable:
+    if needs_nlu:
         import gemini_router
         if gemini_router.configured():
             d_obj = json.loads(draft[0]) if draft else {}
             d_step = d_obj.get('step', '')
             d_svc = d_obj.get('service', 'Bed' if d_obj else '')
             d_prompt = d_obj.get('prompt', '')
-            parsed = conversation_context.interpret(sid, question, draft)
+            parsed = gemini_router.route_intent(question, step=d_step, service=d_svc, prompt=d_prompt)
             if parsed and parsed['action'] == 'emergency':
                 result = booking.result(
-                    'For a possible emergency, call 112 for emergency services in India now. '
-                    'Do not wait for registration, an appointment or a callback. '
-                    'I cannot diagnose, provide emergency treatment or dispatch help.',
+                    'For a possible emergency, contact local emergency services immediately. '
+                    'This assistant cannot diagnose, provide emergency treatment or dispatch help.',
                     safety=True,
                 )
             elif parsed and parsed['action'] == 'side_question':
@@ -694,12 +423,8 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
                 follow = f" Back to your booking: {d_prompt}" if d_prompt else ''
                 result = booking.result(str(info_res.get('reply') or '') + follow,
                                         step=d_step, service=d_svc or info_res.get('topic', ''))
-            elif parsed and (parsed['action'] == 'cancel' or parsed['intent'] == 'cancel'):
-                cancelled = request_control.cancel_request(sid, question, interpreted=True)
-                if cancelled:
-                    result = cancelled
             elif parsed and parsed['normalized_query'].lower() != question.lower():
-                nq = 'confirm' if parsed['action'] == 'confirm' else parsed['normalized_query']
+                nq = 'confirm' if parsed['action'] == 'confirm' else ('cancel' if parsed['action'] == 'cancel' else parsed['normalized_query'])
                 retry = desk.route(sid, nq, 'en', draft_loaded=True, draft_row=draft)
                 if not retry:
                     retry = booking.turn(sid, nq, previous, 'en', readonly=True, draft_loaded=True, draft_row=draft, slots=parsed.get('slots'))

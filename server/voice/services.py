@@ -50,53 +50,6 @@ def events(c,now):
 def identify(c,q):
     return care.match_doctor(c.select('doctors', None, order=[('id', 1)]).fetchall(),q)
 
-
-def start_doctor(sid, question, *, selected_time=None):
-    """Start intake without sweeping unrelated reservations and waitlists."""
-    import booking
-    import storage
-    def prepare(c):
-        now = booking.stamp()
-        d = dict(service='Doctor', action='book', step='doctor')
-        if selected_time is None:
-            text = 'Which doctor or specialty? For example, Doctor Sharma or a heart specialist.'
-        else:
-            doc = identify(c, question.casefold())
-            if not doc or selected_time <= now:
-                return None
-            d.update(resource=doc[0], fee=doc[6])
-            if not available(c, d, selected_time):
-                return None
-            d['start'] = selected_time
-            d['step'] = 'name'
-            text = f"{d['label']} at {when(selected_time)}. What is the patient's full name?"
-        text = booking.conversation.remember(d, text)
-        return now, d, booking.result(text, step=d['step'], service='Doctor')
-
-    if storage.backend() == 'mongodb':
-        # This creates a draft only. Slot allocation is still rechecked at confirmation.
-        with care.connect(readonly=True) as c:
-            prepared = prepare(c)
-        if not prepared:
-            return None
-        now, state, reply = prepared
-        return reply if storage.save_doctor_intake(sid, state, now+booking.TTL, now) else None
-
-    def begin(c):
-        now = booking.stamp()
-        row = c.select('booking_calls', ['state', 'expires'], {'session': sid}).fetchone()
-        if row and row[1] > now:
-            state = json.loads(row[0])
-            if state.get('step') != 'doctor':
-                return None
-        prepared = prepare(c)
-        if not prepared:
-            return None
-        now, d, reply = prepared
-        c.insert('booking_calls', {'session': sid, 'state': json.dumps(d), 'expires': now+booking.TTL}, replace=True)
-        return reply
-    return care.transact(begin)
-
 def reference(q):
     m=re.search(r'\b(van|trip|lab|a)\s*-?\s*(\d[\d ]*)',q)
     if not m: return ''
@@ -250,7 +203,7 @@ def route(c,sid,d,q,approved=None):
         change=re.search(r'\b(cancel|reschedule|move|postpone)\b',q)
         if change and (reference(q) or re.search('booking|reservation|appointment|ambulance|bed|ride|trip|lab|test',q)):
             d=dict(service='Manage',action='cancel' if change[1]=='cancel' else 'reschedule',step='reference')
-        elif (labs.identify(q) or re.search(r'\b(lab|tests?)\b', q)) and re.search(r'\b(book|schedule|reserve|want|need|arrange)\b',q):
+        elif (labs.identify(q) or 'lab' in q or 'test' in q) and re.search(r'\b(book|schedule|reserve|want|need|arrange)\b',q):
             d=dict(service='Lab',action='book',step='test')
         elif 'ambulance' in q and re.search('need|want|book|reserve|schedule|send|emergency|urgent|call|arrange',q):
             d=dict(service='Ambulance',action='book',step='purpose')
@@ -292,7 +245,7 @@ def route(c,sid,d,q,approved=None):
         return finish('This demo cannot send an ambulance. Contact local emergency services immediately.')
     if step=='reference':
         key=reference(q)
-        if not key:return ask(step,'What is your booking ID? You can find it in your booking confirmation. Please read the letters and digits one at a time.')
+        if not key:return ask(step,'What is your booking ID? For example, A zero five, VAN 1001, LAB 1001 or TRIP 1001.')
         if c.select('sms_bookings', ['1'], where={'reference': {'$eq': key}}).fetchone() and not delivery.real(c,sid):
             return finish('Start a new call with real SMS enabled to manage this booking.')
         old=existing(c,key)
@@ -321,7 +274,7 @@ def route(c,sid,d,q,approved=None):
         q='requested'
     if step=='test':
         test=labs.identify(q)
-        if not test:return ask('test','Which test would you like to book? Please use the test name on your referral. This step is for diagnostic tests; a doctor consultation is a separate booking.')
+        if not test:return ask('test','Which test? Blood test, CBC, blood sugar, thyroid, MRI, CT scan, X-ray, ultrasound or ECG?')
         d.update(resource=test)
         if not booking.parse_arrival(q) and not care.date_for(q):return times()
         step='time'

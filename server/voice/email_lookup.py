@@ -220,7 +220,8 @@ def _format_summary(items, lang='en'):
         parts.append(f"{item['reference']}{who} ({item['service']} · {item['resource']}, {item['when']}, {item['status']}, {item['payment']})")
     more = f' (+{len(items)-5} more)' if len(items) > 5 else ''
     return (
-        f"Verified booking details: {'; '.join(parts)}{more}."
+        f"Verified. Here are your booking details: {'; '.join(parts)}{more}. "
+        'You can ask anything else about your visit or say cancel followed by the booking ID.'
         if lang == 'en'
         else f"सत्यापित। आपकी बुकिंग: {'; '.join(parts)}{more}।"
     )
@@ -274,12 +275,6 @@ def route(sid, question, lang='en'):
         if re.search(r'\bcancel\b', clean):
             ref = services.reference(clean)
             items = _fetch_for_verified(state['channel'], state['contact'], state.get('target_ref'))
-            eligible = [item for item in items if item['status'] != 'Inactive']
-            if not ref and len(eligible) == 1:
-                ref = eligible[0]['reference']
-            if not ref:
-                return booking.result('Which booking ID would you like to cancel?',
-                                      step='', verified=True, bookings=items)
             if ref and any(item['reference'] == ref and item['status'] != 'Inactive' for item in items):
                 with _lock:
                     state['pending_cancel'] = ref

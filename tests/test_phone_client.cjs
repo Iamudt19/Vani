@@ -135,16 +135,3 @@ test('greeting and two quieter replies resume output and return to listening',as
  }
  assert.deepEqual([...c.context.levels],['running','running','running']);
 });
-
-test('ordinary speech submits at 400 ms and dictated fields retain 900 ms',async()=>{
- for(const [extended,limit] of [[false,20],[true,45]]){
-  const c=await client();
-  c.run(`token='call';phase='listening';readyAt=0;extendedPause=${extended};
-    globalThis.waits=[];turn=async(path,audio,segment,pause)=>waits.push(pause);
-    for(let i=0;i<24;i++)onFrame({data:new Int16Array(160).fill(500).buffer});
-    for(let i=0;i<${limit-1};i++)onFrame({data:new Int16Array(160).buffer});`);
-  assert.equal(c.context.waits.length,0);
-  c.run('onFrame({data:new Int16Array(160).buffer})');
-  assert.deepEqual([...c.context.waits],[limit*20]);
- }
-});

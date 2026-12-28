@@ -228,10 +228,7 @@ def notify(sid,r,lang,*,async_send=False):
                         care.transact(_save_vsid,guards=[])
                     else:
                         send(state['mobile'],f'Vani verification code: {code}. Expires in 5 minutes. Enter only in Vani. Do not share.')
-                except Exception as exc:
-                    import logging
-                    error_code=getattr(exc,'code',None)
-                    logging.warning('Twilio SMS dispatch failed code=%s',error_code if isinstance(error_code,int) else 'unavailable')
+                except Exception:
                     try:
                         with care.connect(readonly=True) as c:
                             row=c.select('booking_calls',['state'],{'session':sid}).fetchone()
@@ -243,7 +240,6 @@ def notify(sid,r,lang,*,async_send=False):
                             if cur and json.loads(cur[0]).get('code')==expected_code:
                                 sc=json.loads(cur[0])
                                 sc.update(step='mobile',prompt='Repeat the mobile number.')
-                                sc['sms_error']=error_code if isinstance(error_code,int) else 0
                                 sc.pop('code',None)
                                 c.update('booking_calls',{'state':json.dumps(sc)},{'session':sid})
                         care.transact(_revert,guards=[])
@@ -283,8 +279,17 @@ def notify(sid,r,lang,*,async_send=False):
                 if current and json.loads(current[0]).get('code')==expected_code:
                     c.update('booking_calls',{'state':json.dumps(state_copy)},{'session':sid})
             care.transact(_revert_mobile,guards=[])
-            import twilio_support
-            reason=twilio_support.error_message(getattr(exc,'code',None),hindi=not en)
+            reason={
+                60238:'Twilio blocked verification for this destination. Check Verify permissions.',
+                60203:'Too many code requests. Please wait before retrying.',
+                21608:'Ask the Twilio account owner to verify this mobile number in the Twilio Console before trying again.',
+                21408:'Twilio SMS is disabled for this destination.',
+                21211:'Check the mobile number.',
+                20003:'Twilio authentication failed.',
+            }.get(getattr(exc,'code',None),'Check Twilio trial restrictions and the number.')
+            if not en:
+                reason=('दोबारा कोशिश करने से पहले खाते के मालिक से यह मोबाइल नंबर ट्विलियो कंसोल में सत्यापित करवाएँ।'
+                        if getattr(exc,'code',None)==21608 else 'नंबर और ट्विलियो खाते की सेटिंग जाँचें।')
             r.update(step='mobile',reply=('SMS could not be sent. ' if en else 'एसएमएस नहीं भेजा गया। ')+reason)
             return
         r['reply']='Check your SMS. You can say the six-digit code out loud or type it on the keypad within five minutes.' if en else 'पाँच मिनट में एसएमएस का छह अंकों का कोड बोलें या कीपैड पर डालें।'

@@ -123,12 +123,11 @@ _STATIC_CACHE = {}
 def _cached_rows(c, table, ttl=60):
     import time
     now = time.monotonic()
-    source = getattr(c,'db',None) if storage.backend()=='mongodb' else str(db)
     hit = _STATIC_CACHE.get(table)
-    if hit and hit[0] > now and hit[2] == source:
+    if hit and hit[0] > now:
         return hit[1]
-    rows = list(c.select(table, None))
-    _STATIC_CACHE[table] = (now + ttl, rows, source)
+    rows = c.select(table, None).fetchall()
+    _STATIC_CACHE[table] = (now + ttl, rows)
     return rows
 
 
@@ -142,9 +141,7 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
     def say(msg,topic=''):
         return dict(reply=msg,topic=topic,source=source)
     def private():
-        return say('Please contact reception for patient records. To protect patient privacy, '
-                   'confidential information requires identity verification and appropriate authorization. '
-                   'A name and phone number alone do not establish authorization to access someone else\'s records.')
+        return say('Please contact reception for patient records.')
     # Public information access never grants staff mutation privileges. The
     # data policy also applies after topic resolution, including previous-topic
     # hints and local classifier output; wording alone is not authorization.
@@ -263,15 +260,12 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
             status='Vacant' if topic=='free' else 'Occupied'
             ids=[str(int(b[0][1:])) for b in rows if b[4]==status]
             if not ids and topic=='free': return say('All '+(kind+' ' if kind else '')+'beds are full.',topic)
-            show_ids = not public or bool(has('which|bed numbers?|bed ids?'))
-            return say(f'{len(ids)} '+('bed is ' if len(ids)==1 else 'beds are ')+status.lower()+('. Bed number '+', '.join(ids) if ids and show_ids else '')+'.',topic)
+            return say(f'{len(ids)} '+('bed is ' if len(ids)==1 else 'beds are ')+status.lower()+('. Bed number '+', '.join(ids) if ids else '')+'.',topic)
         if topic=='doctors':
             if has('most expensive|highest'): doc=max(docs,key=lambda d:d[6])
             if has('cheapest|lowest'): doc=min(docs,key=lambda d:d[6])
             found=[d for d in docs if (not doc or d==doc) and (not date or str(date.weekday()) in d[3])]
             if not found: return say('No matching doctor is scheduled that day.','doctors')
-            if public and has('how many|number of|count of'):
-                return say(f'{len(found)} doctors '+('scheduled that day.' if date else 'listed.'),'doctors')
             if doc:
                 _,name,spec,w,a,b,fee=doc
                 return say(f'Doctor {name}, {spec}, works on '+', '.join(days[int(i)] for i in w)+f' from {clock(a)} to {clock(b)}. Consultation costs {fee} rupees.','doctors')
@@ -280,8 +274,6 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
             return say(f'{len(found)} doctors scheduled. '+', '.join(d[1] for d in found)+'.','doctors')
         if topic=='nurses':
             rows=[r for r in c.select('nurses', None) if (not kind or r[2]==kind) and (not has('morning|evening|night') or r[3].lower() in q)]
-            if public and has('how many|number of|count of'):
-                return say(f'{len(rows)} nurses.','nurses')
             return say(f'{len(rows)} nurses. '+', '.join(r[1] for r in rows)+'.','nurses')
         if topic=='patients':
             return say(f"{c.select('patients', ['count(*)'], where={'bed': {"$ne": None}}).fetchone()[0]} patients are admitted.")
@@ -295,8 +287,6 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
             return say(', '.join(services))
         if topic=='departments':
             deps=dict(c.select('departments', None))
-            if public and has('how many|number of|count of'):
-                return say(f'{len(deps)} departments.','departments')
             for name,hours in deps.items():
                 if name.split()[0].lower() in q or (name=='Pathology Lab' and has('blood test|lab')):
                     prefix=''
@@ -310,8 +300,7 @@ def answer(question,previous='',readonly=False,connection=None,public=False):
             for pat,key in [('visit','Visitors'),('lunch','Lunch'),('registration.*(fee|cost)','Registration fee'),('registration','Last registration'),('location|located|address|where','Location'),('name','Hospital')]:
                 if has(pat): return say(key+'. '+info[key]+'.')
             return say('OPD hours are '+info['OPD hours']+', '+info['OPD days']+'. Emergency is open '+info['Emergency']+'.','hospital')
-        return say('I could not find verified information to answer that question. '
-                   'Please check with hospital reception before relying on a fee, payment requirement or policy.')
+        return say('I could not find that in the hospital database.')
 
 
 def add_nurse(c,name,department,shift):

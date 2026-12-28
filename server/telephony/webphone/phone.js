@@ -3,7 +3,7 @@ let phase='idle', token='', generation=0, context, stream, microphone, input, si
 let muted=false, soundMuted=false, started=0, readyAt=0, busy=false, pendingStart=false, finishPlayback;
 let frames=[], preroll=[], voiced=0, silence=0, utterance=1, lastPartial=0, partialBusy=false, revision=-1;
 let installPrompt, polling=false, stateSequence=0, connectionLost=false;
-let requestActive=false, extendedPause=false;
+let requestActive=false;
 const language=$('language');
 try{
   const saved=localStorage.getItem('vani-language');
@@ -68,9 +68,8 @@ function releaseMic(){
   void context?.close().catch(()=>{});context=null;void wakeLock?.release().catch(()=>{});wakeLock=null;gateReset();
 }
 async function keepAwake(){try{if('wakeLock' in navigator)wakeLock=await navigator.wakeLock.request('screen');}catch{}}
-async function play(result,id,submitted,endpointMs=0){
+async function play(result,id){
   if(id!==generation)return;
-  if(typeof result.extendedPause==='boolean')extendedPause=result.extendedPause;
   if(typeof result.requestActive==='boolean')requestActive=result.requestActive;
   if(!result.ended)lastReplyAudio=result.audio;
   const bytes=Uint8Array.from(atob(result.audio),character=>character.charCodeAt(0));
@@ -92,13 +91,6 @@ async function play(result,id,submitted,endpointMs=0){
       finishPlayback=resolve;node.onended=resolve;
       deadline=setTimeout(()=>reject(Error('Audio interrupted. Tap Replay.')),buffer.duration*1000+3500);
       node.start();
-      if(submitted!==undefined && result.timingMs){
-        const {queue=0,recognition=0,answer=0,voice=0}=result.timingMs;
-        const elapsed=Math.round(performance.now()-submitted);
-        const stages={pause:endpointMs,queue,recognition,answer,voice,'transfer and playback':Math.max(0,elapsed-queue-recognition-answer-voice)};
-        const ranked=Object.entries(stages).sort((a,b)=>b[1]-a[1]);
-        $('latency-report').textContent='Estimated '+(endpointMs+elapsed)+' ms · Longest stage: '+ranked[0][0]+' · '+ranked.map(([name,ms])=>name+' '+ms+' ms').join(' · ');
-      }
     });
   }catch(error){
     if(player===node)stopAudio();
@@ -125,8 +117,8 @@ function onFrame(event){
   if(!frames.length){preroll.push(frame);if(preroll.length>15)preroll.shift();if(!loud)return;frames=[...preroll];preroll=[];lastPartial=0;}
   else frames.push(frame);
   if(loud){voiced++;silence=0;$('status').textContent='Hearing you…';}else silence++;
-  if(silence>=(extendedPause||voiced<12?45:20)||frames.length>=750){
-    if(voiced>=6){const pcm=pcmBuffer(),segment=utterance++,pause=silence*20;gateReset();void turn('audio',pcm,segment,pause);}
+  if(silence>=45||frames.length>=750){
+    if(voiced>=6){const pcm=pcmBuffer(),segment=utterance++;gateReset();void turn('audio',pcm,segment);}
     else{gateReset();$('status').textContent='Listening · speak now';}
   }else if(voiced>=6&&silence===0&&frames.length>=45&&performance.now()-lastPartial>=1400)void partial();
 }
@@ -164,16 +156,14 @@ async function start(){
     token=result.call;pendingStart=false;void keepAwake();void poll();await play(result,id);
   }catch(failure){if(id!==generation)return;const call=token;finish();if(call)void request('end',{},call).catch(()=>{});errors(failure.name==='NotAllowedError'?'Allow microphone access, then call again.':failure.name==='NotFoundError'?'No microphone found.':failure.message);}
 }
-async function turn(path,payload,segment=0,pause=0){
-  const submitted=performance.now();
+async function turn(path,payload,segment=0){
   if(!token||busy)return;
   errors();busy=true;gateReset();setPhase('thinking');const id=generation;
-  try{const result=await request(path,payload,token,segment);void poll();await play(result,id,submitted,pause);}
+  try{const result=await request(path,payload,token,segment);void poll();await play(result,id);}
   catch(failure){if(id!==generation)return;if(failure.status===410)finish();else{busy=false;readyAt=performance.now()+180;setPhase('listening');}errors(failure.message);}
 }
 function finish(){
   if(token){try{const history=readHistory();localStorage.setItem('vani-phone-recents',JSON.stringify([{ts:started,seconds:Math.max(0,Math.round((Date.now()-started)/1000))},...history].slice(0,20)));}catch{}}
-  extendedPause=false;$('latency-report').textContent='';
   requestActive=false;generation++;token='';pendingStart=false;busy=false;polling=false;connectionLost=false;lastReplyAudio='';releaseMic();
   if($('transcript-dialog').open)$('transcript-dialog').close();
   $('transcripts').replaceChildren();$('partial').textContent='';$('message').value='';$('digits').value='';revision=-1;

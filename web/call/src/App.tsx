@@ -1,15 +1,12 @@
 import Architecture from './Architecture';
-import Dashboard from './PublicDashboard';
+import Dashboard from './Dashboard';
 import {VaniLogo} from './components/VaniLogo';
 import AppointmentReminders from './components/AppointmentReminders';
 import PhoneCallMonitor from './components/PhoneCallMonitor';
 import {Intro,Payment} from './Workspace';
 import {PhoneView} from './components/PhoneView';
 import {BookForm} from './components/BookForm';
-import WorkspaceNavigation from './components/WorkspaceNavigation';
-import OperationsView from './OperationsView';
 const route=()=>{
-  if(location.pathname==='/staff')return 'reception';
   if(location.pathname==='/phone')return 'phone';
   if(location.pathname==='/book')return 'book';
   const params=new URLSearchParams(location.search);
@@ -41,7 +38,7 @@ export function App() {
     talkToPerson,
     sendTextTurn,
     submitKeypadOtp,
-    micWaveform,micWaveformReady,lastLatency,
+    micWaveform,micWaveformReady,
   } = useVoiceCall();
 
   const [draft, setDraft] = useState("");
@@ -91,7 +88,7 @@ export function App() {
   const [pending,setPending]=useState(0);
   React.useEffect(()=>{
     const change=()=>setTab(route());window.addEventListener('popstate',change);
-    const count=async()=>{try{const r=await fetch('/api/public-dashboard');if(r.ok)setPending((await r.json()).openRequests)}catch{}};
+    const count=async()=>{try{const r=await fetch('/api/queue-count');if(r.ok)setPending((await r.json()).count)}catch{}};
     void count();const id=setInterval(count,import.meta.env.DEV?5000:15000);
     return ()=>{clearInterval(id);window.removeEventListener('popstate',change)};
   },[]);
@@ -121,7 +118,10 @@ export function App() {
             {afterHours&&<span className="queue-pill" style={{marginLeft:8,background:'#fef3c7',color:'#92400e'}}>After-hours</span>}
           </p>
         </div>
-        <WorkspaceNavigation tab={tab} live={isLive} pending={pending} navigate={navigate}/>
+        <div className="mode-toggle workspace" aria-label="Workspace">
+           {[["call",isLive?"Voice Call · Live":"Voice Call"],["live","Live Calls"],["console","Console ("+pending+")"],["reception","Reception"],["review","Quality"],["","Database"],["architecture","Architecture"]].map(([key,title])=>
+             <button key={key} className={"btn-pill "+(key==="architecture"?"arch-tab ":"")+(tab===key?"active":"")} aria-pressed={tab===key} onClick={()=>navigate(key)}>{title}</button>)}
+        </div>
       </header>
       {tab!=="call"&&isLive&&<div className="live-strip" role="status">Voice call active · {micMuted?"Mic muted":"Mic enabled"}
          <button className="btn-chip" onClick={toggleMicMute}>{micMuted?"Unmute":"Mute"}</button>
@@ -136,7 +136,7 @@ export function App() {
         toggleMicMute={toggleMicMute} toggleSpeakerMute={toggleSpeakerMute}
         sendTextTurn={sendTextTurn} submitKeypadOtp={submitKeypadOtp}
         onExit={()=>navigate('call')}
-      />:tab==="architecture"?<Architecture/>:['integrations','scheduling','after-hours','routing'].includes(tab)?<OperationsView view={tab} navigate={navigate}/>:tab!=="call"&&<Dashboard view={tab} key={tab}/>}
+      />:tab==="architecture"?<Architecture/>:tab!=="call"&&<Dashboard view={tab} key={tab}/>}
       <div style={{display:tab==='call'?'block':'none'}}><PhoneCallMonitor onVisible={setPhoneVisible}/></div>
       <main className="layout" style={{display:tab==="call"&&!phoneVisible?"grid":"none"}}>
         <section className="call-panel">
@@ -217,16 +217,8 @@ export function App() {
           {step && step!=="checkout" && step!=="payment-choice" && !step.startsWith("email") && <div role="status" style={{background:"#e6f6f3",padding:12,borderRadius:10}}>
             <strong>{service} booking · {step==="otp"?"Verify mobile":step}</strong>
             {holdUntil>0 && <> · Hold ends at {new Date(holdUntil*1000).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"})} IST</>}
-            {service==='Bed'&&holdUntil>0&&<div>
-              {lang==='hi'?'बेड अभी बुक नहीं हुआ है। कॉल बंद करने पर होल्ड हट जाएगा।':'Bed on hold only. Ending the call releases it.'}
-              {step==='otp'&&(lang==='hi'?' छह अंकों का कोड डालें, Verify दबाएँ और फिर बुकिंग की पुष्टि करें।':' Enter the six-digit code, press Verify, then confirm the booking.')}
-              {step==='confirm'&&<button type="button" className="btn-primary" disabled={waiting} onClick={()=>void sendTextTurn('confirm')}>
-                {lang==='hi'?'बेड का अनुरोध पक्का करें':'Confirm bed request'}
-              </button>}
-            </div>}
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Cancel")}>Stop this request</button>
           </div>}
-          {lastLatency&&<small>{lastLatency.report}</small>}
           {hint&&<small role="status">{hint}</small>}
           {errorMsg && <div className="alert">{errorMsg}</div>}
 
@@ -272,7 +264,7 @@ export function App() {
           <form className="text-turn-form" onSubmit={handleSubmit}>
             <select value={lang} onChange={(e) => changeLanguage(e.target.value)} aria-label="Language">
               <option value="en">English</option>
-              <option value="hi">हिन्दी</option><option value="kn">ಕನ್ನಡ</option><option value="hinglish">Hinglish</option>
+              <option value="hi">हिन्दी</option><option value="hinglish">Hinglish</option>
             </select>
             <input
               type="text"
@@ -369,9 +361,6 @@ export function App() {
           </div>
         </aside>
       </main>
-      {tab==="call"&&<div aria-hidden="true" style={{display:"flex",justifyContent:"center",padding:"16px 0 8px"}}>
-        <span style={{width:6,height:6,borderRadius:"50%",background:"#ef4444",display:"block"}} />
-      </div>}
     </div>
     </>
   );

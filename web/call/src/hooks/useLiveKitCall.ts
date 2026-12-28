@@ -61,20 +61,6 @@ export function useLiveKitCall() {
       room.on(RoomEvent.DataReceived, (payload) => {
         try {
           const msg = JSON.parse(new TextDecoder().decode(payload));
-          if(msg.role==='user')window.speechSynthesis?.cancel();
-          if(msg.role==='assistant'&&msg.browserSpeech&&msg.text){
-            const locale=msg.detectedLang==='kn'?'kn-IN':'hi-IN';
-            const synth=window.speechSynthesis;
-            const voice=synth?.getVoices().find(v=>v.lang.toLowerCase().startsWith(locale.slice(0,2)));
-            if(synth&&voice){
-              synth.cancel();
-              const utterance=new SpeechSynthesisUtterance(msg.text);
-              utterance.lang=locale;utterance.voice=voice;
-              synth.speak(utterance);
-            }else{
-              setError(`A ${msg.detectedLang==='kn'?'Kannada':'Hindi'} voice is unavailable on this device. Your reply is available in chat.`);
-            }
-          }
           if (msg.text && (msg.role === "user" || msg.role === "assistant")) {
             setMessages((prev) => [
               ...prev,
@@ -89,7 +75,6 @@ export function useLiveKitCall() {
       });
 
       room.on(RoomEvent.Disconnected, () => {
-        window.speechSynthesis?.cancel();
         setConnected(false);
         setMuted(false);
         audioElRef.current?.remove();
@@ -110,7 +95,6 @@ export function useLiveKitCall() {
   }, [connected, connecting]);
 
   const disconnect = useCallback(() => {
-    window.speechSynthesis?.cancel();
     roomRef.current?.disconnect();
     roomRef.current = null;
     audioElRef.current?.remove();
