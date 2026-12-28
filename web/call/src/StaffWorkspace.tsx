@@ -1,17 +1,19 @@
-import {useState} from 'react';
-import PublicDashboard from './PublicDashboard';
+import {useEffect,useState} from 'react';
+import Dashboard from './Dashboard';
+import {getStaffToken,setStaffToken} from './staffAuth';
 
-const views=[['reception','Reception'],['live','Live calls'],['console','Console'],['review','Quality'],['','Database']];
-
-// The workspace landing page uses the same open summaries as the main site.
+// Separate from the open public dashboard. Private records and actions remain protected.
 export default function StaffWorkspace(){
   const [view,setView]=useState('reception');
-  return <div className="page page-ready">
-    <header className="topbar"><div><h1>Vani workspace</h1><p className="subtitle">CarePlus Hospital · Patna</p></div><a href="/">Return to Vani</a></header>
-    <nav className="mode-toggle workspace" aria-label="Workspace views">
-      {views.map(([key,label])=><button key={key} className={'btn-pill '+(view===key?'active':'')}
-        aria-pressed={view===key} onClick={()=>setView(key)}>{label}</button>)}
-    </nav>
-    <PublicDashboard key={view} view={view}/>
-  </div>;
+  const [signedIn,setSignedIn]=useState(()=>Boolean(getStaffToken()));
+  useEffect(()=>{
+    const update=()=>setSignedIn(Boolean(getStaffToken()));
+    window.addEventListener('vani-staff-auth',update);
+    return ()=>window.removeEventListener('vani-staff-auth',update);
+  },[]);
+  return <><header className="topbar"><h1>Vani staff workspace</h1><a href="/">Return to Vani</a></header>
+    <nav className="mode-toggle workspace" aria-label="Staff views">
+      {['reception','live','console','review',''].map(v=><button key={v} className="btn-pill" aria-pressed={view===v} onClick={()=>setView(v)}>{v||'Database'}</button>)}
+      {signedIn&&<button className="btn-chip" onClick={()=>setStaffToken('')}>Sign out</button>}
+    </nav><Dashboard key={view} view={view}/></>;
 }

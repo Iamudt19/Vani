@@ -82,6 +82,6 @@ export default function PublicDashboard({view}:{view:string}){
       </article>}
     </>}
     {(view==='live'||view==='console')&&<TwilioCallTest/>}
-    <p className="public-note">Patient identities and call transcripts are protected. Request a booking form during a voice call to receive it by email.</p>
+    <p className="public-note">Patient identities and call transcripts are protected. Booking changes and detailed records are available in the <a href="/staff">staff workspace</a>.</p>
   </main>;
 }
