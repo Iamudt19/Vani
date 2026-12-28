@@ -248,26 +248,124 @@ def send_job(job):
             if p['state'] not in ('Test paid', 'Paid') or not p['payment_id'] or not active:
                 return
             detail = active['resource']
+            specialty = ''
+            patient_name = ''
             if active['service'] == 'Doctor':
-                doctor = c.select('doctors', ['name'], {'id': detail}).fetchone()
+                doctor = c.select('doctors', ['name', 'specialty'], {'id': detail}).fetchone()
                 if doctor:
-                    detail = 'Dr. '+doctor[0]
-            subject = f'Vani payment received | {ref}'
+                    detail = 'Dr. ' + doctor[0]
+                    specialty = doctor[1] or ''
+                appt_row = c.select('appointments', ['patient'], {'id': ref}).fetchone()
+                if appt_row and appt_row[0]:
+                    patient_name = str(appt_row[0])
+            elif active['service'] == 'Bed':
+                b_row = c.select('bookings', ['patient'], {'id': ref}).fetchone()
+                if b_row and b_row[0]:
+                    patient_name = str(b_row[0])
+            elif active['service'] == 'Lab':
+                l_row = c.select('labs', ['patient'], {'id': ref}).fetchone()
+                if l_row and l_row[0]:
+                    patient_name = str(l_row[0])
+            elif active['service'] == 'Ambulance':
+                t_row = c.select('trips', ['patient'], {'id': ref}).fetchone()
+                if t_row and t_row[0]:
+                    patient_name = str(t_row[0])
+            detail_full = f'{detail} ({specialty})' if specialty else detail
+            when_ist = f"{booking.display(active['original'])} IST"
+            subject = f'CarePlus Confirmed | बुकिंग पक्की | {ref}'
             prep = labs.prep_note(active['resource']) if active['service'] == 'Lab' else ''
             import booking_forms, checkin
+            from html import escape as _esc
             req_id = booking_forms.linked_req_id(c, ref)
             id_line = f'Unique Booking ID: {ref}' + (f' (Form Ref: {req_id})' if req_id else '')
             qr_info = checkin.pass_info(ref, int(active['original']) + 14 * 86400)
-            body = (f"Your INR {p['amount']} deposit was verified.\n{id_line}\n"
-                    f"Service: {active['service']} — {detail}\nStatus: confirmed\n"
-                    f"Scheduled: {booking.display(active['original'])} IST\n"
-                    f"Payment ID: {p['payment_id']}\n"
-                    f"Instant Reception Check-In QR Pass: {qr_info['checkinUrl']}\n"
-                    f"Quote ID {ref} anytime on a Vani call to confirm status.\n")
-            if prep:
-                body += f"\nPre-visit preparation:\n- {prep}\n"
-            if p['state'] == 'Test paid':
-                body += 'TEST MODE: no real money was charged.\n'
+            qr_url = qr_info['checkinUrl']
+            qr_hosted = (os.getenv('RENDER_EXTERNAL_URL', 'https://vani-rfih.onrender.com').rstrip('/')
+                         + qr_info['checkinQrUrl'])
+            test_mode = p['state'] == 'Test paid'
+            patient_line = f'Patient: {patient_name}\n' if patient_name else ''
+            body = (
+                f"=== ENGLISH ===\n"
+                f"Booking Confirmed — CarePlus Hospital, Patna, Bihar\n"
+                f"Your INR {p['amount']} deposit was verified.\n"
+                f"{id_line}\n"
+                f"{patient_line}"
+                f"Service: {active['service']} — {detail_full}\n"
+                f"Status: confirmed\n"
+                f"Scheduled: {when_ist}\n"
+                f"Payment ID: {p['payment_id']}\n"
+                f"Hospital Address: CarePlus Hospital, Patna, Bihar (OPD: Mon-Sat, 8 AM-9 PM IST | Emergency: 24 hours)\n"
+                f"Reception Check-In QR Pass: {qr_url}\n"
+                f"Show the QR code attached in this email at hospital reception for instant check-in.\n"
+                + (f"Pre-visit preparation: {prep}\n" if prep else '')
+                + (f"TEST MODE: no real money was charged.\n" if test_mode else '')
+                + f"\n=== हिन्दी (HINDI) ===\n"
+                f"आपकी बुकिंग पक्की हो गई है — केयरप्लस हॉस्पिटल, पटना, बिहार\n"
+                f"आपका ₹{p['amount']} का भुगतान सत्यापित हो गया है।\n"
+                f"बुकिंग आईडी: {ref}" + (f" (फॉर्म आईडी: {req_id})" if req_id else '') + "\n"
+                + (f"मरीज़ का नाम: {patient_name}\n" if patient_name else '')
+                + f"सेवा / डॉक्टर: {active['service']} — {detail_full}\n"
+                f"समय: {when_ist}\n"
+                f"भुगतान आईडी: {p['payment_id']}\n"
+                f"अस्पताल पहुँचकर रिसेप्शन पर इस ईमेल का QR कोड दिखाएँ और तुरंत चेक-इन करें।\n"
+                f"QR पास लिंक: {qr_url}\n"
+                + (f"टेस्ट मोड: कोई वास्तविक पैसे नहीं काटे गए हैं।\n" if test_mode else '')
+                + f"\n=== HINGLISH ===\n"
+                f"Aapki booking confirm ho gayi hai! {detail_full} ke liye aapka slot {when_ist} par fix hai. "
+                f"Booking ID: {ref}. Hospital reception par is email mein diya QR code scan karwa kar turant check-in karein.\n"
+            )
+            qr_png_bytes = checkin.qr_png(qr_url)
+            qr_img_src = 'cid:checkin_qr' if qr_png_bytes else _esc(qr_hosted)
+            test_banner = (
+                '<div style="background:#fef3c7;color:#92400e;padding:8px 12px;border-radius:8px;font-size:12px;margin-bottom:14px;">'
+                '<strong>TEST MODE</strong> · No real money was charged. / कोई वास्तविक पैसे नहीं काटे गए।</div>'
+                if test_mode else ''
+            )
+            prep_row = (
+                f'<tr><td style="padding:6px 0;color:#64748b;">Preparation</td><td style="padding:6px 0;font-weight:600;">{_esc(prep)}</td></tr>'
+                if prep else ''
+            )
+            patient_row = (
+                f'<tr><td style="padding:6px 0;color:#64748b;">Patient / मरीज़</td><td style="padding:6px 0;font-weight:600;">{_esc(patient_name)}</td></tr>'
+                if patient_name else ''
+            )
+            req_row = (
+                f'<tr><td style="padding:6px 0;color:#64748b;">Form Ref</td><td style="padding:6px 0;font-weight:600;">{_esc(req_id)}</td></tr>'
+                if req_id else ''
+            )
+            html_body = f"""<!doctype html>
+<html><body style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#f8fafc;margin:0;padding:20px;color:#0f172a;">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;">
+    <div style="border-bottom:1px solid #e2e8f0;padding-bottom:14px;margin-bottom:16px;">
+      <div style="font-size:12px;font-weight:700;color:#0f766e;letter-spacing:.04em;text-transform:uppercase;">CarePlus Hospital · Patna, Bihar</div>
+      <h1 style="margin:6px 0 2px;font-size:22px;color:#0f172a;">Booking Confirmed · बुकिंग पक्की</h1>
+      <div style="font-size:13px;color:#475569;">Aapki booking confirm ho gayi hai</div>
+    </div>
+    {test_banner}
+    <div style="text-align:center;background:#f0fdf4;border:1px solid #86efac;border-radius:12px;padding:16px;margin-bottom:18px;">
+      <div style="font-size:12px;font-weight:700;color:#15803d;margin-bottom:8px;">SCAN AT HOSPITAL RECEPTION · रिसेप्शन पर स्कैन करें</div>
+      <img src="{qr_img_src}" alt="Check-In QR Code for {_esc(ref)}" width="180" height="180" style="background:#ffffff;padding:8px;border-radius:10px;border:1px solid #bbf7d0;display:block;margin:0 auto;" />
+      <div style="font-size:13px;font-weight:700;color:#14532d;margin-top:8px;">ID: {_esc(ref)}</div>
+      <div style="margin-top:8px;"><a href="{_esc(qr_url)}" style="color:#0f766e;font-size:12px;text-decoration:underline;">Open Check-In Pass Link</a></div>
+    </div>
+    <table style="width:100%;border-collapse:collapse;font-size:14px;margin-bottom:16px;">
+      <tr><td style="padding:6px 0;color:#64748b;">Booking ID / आईडी</td><td style="padding:6px 0;font-weight:700;">{_esc(ref)}</td></tr>
+      {req_row}
+      {patient_row}
+      <tr><td style="padding:6px 0;color:#64748b;">Service / डॉक्टर</td><td style="padding:6px 0;font-weight:600;">{_esc(active['service'])} — {_esc(detail_full)}</td></tr>
+      <tr><td style="padding:6px 0;color:#64748b;">Date &amp; Time / समय</td><td style="padding:6px 0;font-weight:600;">{_esc(when_ist)}</td></tr>
+      <tr><td style="padding:6px 0;color:#64748b;">Amount Paid / भुगतान</td><td style="padding:6px 0;font-weight:600;">₹{_esc(str(p['amount']))} (Verified)</td></tr>
+      <tr><td style="padding:6px 0;color:#64748b;">Payment ID</td><td style="padding:6px 0;font-family:monospace;font-size:12px;">{_esc(str(p['payment_id']))}</td></tr>
+      {prep_row}
+      <tr><td style="padding:6px 0;color:#64748b;">Status / स्थिति</td><td style="padding:6px 0;font-weight:700;color:#15803d;">Confirmed · पक्का</td></tr>
+    </table>
+    <div style="border-top:1px solid #e2e8f0;padding-top:14px;font-size:12.5px;color:#475569;line-height:1.55;">
+      <p style="margin:0 0 8px;"><strong>English:</strong> Please arrive 10 minutes early and show the QR code above at CarePlus Hospital reception (Patna, Bihar). OPD: Mon–Sat, 8 AM–9 PM IST · Emergency: 24 hours.</p>
+      <p style="margin:0 0 8px;"><strong>हिन्दी:</strong> कृपया समय से 10 मिनट पहले पहुँचें और रिसेप्शन पर ऊपर दिया गया QR कोड दिखाकर तुरंत चेक-इन करें। इमरजेंसी सेवा 24 घंटे उपलब्ध है।</p>
+      <p style="margin:0;"><strong>Hinglish:</strong> Kripya 10 minute pehle pahunchein aur reception par upar wala QR code dikhakar turant check-in karein. Zaroorat hone par ID <strong>{_esc(ref)}</strong> batakar Vani se status check kar sakte hain.</p>
+    </div>
+  </div>
+</body></html>"""
             to = p.get('notify_email')
         elif event == 'doctor_delay':
             subject = f"Schedule update: {data['doctor']} delayed ~{data['minutes']} min"
@@ -312,6 +410,19 @@ def send_job(job):
     msg['Subject'] = subject
     msg['Message-ID'] = f'<vani-{job["id"]}@notifications.vani.invalid>'
     msg.set_content(body)
+    if locals().get('html_body'):
+        msg.add_alternative(html_body, subtype='html')
+        if locals().get('qr_png_bytes'):
+            html_part = msg.get_body(preferencelist=('html',))
+            if html_part is not None:
+                html_part.add_related(
+                    qr_png_bytes,
+                    maintype='image',
+                    subtype='png',
+                    cid='checkin_qr',
+                    filename=f'{ref}-checkin-qr.png',
+                    disposition='inline',
+                )
     try:
         payment_email.transmit(msg)
     except Exception:

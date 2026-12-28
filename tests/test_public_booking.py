@@ -147,7 +147,9 @@ class PublicBookingTest(unittest.TestCase):
                 self.assertEqual(self.ask('check payment status')['paidReference'],ref)
                 durable_jobs.run_once()
             self.assertEqual(mail.call_count,2)
-            self.assertIn('Status: confirmed',mail.call_args.args[0].get_content())
+            receipt_msg = mail.call_args.args[0]
+            receipt_plain = (receipt_msg.get_body(preferencelist=('plain',)) or receipt_msg).get_content()
+            self.assertIn('Status: confirmed', receipt_plain)
             with care.connect(readonly=True) as c:
                 self.assertEqual(c.select('appointments',['status'],{'id':ref}).fetchone()[0],'Confirmed')
 

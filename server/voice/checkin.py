@@ -81,6 +81,17 @@ def qr_svg(url: str) -> bytes:
     return buf.getvalue()
 
 
+def qr_png(url: str) -> bytes | None:
+    """Return PNG bytes for embedding inline inside confirmation emails, or None if Pillow is unavailable."""
+    try:
+        img = qrcode.make(url, border=2)
+        buf = io.BytesIO()
+        img.save(buf, format='PNG')
+        return buf.getvalue()
+    except Exception:
+        return None
+
+
 def pass_info(ref: str, expires_at: int | None = None) -> dict:
     tok = issue_token(ref, expires_at)
     return {

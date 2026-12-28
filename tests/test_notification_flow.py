@@ -50,6 +50,7 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,
         assert mail.call_count==2
         receipt=mail.call_args.args[0]
         assert receipt['To']=='caller@example.org'
-        assert 'Sharma' in receipt.get_content() and 'IST' in receipt.get_content()
+        receipt_plain=(receipt.get_body(preferencelist=('plain',)) or receipt).get_content()
+        assert 'Sharma' in receipt_plain and 'IST' in receipt_plain
         print('Notification checks passed')
 

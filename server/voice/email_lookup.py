@@ -355,7 +355,12 @@ def route(sid, question, lang='en'):
         if target_ref:
             with care.connect(readonly=True) as c:
                 rec = _booking_record(c, target_ref)
-            registered = (rec or {}).get('email' if email else 'mobile')
+            if not email and not mobile and rec and rec.get('email') and payment_email.configured():
+                # Prefer Email OTP when the caller provides only a booking ID and an email is on file
+                channel = 'email'
+                registered = rec.get('email')
+            else:
+                registered = (rec or {}).get('email' if email else 'mobile')
             if not registered or (contact and contact != registered):
                 if not rec:
                     state.pop('target_ref',None)
