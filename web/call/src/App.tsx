@@ -6,6 +6,7 @@ import PhoneCallMonitor from './components/PhoneCallMonitor';
 import {Intro,Payment} from './Workspace';
 import {PhoneView} from './components/PhoneView';
 import {BookForm} from './components/BookForm';
+import {getStaffToken,setStaffToken,staffFetch} from './staffAuth';
 const route=()=>{
   if(location.pathname==='/phone')return 'phone';
   if(location.pathname==='/book')return 'book';
@@ -86,11 +87,14 @@ export function App() {
   const [intro,showIntro]=useState(()=>route()==='call'&&!matchMedia('(prefers-reduced-motion: reduce)').matches);
   const closeIntro=React.useCallback(()=>showIntro(false),[]);
   const [pending,setPending]=useState(0);
+  const [staffSignedIn,setStaffSignedIn]=useState(()=>Boolean(getStaffToken()));
   React.useEffect(()=>{
     const change=()=>setTab(route());window.addEventListener('popstate',change);
-    const count=async()=>{try{const r=await fetch('/api/queue-count');if(r.ok)setPending((await r.json()).count)}catch{}};
+    const count=async()=>{try{const r=await staffFetch('/api/queue-count');if(r.ok)setPending((await r.json()).count)}catch{}};
+    const authChanged=()=>{setStaffSignedIn(Boolean(getStaffToken()));setPending(0);void count()};
+    window.addEventListener('vani-staff-auth',authChanged);
     void count();const id=setInterval(count,import.meta.env.DEV?5000:15000);
-    return ()=>{clearInterval(id);window.removeEventListener('popstate',change)};
+    return ()=>{clearInterval(id);window.removeEventListener('popstate',change);window.removeEventListener('vani-staff-auth',authChanged)};
   },[]);
   function navigate(next:string){
     const target=next==='phone'?'/phone':next==='call'?'/':'/?dashboard='+next;
@@ -123,6 +127,9 @@ export function App() {
              <button key={key} className={"btn-pill "+(key==="architecture"?"arch-tab ":"")+(tab===key?"active":"")} aria-pressed={tab===key} onClick={()=>navigate(key)}>{title}</button>)}
         </div>
       </header>
+      {staffSignedIn&&<div className="live-strip" role="status">Staff token in this tab
+        <button className="btn-chip" onClick={()=>setStaffToken('')}>Sign out</button>
+      </div>}
       {tab!=="call"&&isLive&&<div className="live-strip" role="status">Voice call active · {micMuted?"Mic muted":"Mic enabled"}
          <button className="btn-chip" onClick={toggleMicMute}>{micMuted?"Unmute":"Mute"}</button>
          <button className="btn-chip" onClick={()=>navigate("call")}>Return to call</button>

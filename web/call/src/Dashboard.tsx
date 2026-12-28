@@ -3,7 +3,7 @@ import "./dashboard.css";
 import {Console,type Summary} from "./Console";
 import Reception, {type Stay} from "./Reception";
 import Waitlist, {type WaitlistData} from "./Waitlist";
-import {staffFetch} from "./staffAuth";
+import {getStaffToken,setStaffToken,staffFetch} from "./staffAuth";
 
 type Tables = Record<string, (string | number | null)[][]>;
 const labels: Record<string,string> = {daily:"Daily rate (₹)",fee:"Fee (₹)",rupees:"Price (₹)",id:"ID"};
@@ -21,14 +21,29 @@ export default function Dashboard({view}:{view:string}){
   const [offline,setOffline]=useState(false);
   const [storage,setStorage]=useState('');
   const [revision,refresh]=useState(0);
+  const [authRequired,setAuthRequired]=useState(false);
+  const [tokenInput,setTokenInput]=useState('');
+  useEffect(()=>{
+    const changed=()=>{
+      setAuthRequired(false);setSummary(undefined);setTables({});setUpdated('');
+      setSchedule([]);setWaitlist(undefined);refresh(n=>n+1);
+    };
+    window.addEventListener('vani-staff-auth',changed);
+    return ()=>window.removeEventListener('vani-staff-auth',changed);
+  },[]);
 
   useEffect(()=>{
     const controller=new AbortController();
     let timer:number;
+    let denied=false;
     async function load(){
       try{
         const qs=revision>0?"?fresh=1":"";
         const res=await staffFetch("/api/desk"+qs,{signal:controller.signal,cache:"no-store"});
+        if(res.status===403){
+          denied=true;setAuthRequired(true);setSummary(undefined);setTables({});setUpdated('');
+          return;
+        }
         if(!res.ok)throw Error();
         const data=await res.json();
         if(!data.tables?.beds)throw Error();
@@ -36,11 +51,11 @@ export default function Dashboard({view}:{view:string}){
         setWaitlist(data.waitlist);
         setStorage(data.storage??'');
         setUpdated(new Date().toLocaleTimeString());
-        setOffline(false);
+        setOffline(false);setAuthRequired(false);
       }catch{
         if(!controller.signal.aborted)setOffline(true);
       }finally{
-        if(!controller.signal.aborted)timer=window.setTimeout(load,view==="live"?5000:15000);
+        if(!controller.signal.aborted&&!denied)timer=window.setTimeout(load,view==="live"?5000:15000);
       }
     }
     void load();
@@ -104,6 +119,17 @@ export default function Dashboard({view}:{view:string}){
   const metrics={"Physically vacant":vacant,"Occupied now":count("Occupied"),
     "Upcoming bookings":reserved.filter(s=>s.arrival>now).length,
     "Due now":reserved.filter(s=>s.arrival<=now).length};
+  if(authRequired)return <main className="db"><h1>Staff access required</h1>
+    <p>Enter the hospital’s staff access token to open this dashboard.</p>
+    {getStaffToken()&&<p role="alert">Access denied. Check the token or the server’s staff access configuration.</p>}
+    <form className="db-title" onSubmit={e=>{
+      e.preventDefault();if(!tokenInput.trim())return;
+      setStaffToken(tokenInput);setTokenInput('');
+    }}>
+      <label>Staff token <input type="password" autoComplete="off" required value={tokenInput} onChange={e=>setTokenInput(e.target.value)}/></label>
+      <button type="submit">Open dashboard</button>
+    </form>
+  </main>;
   if(view==="review"||view==="console"||view==="live")return summary?<>{offline&&<p role="alert">Offline · showing last update</p>}<Console data={summary} tables={tables} review={view==="review"} liveOnly={view==="live"} refresh={()=>refresh(n=>n+1)}/></>:<p>{offline?"Connection unavailable":"Loading front desk…"}</p>;
   return <main className="db">
     <div className="db-title"><div><h1>{reception?"Unified reception":"CarePlus database"}</h1>
