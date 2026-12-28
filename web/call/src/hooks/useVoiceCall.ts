@@ -382,7 +382,15 @@ export function useVoiceCall(){
         silenceMs:slowEntry?900:400,
         transcript:(text,detected)=>{
           if(multilingualMic.current!==recorder||!live.current)return;
-          if(['en','hi','kn'].includes(detected)){language.current=detected;setLang(detected);}
+          // Only auto-switch language when the actual transcript script is Hindi/Kannada;
+          // do NOT let Deepgram multi mis-tag short English date/time replies as Hindi!
+          const hasDevanagari=/[\u0900-\u097F]/.test(text);
+          const hasKannada=/[\u0C80-\u0CFF]/.test(text);
+          if(hasKannada){language.current='kn';setLang('kn');}
+          else if(hasDevanagari){language.current='hi';setLang('hi');}
+          else if(detected==='en' && language.current!=='en' && !/\b(aaj|kal|parso|baje|subah|shaam|kya|kitna|chahiye|nahi|haan)\b/i.test(text)){
+            // Keep English when user speaks clear English
+          }
           interrupt();
           void latest.current(text,language.current);
         },

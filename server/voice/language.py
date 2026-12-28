@@ -259,9 +259,15 @@ def detect_language(text, fallback='en'):
         return 'hi'
     if len(_HINGLISH_MARKERS.findall(text)) >= 1:
         return 'hinglish'
-    # A name, reference, numeric code, or a short confirmation must not change
-    # the language selected for an in-progress conversation.
-    if re.search(r'\b(?:what|which|where|when|how|please|would|could|can|want|need|tell|book|cancel)\b', text, re.I) and len(re.findall(r'[a-z]+', text, re.I)) >= 3:
+    # Clear English words/date-time answers switch back to English cleanly
+    # instead of staying trapped in a prior Hindi/Kannada turn.
+    if re.search(r'\b(?:today|tomorrow|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|'
+                 r'january|february|march|april|june|july|august|september|october|november|december|'
+                 r'jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|morning|afternoon|evening|night|'
+                 r'what|which|where|when|how|please|would|could|can|want|need|tell|book|cancel|'
+                 r'confirm|next|available|appointment|doctor|bed|general|private|icu|emergency|slot|time|date)\b', text, re.I):
+        return 'en'
+    if re.search(r'\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?\b', text, re.I):
         return 'en'
     return fallback
 
