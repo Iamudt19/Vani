@@ -1024,6 +1024,101 @@
   font-weight: 700;
 }
 
+/* Pricing quote cards & unit economics calculator */
+.pitch-price-card {
+  padding: 18px;
+  border-radius: 18px;
+  background: #f8fafc;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pitch-price-card.is-featured {
+  background: linear-gradient(180deg, #fffbeb 0%, #ffffff 100%);
+  border: 1.5px solid #d97706;
+  box-shadow: 0 12px 30px rgba(217, 119, 6, 0.12);
+}
+
+.pitch-price-num {
+  font-size: clamp(22px, 2.4vw, 28px);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: #0f172a;
+  line-height: 1.1;
+}
+
+.pitch-price-num span {
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.pitch-price-list {
+  margin: 6px 0 4px;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #475569;
+}
+
+.pitch-price-meta {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(15, 23, 42, 0.1);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  color: #64748b;
+}
+
+.pitch-roi-banner {
+  padding: 13px 16px;
+  border-radius: 14px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 12.8px;
+  line-height: 1.5;
+}
+
+.pitch-calc-box {
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: #f8fafc;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pitch-calc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.pitch-slider {
+  flex: 1 1 200px;
+  accent-color: #d97706;
+  cursor: pointer;
+}
+
+.pitch-margin-good {
+  color: #059669;
+  font-weight: 800;
+}
+
+.pitch-margin-tight {
+  color: #d97706;
+  font-weight: 800;
+}
+
 /* Keyframes */
 @keyframes pitch-ping {
   0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); }

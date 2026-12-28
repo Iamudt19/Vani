@@ -247,6 +247,8 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
   const [autoTour, setAutoTour] = useState(false);
   const [perspective, setPerspective] = useState<'patient' | 'staff' | 'hospital'>('patient');
   const [compareMode, setCompareMode] = useState<'before' | 'after'>('after');
+  const [bizTab, setBizTab] = useState<'quote' | 'unit' | 'market'>('quote');
+  const [monthlyCalls, setMonthlyCalls] = useState<number>(2000);
   const [openFaq, setOpenFaq] = useState<number>(0);
   const [liveStatus, setLiveStatus] = useState<{ ready: boolean; doctors?: number; beds?: number; storage?: string } | null>(null);
 
@@ -489,72 +491,230 @@ export default function PitchPage({ onOpenApp }: PitchPageProps) {
           </>
         );
 
-      case 'market':
+      case 'market': {
+        // Real published rates converted conservatively at $1 = ₹85 (avg 2.5 min/call)
+        const minutes = Math.round(monthlyCalls * 2.5);
+        const telecomCost = Math.round(minutes * 0.38); // Plivo India domestic ₹0.38/min
+        const nluCost = Math.round(monthlyCalls * 0.34); // Smart NLU ($0.30/1M in, $2.50/1M out)
+        const ttsCost = Math.round(monthlyCalls * 1.57); // HD TTS ($0.003/10s audio, Jan 2027 rate)
+        const variableTotal = telecomCost + nluCost + ttsCost;
+        const sharedInfra = 1067; // (Render ₹2,125 + Atlas M10 ₹4,845 + Vercel Pro ₹1,700) / 10 hospitals + ₹200 Plivo DID
+        const dedicatedInfra = 7170; // Render ₹2,125 + Atlas M10 ₹4,845 + Plivo DID ₹200
+        const totalSharedCogs = variableTotal + sharedInfra;
+        const totalDedicatedCogs = variableTotal + dedicatedInfra;
+        const costPerCall = (totalSharedCogs / monthlyCalls).toFixed(2);
+        const quotedRevenue = monthlyCalls <= 1000 ? 7999 : monthlyCalls <= 3000 ? 19999 : 19999 + Math.round((minutes - 7500) * 2.0);
+        const marginPct = Math.round(((quotedRevenue - totalSharedCogs) / quotedRevenue) * 100);
+        const planLabel = monthlyCalls <= 1000 ? 'Clinic Starter' : monthlyCalls <= 3000 ? 'Hospital Growth' : 'Growth + ₹2/min overage';
+        const fmt = (n: number) => `₹${n.toLocaleString('en-IN')}`;
+        const breakEvenBookings = Math.ceil(19999 / 600);
+
         return (
           <>
-            <div className="pitch-grid-3">
-              <div className="pitch-card">
-                <span className="pitch-card-tag">Primary Wedge</span>
-                <h4>Tier-2/3 Multi-Specialty Hospitals</h4>
-                <p>High daily call volume in regional languages (like our Patna pilot model) with lean reception desks needing 24×7 booking triage.</p>
-              </div>
-              <div className="pitch-card">
-                <span className="pitch-card-tag">Fast Expansion</span>
-                <h4>Diagnostic Lab Chains</h4>
-                <p>Pre-booking specific panels (CBC, HbA1c, Thyroid, Vitamin D) with exact pricing, prep instructions, and QR check-in cuts morning queues.</p>
-              </div>
-              <div className="pitch-card">
-                <span className="pitch-card-tag">Business Model*</span>
-                <h4>Hospital SaaS + Usage Tier</h4>
-                <p>Monthly subscription per hospital/phone line + optional per-confirmed-booking convenience tier + enterprise HIS/EMR integration setup.</p>
-              </div>
+            <div className="pitch-seg-tabs" role="tablist" aria-label="Business model view">
+              <button type="button" role="tab" aria-selected={bizTab === 'quote'} className={`pitch-seg-tab ${bizTab === 'quote' ? 'is-active' : ''}`} onClick={() => setBizTab('quote')}>Quote &amp; Tiers</button>
+              <button type="button" role="tab" aria-selected={bizTab === 'unit'} className={`pitch-seg-tab ${bizTab === 'unit' ? 'is-active' : ''}`} onClick={() => setBizTab('unit')}>Unit Economics</button>
+              <button type="button" role="tab" aria-selected={bizTab === 'market'} className={`pitch-seg-tab ${bizTab === 'market' ? 'is-active' : ''}`} onClick={() => setBizTab('market')}>Market &amp; Competition</button>
             </div>
-            <div className="pitch-table-wrap">
-              <table className="pitch-table">
-                <thead>
-                  <tr>
-                    <th>Capability</th>
-                    <th>Keypad IVR</th>
-                    <th>Web Chatbot</th>
-                    <th>Call Center</th>
-                    <th className="is-vani">Vani</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td>EN / हिन्दी / Hinglish voice</td>
-                    <td>Rigid menus</td>
-                    <td>Text only</td>
-                    <td>Staff-dependent</td>
-                    <td className="is-vani">Natural live voice</td>
-                  </tr>
-                  <tr>
-                    <td>Live DB slot & fee lookup</td>
-                    <td>Rare</td>
-                    <td>Often FAQ-only</td>
-                    <td>Manual check</td>
-                    <td className="is-vani">Real-time grounded</td>
-                  </tr>
-                  <tr>
-                    <td>10-min hold + payment + QR</td>
-                    <td>No</td>
-                    <td>Partial</td>
-                    <td>Manual link</td>
-                    <td className="is-vani">Automated end-to-end</td>
-                  </tr>
-                  <tr>
-                    <td>24×7 after-hours coverage</td>
-                    <td>Limited</td>
-                    <td>Unverified</td>
-                    <td>High payroll</td>
-                    <td className="is-vani">Always on + audit</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <p className="pitch-note">*Pricing and unit economics are proposed pilot estimates—no fabricated traction claims.</p>
+
+            {bizTab === 'quote' && (
+              <>
+                <div className="pitch-grid-3">
+                  <div className="pitch-price-card">
+                    <span className="pitch-card-tag">Small Clinics</span>
+                    <h4 style={{ margin: 0 }}>Clinic Starter</h4>
+                    <div className="pitch-price-num">₹7,999 <span>/ mo + GST</span></div>
+                    <ul className="pitch-price-list">
+                      <li>1 India line + Web Voice</li>
+                      <li>Up to 1,000 calls (2,500 min/mo)</li>
+                      <li>Our COGS at cap: <strong>₹3,927</strong> (51% margin)</li>
+                    </ul>
+                    <div className="pitch-price-meta">Setup: ₹10,000 · Overage: ₹2.50/min (54% margin)</div>
+                  </div>
+                  <div className="pitch-price-card is-featured">
+                    <span className="pitch-card-tag">Recommended Quote</span>
+                    <h4 style={{ margin: 0 }}>Hospital Growth</h4>
+                    <div className="pitch-price-num">₹19,999 <span>/ mo + GST</span></div>
+                    <ul className="pitch-price-list">
+                      <li>Up to 3 lines · 3,000 calls (7,500 min)</li>
+                      <li>All 4 flows + Razorpay + OTP + Staff UI</li>
+                      <li>Our COGS @ 2k calls: <strong>₹6,787</strong> (66% margin)</li>
+                    </ul>
+                    <div className="pitch-price-meta">Setup: ₹25,000 · Overage: ₹2.00/min (43% margin)</div>
+                  </div>
+                  <div className="pitch-price-card">
+                    <span className="pitch-card-tag">Chains &amp; Multi-Dept</span>
+                    <h4 style={{ margin: 0 }}>Enterprise</h4>
+                    <div className="pitch-price-num">₹49,999+ <span>/ mo + GST</span></div>
+                    <ul className="pitch-price-list">
+                      <li>Dedicated Atlas M10 cluster &amp; SLA</li>
+                      <li>HIS/EMR sync, RBAC &amp; DPDP policy</li>
+                      <li>Target gross margin: <strong>55%+</strong></li>
+                    </ul>
+                    <div className="pitch-price-meta">Setup: ₹75,000+ · Custom volume</div>
+                  </div>
+                </div>
+                <div className="pitch-roi-banner">
+                  <strong>Pricing Formula:</strong> <code>Quote = (Calls × ₹2.86 variable) + ₹1,067 shared infra + 50–66% margin</code> · A 24×7 human desk (3 shifts × ₹15k–₹18k) costs <strong>₹45,000–₹54,000/mo</strong> for 1 caller. <strong>Hospital Growth (₹19,999/mo)</strong> saves <strong>55–63%</strong> and breaks even with <strong>{breakEvenBookings} extra ₹600 bookings/mo</strong>.
+                </div>
+                <p className="pitch-note">
+                  Setup fee covers DB/shift import, lab catalog, DID/DLT onboarding &amp; staff training. Quotes exclude 18% GST (₹19,999 + GST = ₹23,599). Razorpay fee (2% + 18% GST = 2.36%, ₹14.16 on ₹600) is pass-through on the hospital's merchant account.
+                </p>
+              </>
+            )}
+
+            {bizTab === 'unit' && (
+              <>
+                <div className="pitch-calc-box">
+                  <div className="pitch-calc-row">
+                    <span>Monthly Call Volume: <strong>{monthlyCalls.toLocaleString('en-IN')} calls</strong> ({minutes.toLocaleString('en-IN')} min @ 2.5 min/call)</span>
+                    <input
+                      type="range"
+                      className="pitch-slider"
+                      min={500}
+                      max={10000}
+                      step={500}
+                      value={monthlyCalls}
+                      onChange={(e) => setMonthlyCalls(Number(e.target.value))}
+                      aria-label="Monthly call volume"
+                    />
+                  </div>
+                  <div className="pitch-grid-4">
+                    <div className="pitch-kpi"><div className="pitch-kpi-val">{fmt(quotedRevenue)}</div><div className="pitch-kpi-label">{planLabel}</div></div>
+                    <div className="pitch-kpi"><div className="pitch-kpi-val">{fmt(totalSharedCogs)}</div><div className="pitch-kpi-label">Our COGS (10-hosp shared)</div></div>
+                    <div className="pitch-kpi"><div className="pitch-kpi-val">₹{costPerCall}</div><div className="pitch-kpi-label">All-in cost / call</div></div>
+                    <div className="pitch-kpi"><div className="pitch-kpi-val"><span className={marginPct >= 45 ? 'pitch-margin-good' : 'pitch-margin-tight'}>{marginPct}%</span></div><div className="pitch-kpi-label">Gross margin</div></div>
+                  </div>
+                </div>
+                <div className="pitch-table-wrap">
+                  <table className="pitch-table">
+                    <thead>
+                      <tr>
+                        <th>Where We Spend</th>
+                        <th>Published Rate</th>
+                        <th>Per Call</th>
+                        <th>At {monthlyCalls.toLocaleString('en-IN')} calls/mo</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>India Telephony (Plivo domestic)</td>
+                        <td>₹0.38 / min</td>
+                        <td>₹0.95</td>
+                        <td><strong>{fmt(telecomCost)}</strong> <small style={{ color: '#64748b' }}>(Twilio trial: ₹4.22/min → 11× higher)</small></td>
+                      </tr>
+                      <tr>
+                        <td>Smart NLU (in + out, ~6 turns)</td>
+                        <td>$0.30/1M in · $2.50/1M out</td>
+                        <td>₹0.34</td>
+                        <td><strong>{fmt(nluCost)}</strong></td>
+                      </tr>
+                      <tr>
+                        <td>HD TTS Voice (~60s replies)*</td>
+                        <td>$0.003 / 10s (Jan 2027)</td>
+                        <td>₹1.57</td>
+                        <td><strong>{fmt(ttsCost)}</strong> <small style={{ color: '#64748b' }}>(₹0.79/call in 2026)</small></td>
+                      </tr>
+                      <tr>
+                        <td>Fixed Infra (shared across 10 hosp)</td>
+                        <td>(Render ₹2,125 + Atlas M10 ₹4,845 + Vercel ₹1,700)/10 + ₹200 DID</td>
+                        <td>₹{(sharedInfra / monthlyCalls).toFixed(2)}</td>
+                        <td><strong>{fmt(sharedInfra)}</strong> <small style={{ color: '#64748b' }}>(1-hosp dedicated: {fmt(dedicatedInfra)}, {fmt(totalDedicatedCogs)} total)</small></td>
+                      </tr>
+                      <tr>
+                        <td>Email OTP &amp; Multilingual QR</td>
+                        <td>Gmail OAuth (500/day free)</td>
+                        <td>₹0.00</td>
+                        <td><strong>₹0</strong> <small style={{ color: '#64748b' }}>(optional DLT SMS: ₹0.15–₹0.25/SMS)</small></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div className="pitch-grid-2">
+                  <div className="pitch-card">
+                    <span className="pitch-card-tag">Hospital #1 (Standalone)</span>
+                    <h4>₹19,999 rev − ₹12,890 cost = ₹7,109 profit</h4>
+                    <p>Dedicated infra (₹7,170) + 2,000 calls (₹5,720). Profitable from the very first hospital (<strong>35.5% margin</strong>).</p>
+                  </div>
+                  <div className="pitch-card">
+                    <span className="pitch-card-tag">10 Hospitals (Shared Core)</span>
+                    <h4>₹1,99,990 rev − ₹67,870 cost = ₹1,32,120 profit</h4>
+                    <p>₹10,670 infra (incl. 10 DIDs) + 20,000 calls (₹57,200). <strong>66.1% gross margin</strong> (~₹24 lakh ARR).</p>
+                  </div>
+                </div>
+                <p className="pitch-note">
+                  *FX assumed at $1 = ₹85. Conservative Jan 1, 2027 TTS rate used so margins hold next year. Browser WebRTC HD Speech costs ~₹2.97/call ($0.005/min in, $0.018/min out) with ₹0 telecom fee. Razorpay 2.36% (incl. GST) is paid by the hospital on patient fees.
+                </p>
+              </>
+            )}
+
+            {bizTab === 'market' && (
+              <>
+                <div className="pitch-grid-3">
+                  <div className="pitch-card">
+                    <span className="pitch-card-tag">Primary Wedge</span>
+                    <h4>Tier-2/3 Multi-Specialty Hospitals</h4>
+                    <p>High daily call volume in Hindi/Hinglish (like our Patna pilot model) with lean reception desks needing 24×7 booking triage.</p>
+                  </div>
+                  <div className="pitch-card">
+                    <span className="pitch-card-tag">Fast Expansion</span>
+                    <h4>Diagnostic Lab Chains</h4>
+                    <p>Pre-booking 16 specific panels (CBC, HbA1c, Thyroid, Vitamin D) with exact pricing, prep notes, and QR check-in cuts morning queues.</p>
+                  </div>
+                  <div className="pitch-card">
+                    <span className="pitch-card-tag">Telecom Strategy</span>
+                    <h4>Trial → Domestic Carrier</h4>
+                    <p>Pilot validates on Twilio; production switches to Plivo/Exotel domestic Indian numbers (TRAI/DLT compliant) to cut voice cost 11×.</p>
+                  </div>
+                </div>
+                <div className="pitch-table-wrap">
+                  <table className="pitch-table">
+                    <thead>
+                      <tr>
+                        <th>Capability</th>
+                        <th>Keypad IVR</th>
+                        <th>Web Chatbot</th>
+                        <th>Call Center</th>
+                        <th className="is-vani">Vani</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>EN / हिन्दी / Hinglish voice</td>
+                        <td>Rigid menus</td>
+                        <td>Text only</td>
+                        <td>Staff-dependent</td>
+                        <td className="is-vani">Natural live voice</td>
+                      </tr>
+                      <tr>
+                        <td>Live DB slot &amp; fee lookup</td>
+                        <td>Rare</td>
+                        <td>Often FAQ-only</td>
+                        <td>Manual check</td>
+                        <td className="is-vani">Real-time grounded</td>
+                      </tr>
+                      <tr>
+                        <td>10-min hold + payment + QR</td>
+                        <td>No</td>
+                        <td>Partial</td>
+                        <td>Manual link</td>
+                        <td className="is-vani">Automated end-to-end</td>
+                      </tr>
+                      <tr>
+                        <td>24×7 monthly cost</td>
+                        <td>₹5k–₹15k</td>
+                        <td>₹3k–₹10k</td>
+                        <td>₹45k–₹54k (1 line)</td>
+                        <td className="is-vani">₹19,999 (3 lines)</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </>
         );
+      }
 
       case 'roadmap':
         return (
