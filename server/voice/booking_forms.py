@@ -41,6 +41,19 @@ _BOOK_TRIGGER = re.compile(
     r'\b(book|reserve|schedule|arrange|want a|need a|make a)\b.*\b(bed|room|doctor|appointment|lab|blood test|cbc|mri|ct scan|x-?ray|ultrasound|ecg|ambulance)\b',
     re.I,
 )
+
+
+def new_booking_request(text: str) -> bool:
+    """Recognize a fresh reservation, including Hindi's service-first word order."""
+    q = text.lower().strip(' .!?।')
+    if re.search(r"\b(?:schedule (?:of|for)|don['\u2019]?t|do not|not|never|reschedule|cancel|already booked|existing booking|booking (?:id|number|status))\b", q):
+        return False
+    return bool(_BOOK_TRIGGER.search(q) or re.search(
+        r'\b(?:bed|room|appointment|doctor|ambulance|lab test|blood test)\s+(?:book|want|reserve|chahiye)\b'
+        r'|\b(?:want|need|make|schedule)\s+an?\s+(?:new\s+)?(?:appointment|bed|room|doctor|ambulance|lab test)\b'
+        r'|\b(?:new|another)\s+(?:appointment|bed|doctor appointment|bed booking)\b', q))
+
+
 _ID_LOOKUP_TRIGGER = re.compile(
     r'\b(i (?:already )?have a booking|already booked|check (?:my )?booking|check (?:my )?payment|'
     r'i (?:did|made|completed) the payment|paid online|payment status|my booking id|existing booking)\b',
@@ -350,9 +363,13 @@ def lookup_status(raw_id: str, lang: str = 'en') -> dict:
 
 
 def choice_prompt(en,service):
+    subject = {'Doctor': ('a doctor’s appointment', 'डॉक्टर का अपॉइंटमेंट'),
+               'Bed': ('a bed', 'बेड'), 'Lab': ('a lab test', 'लैब टेस्ट'),
+               'Ambulance': ('an ambulance', 'एम्बुलेंस')}.get(service)
+    intro = '' if not subject else (f'Let’s book {subject[0]}. ' if en else f'चलिए {subject[1]} बुक करते हैं। ')
     return booking.result(
-        'Would you like to give me the details here, or should I email you a form to fill out?'
-        if en else 'आप यहीं जानकारी देना चाहेंगे या मैं आपको ईमेल पर फॉर्म भेजूँ?',
+        intro + ('Would you like to give me the details here, or should I email you a form to fill out?'
+                 if en else 'आप यहीं जानकारी देना चाहेंगे या मैं आपको ईमेल पर फॉर्म भेजूँ?'),
         step='choose-mode',service=service)
 
 
@@ -365,6 +382,11 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
     with _LOCK:
         _sweep(now_m)
         state = _VOICE_SESSIONS.get(sid)
+
+    fresh = new_booking_request(low)
+    if fresh and state and state['step'] != 'sending':
+        clear(sid)
+        state = None
 
     if state and _CANCEL_RE.fullmatch(low):
         clear(sid)
@@ -474,10 +496,10 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
 
     # Fresh Unique ID status check ("I already have a booking" / "I paid" / direct REQ-XXXX)
     direct_id = extract_id(clean)
-    if direct_id and (direct_id.startswith('REQ-') or re.search(r'\b(paid|payment|status|confirmed|check|already|have)\b', low)):
+    if not fresh and direct_id and (direct_id.startswith('REQ-') or re.search(r'\b(paid|payment|status|confirmed|check|already|have)\b', low)):
         import email_lookup
         return email_lookup.route(sid, direct_id.lower(), lang)
-    if _ID_LOOKUP_TRIGGER.search(low):
+    if not fresh and _ID_LOOKUP_TRIGGER.search(low):
         with _LOCK:
             recent_req = _LAST_REQ.get(sid)
         if not recent_req and re.search(r'\b(paid|payment)\b',low):
@@ -495,7 +517,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
             step='lookup-id', service='Lookup',
         )
 
-    if _BOOK_TRIGGER.search(low) and payment_email.configured():
+    if fresh and payment_email.configured():
         service, prefill = _detect_service_and_prefill(clean)
         with _LOCK:
             _VOICE_SESSIONS[sid] = dict(step='choose_mode',service=service,prefill=prefill,

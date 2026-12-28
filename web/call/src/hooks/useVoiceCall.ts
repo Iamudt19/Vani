@@ -559,6 +559,7 @@ export function useVoiceCall(){
         if(!smsActive&&/^\d{6}$/.test(String(result.otp??'')))setSms([{id:'demo',sender:'CarePlus · Demo',message:'Mock verification code '+result.otp,ts:Date.now()}]);
         if(result.verified){verify(Array.isArray(result.bookings)?'Contact verified':smsActive?'SMS verified':'Demo caller');otpError('');setSms([])}
         if(Array.isArray(result.bookings))setVerifiedBookings(result.bookings);
+        else if(result.step==='choose-mode'||result.service==='Lookup')setVerifiedBookings([]);
         if(typeof result.afterHours==='boolean')setAfterHours(result.afterHours);
         if(result.detectedLang&&['en','hi','hinglish'].includes(result.detectedLang)&&result.detectedLang!==language.current){
           language.current=result.detectedLang;setLang(result.detectedLang);

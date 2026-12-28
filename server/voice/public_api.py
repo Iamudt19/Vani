@@ -296,8 +296,13 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
         )
         _BOOKING_INTENT = re.search(r'\b(book|reserve|schedule|cancel|reschedule|need to see|want to see|want a|need a)\b', clean)
         import booking_forms, email_lookup
-        lookup = email_lookup.is_active(sid) or (not booking_forms.is_active(sid) and email_lookup.requested(question))
-        if not lookup and not draft and not rates and not booking_forms.is_active(sid) and not _BOOKING_INTENT and (_INFO_QUERY or _HOSPITAL_TOPIC):
+        fresh = not draft and booking_forms.new_booking_request(normalized)
+        if fresh:
+            # A new request supersedes lookup contact, OTP and verified follow-up state.
+            email_lookup.clear(sid)
+        lookup = not fresh and (email_lookup.is_active(sid) or
+                                (not booking_forms.is_active(sid) and email_lookup.requested(question)))
+        if not fresh and not lookup and not draft and not rates and not booking_forms.is_active(sid) and not _BOOKING_INTENT and (_INFO_QUERY or _HOSPITAL_TOPIC):
             res = care.answer(normalized, previous, readonly=True, connection=c, public=True)
             if str(res.get('reply') or '').startswith('I could not find'):
                 import gemini_router
@@ -325,7 +330,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
     if not draft:
         import booking_forms, email_lookup
         active_lookup = email_lookup.route(sid, question, lang) if lookup else None
-        form_choice = None if active_lookup else booking_forms.route(sid, normalized if lang!='en' and not booking_forms.is_active(sid) else question, lang)
+        form_choice = None if active_lookup else booking_forms.route(sid, normalized if lang!='en' and (fresh or not booking_forms.is_active(sid)) else question, lang)
         continue_voice = bool(form_choice and form_choice.get('_continue_voice'))
         if continue_voice:
             # Seamlessly continue voice booking using the caller's original request.
@@ -333,7 +338,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
             normalized = language.normalize(question, '') if auto_lang != 'en' else question
             clean = normalized.lower().strip(' .!?')
             form_choice = None
-        payment = None if continue_voice else (
+        payment = None if continue_voice or (fresh and not form_choice) else (
                    active_lookup or
                    form_choice or
                    payment_email.route(desk.token(sid), question, lang, sid) or

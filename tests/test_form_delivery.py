@@ -119,6 +119,42 @@ class FormFlow(unittest.TestCase):
         self.assertIn('cancelled',ask('cancel')['reply'])
         self.assertFalse(email_lookup.is_active(self.sid))
 
+    @patch('delivery.send')
+    def test_new_booking_interrupts_lookup(self,sms):
+        ask=lambda q:public_api.answer(self.sid,q)
+        for pending,request,service in [
+            (None,'I want to book a bed','Bed'),
+            (None,'I want to book a doctor appointment','Doctor'),
+            ('demo@example.org','Actually I need an appointment','Doctor'),
+            ('9876543210','Book a general bed instead','Bed'),
+            (None,'मुझे एक बेड बुक करना है','Bed'),
+            (None,'mujhe doctor appointment book karna hai','Doctor'),
+        ]:
+            with self.subTest(request=request):
+                self.assertEqual(ask('Check my booking')['step'],'lookup-email')
+                if pending:
+                    self.assertIn(ask(pending)['step'],('lookup-otp','email-confirm'))
+                result=ask(request)
+                self.assertEqual((result.get('step'),result.get('service')),('choose-mode',service))
+                self.assertFalse(email_lookup.is_active(self.sid))
+                self.assertNotIn(self.sid,email_lookup._sessions)
+                ask('cancel')
+        self.mail.assert_not_called()
+        sms.assert_called_once()
+
+    def test_switch_service_before_continuing(self):
+        ask=lambda q:public_api.answer(self.sid,q)
+        ask('Check my booking')
+        self.assertEqual(ask('Book a bed')['service'],'Bed')
+        self.assertEqual(ask('Book a doctor appointment')['service'],'Doctor')
+        self.assertEqual(ask('here')['step'],'doctor')
+
+    def test_keep_lookup_for_existing_booking(self):
+        ask=lambda q:public_api.answer(self.sid,q)
+        ask('Check my booking')
+        for q in ["I don't want to book a bed", "I want a booking number for my doctor", "check my appointment"]:
+            self.assertEqual(ask(q)['step'],'lookup-email')
+
     def test_lookup_by_email(self):
         ask=lambda q:public_api.answer(self.sid,q)
         ask('Check my booking')
