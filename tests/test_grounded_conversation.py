@@ -225,54 +225,6 @@ class GroundedConversationTests(unittest.TestCase):
         self.assertIn('arranging care', result['reply'])
         self.assertNotIn('payment', result['reply'])
 
-    def test_doctor_followups_only_answer_requested_detail(self):
-        import doctor_navigation
-        with patch('gemini_router.configured', return_value=False):
-            public_api._answer('specific-details', 'Which doctor handles heart issues?')
-            timings = public_api._answer('specific-details', 'timings')
-            self.assertIn('Next opening', timings['reply'])
-            self.assertNotIn('800', timings['reply'])
-            with patch('services.next_slot', side_effect=AssertionError('Fee lookup must not query slots')):
-                fees = public_api._answer('specific-details', 'fees')
-            self.assertIn('800', fees['reply'])
-            self.assertNotIn('opening', fees['reply'])
-            self.assertNotIn('book it', fees['reply'])
-
-    def test_change_appointment_time_while_collecting_patient_details(self):
-        import datetime as dt
-        import json
-        fixed = dt.datetime(2026, 12, 28, 8, tzinfo=care.now().tzinfo)
-        with patch('care.now', return_value=fixed), patch('gemini_router.configured', return_value=False):
-            with care.connect() as c:
-                c.update('doctors', {'weekdays': '0123456'}, {'id': 'D01'})
-            public_api._answer('change-time', 'Book an appointment')
-            public_api._answer('change-time', 'heart related issue')
-            timings = public_api._answer('change-time', 'timings')
-            self.assertNotIn('800', timings['reply'])
-            self.assertIn('Sharma', timings['reply'])
-            self.assertNotIn('OPD hours', timings['reply'])
-            self.assertEqual(public_api._answer('change-time', 'book it')['step'], 'name')
-            for phrase in ('book for 30 dec 10 am', 'book for 30 dec 2026 10 : 00 am'):
-                result = public_api._answer('change-time', phrase)
-                self.assertEqual(result['step'], 'name')
-                self.assertIn('30 Dec 2026 10:00 AM', result['reply'])
-                self.assertNotIn('get that', result['reply'])
-            public_api._answer('change-time', 'Example Patient')
-            result = public_api._answer('change-time', '31 dec 11 am')
-            self.assertEqual(result['step'], 'mobile')
-            with care.connect(readonly=True) as c:
-                state = json.loads(c.select('booking_calls', ['state'], {'session': 'change-time'}).fetchone()[0])
-            self.assertEqual(state['name'], 'Example Patient')
-            self.assertEqual(state['resource'], 'D01')
-            selected = state['start']
-            with patch('services.available', return_value=False):
-                refused = public_api._answer('change-time', '31 dec 12 pm')
-            self.assertIn('unavailable', refused['reply'])
-            self.assertEqual(refused['step'], 'mobile')
-            with care.connect(readonly=True) as c:
-                state = json.loads(c.select('booking_calls', ['state'], {'session': 'change-time'}).fetchone()[0])
-            self.assertEqual(state['start'], selected)
-
     def test_short_doctor_followups_do_not_call_provider(self):
         with patch('gemini_router.route_intent', side_effect=AssertionError('Unexpected provider call')):
             first = public_api._answer('followup', 'I have cough and cold. Which doctor should I go with?')

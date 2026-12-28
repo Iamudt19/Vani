@@ -196,7 +196,6 @@ def _arrival_text(q):
     q = re.sub(r'\b(?:tommrow|tommorow|tommorrow|tomorow|tmrw)\b', 'tomorrow', q)
     q = re.sub(r'\b(\d{1,2})\s*(?:st|nd|rd|th)\b', r'\1', q)
     q = re.sub(r'\b([ap])\s*\.?\s*m\.?\b', r'\1m', q)
-    q = re.sub(r'(?<=\d)\s*:\s*(?=\d)', ':', q)
     return q
 
 
