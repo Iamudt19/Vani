@@ -148,6 +148,62 @@ class GeminiLiveTests(unittest.TestCase):
             self.assertEqual(mail.call_count, 1)
             self.assertEqual(mail.call_args.args[0]['To'], 'iamudt19@gmail.com')
 
+    def test_book_and_email_payment_link_validates_day_and_sends_link(self):
+        import checkout
+        with care.connect() as c:
+            c.insert('doctors', dict(
+                id='D99', name='Das', specialty='Gastroenterologist',
+                weekdays='135', start=10, end=14, fee=900,
+            ))
+        care._STATIC_CACHE.clear()
+        with patch.dict(os.environ, {
+            'RAZORPAY_MODE': 'test',
+            'RAZORPAY_KEY_ID': 'rzp_test_example',
+            'RAZORPAY_KEY_SECRET': 'example',
+        }), patch('payment_email.configured', return_value=True), \
+                patch('payment_email.transmit') as mail, \
+                patch.object(checkout, 'client') as api:
+            # Wednesday MUST be rejected for Dr. Das (works Tue/Thu/Sat)
+            bad = gemini_live.execute_tool(
+                self.sid, 'book_and_email_payment_link',
+                {
+                    'doctor_name': 'Das',
+                    'preferred_day': 'Wednesday',
+                    'preferred_time': '10:00 AM',
+                    'patient_name': 'Udit',
+                    'age': 22,
+                    'mobile': '9123119694',
+                    'email': 'iamudt19@gmail.com',
+                },
+            )['result']
+            self.assertFalse(bad['ok'])
+            self.assertIn('does NOT work on Wednesday', bad['error'])
+            self.assertEqual(mail.call_count, 0)
+
+            # Tuesday 11:00 AM books the slot & emails the Razorpay link directly!
+            api.return_value.payment_link.create.return_value = {
+                'id': 'plink_das', 'short_url': 'https://rzp.io/das11',
+            }
+            good = gemini_live.execute_tool(
+                self.sid, 'book_and_email_payment_link',
+                {
+                    'doctor_name': 'Das',
+                    'preferred_day': 'Tuesday',
+                    'preferred_time': '11:00 AM',
+                    'patient_name': 'Udit',
+                    'age': 22,
+                    'mobile': '9123119694',
+                    'email': 'iamudt19@gmail.com',
+                },
+            )
+            self.assertTrue(good['result']['ok'], good)
+            self.assertEqual(good['result']['payment_link'], 'https://rzp.io/das11')
+            self.assertEqual(good['result']['deposit_rupees'], 500)
+            self.assertEqual(good['ui']['link'], 'https://rzp.io/das11')
+            self.assertEqual(mail.call_count, 1)
+            self.assertEqual(mail.call_args.args[0]['To'], 'iamudt19@gmail.com')
+            self.assertIn('https://rzp.io/das11', mail.call_args.args[0].get_content())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -107,6 +107,29 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     },
     {
         'type': 'function',
+        'name': 'book_and_email_payment_link',
+        'description': (
+            'Book a REAL doctor appointment hold AND email the Razorpay payment link directly to the caller\'s confirmed email address. '
+            'Use this once you have: doctor_name, preferred_day, preferred_time, patient_name, age, 10-digit mobile, and confirmed email. '
+            'Validates that the doctor ACTUALLY works on preferred_day and preferred_time. '
+            'Works immediately WITHOUT waiting for Twilio SMS OTP.'
+        ),
+        'parameters': {
+            'type': 'object',
+            'properties': {
+                'doctor_name': {'type': 'string', 'description': 'Doctor surname (e.g. "Das", "Kumar", "Mishra").'},
+                'preferred_day': {'type': 'string', 'description': 'Exact requested day name (e.g. "Tuesday", "Thursday", "tomorrow").'},
+                'preferred_time': {'type': 'string', 'description': 'Exact requested time (e.g. "11:00 AM", "10:00 AM", "2:00 PM").'},
+                'patient_name': {'type': 'string', 'description': 'Patient full name.'},
+                'age': {'type': 'integer', 'description': 'Patient age (0-120).'},
+                'mobile': {'type': 'string', 'description': '10-digit Indian mobile number.'},
+                'email': {'type': 'string', 'description': 'EXACT confirmed email address (e.g. iamudt19@gmail.com).'},
+            },
+            'required': ['doctor_name', 'preferred_day', 'preferred_time', 'patient_name', 'mobile', 'email'],
+        },
+    },
+    {
+        'type': 'function',
         'name': 'send_booking_form_email',
         'description': (
             'Send a pre-filled booking form link with a unique ID directly to the caller\'s email address. '
@@ -202,8 +225,8 @@ def _system_instruction(lang: str = 'en') -> str:
         '6. For symptoms (stomach pain, leg pain, hand pain, fever, headache, etc.): briefly empathize, say you cannot diagnose, and recommend ONLY ONE doctor at a time from the directory with their days, hours, and fee. Ask: "Are you okay with Dr. <name>, or would you prefer another doctor or day?" If they say no or ask for someone else, suggest the next matching doctor. If they give a day/time (like "Monday at 2 PM" or "Monday at 14"), pick ONE matching specialist who works at that time.\n'
         '7. When the caller says hello or ok hello mid-conversation, DO NOT restart or repeat the welcome greeting. Briefly confirm you are listening and continue right where you left off.\n'
         '8. EMAIL ACCURACY RULE: Whenever the caller gives OR edits an email address, ALWAYS spell back the exact username character-by-character (for example: "I heard I-A-M-U-D-T-1-9 at gmail dot com — is that right?") and wait for confirmation BEFORE calling send_booking_form_email or confirming. If the caller corrects a letter (e.g. "replace p with t" or "add an a after i"), reconstruct the FULL corrected email string, spell it back to confirm, and pass that EXACT full email into the tool — NEVER claim it was updated without actually calling the tool with the corrected email.\n'
-        '9. SMS FAILURE FALLBACK: If SMS OTP fails ONCE (for any reason), DO NOT keep nagging for another phone number — immediately mention the error briefly and offer to email the pre-filled booking form via send_booking_form_email right away!\n'
-        '10. When booking: collect full name, age, 10-digit mobile number, and email address together in ONE go (accept them in any order!). Use get_available_slots to verify open times, send_booking_form_email to email a pre-filled booking form (works even without mobile verification!), and hospital_booking_turn for SMS-verified bookings, OTP checks, single-field edits, and confirmations.\n'
+        '9. SMS FAILURE FALLBACK: If SMS OTP fails ONCE (for any reason), DO NOT keep nagging for another phone number — immediately proceed with book_and_email_payment_link (if you already have all details) or send_booking_form_email!\n'
+        '10. DIRECT BOOKING & PAYMENT LINK: Once you have doctor, requested day & time, full name, age, 10-digit mobile, and CONFIRMED letter-by-letter email, call book_and_email_payment_link directly! NEVER silently change a requested weekday (e.g. if the caller asks for Wednesday and Dr. Das only works Tue/Thu/Sat, tell them honestly and suggest the nearest open slot). Use send_booking_form_email ONLY if the caller specifically asks for a form link or if book_and_email_payment_link reports online payment is unavailable.\n'
         '11. When the call starts, greet warmly in one sentence: "Hello, this is CarePlus Hospital in Patna. How can I help you today?"\n\n'
         + (f'LIVE HOSPITAL DIRECTORY (authoritative snapshot):\n{snapshot}' if snapshot else '')
     )
@@ -383,6 +406,148 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
         question = str(args.get('question') or '').strip()
         res = care.answer(question, readonly=True, public=True)
         return {'result': {'answer': res.get('reply', ''), 'topic': res.get('topic', '')}}
+
+    if name == 'book_and_email_payment_link':
+        import checkout, durable_jobs, payment_email, booking_forms, re as _re
+        raw_email = str(args.get('email') or '').strip()
+        addr = payment_email.address(raw_email) or payment_email.extract_email(raw_email)
+        if not addr:
+            return {'result': {'ok': False, 'error': f'Invalid email "{raw_email}". Spell it back and ask the caller to confirm.'}}
+        if not payment_email.configured():
+            return {'result': {'ok': False, 'error': 'Email delivery is unavailable right now.'}}
+        if not checkout.enabled():
+            return {'result': {'ok': False, 'error': 'Online payment is unavailable right now. Offer send_booking_form_email or pay at reception.'}}
+        pname = ' '.join(str(args.get('patient_name') or '').split()).title()
+        if not 2 <= len(pname) <= 60:
+            return {'result': {'ok': False, 'error': 'Ask for the patient full name (2-60 characters).'}}
+        mobile = _re.sub(r'\D', '', str(args.get('mobile') or ''))
+        if not _re.fullmatch(r'(?:91)?[6-9]\d{9}', mobile):
+            return {'result': {'ok': False, 'error': 'Ask for a valid 10-digit Indian mobile number.'}}
+        mobile = mobile[-10:]
+        doc_name = str(args.get('doctor_name') or '').strip()
+        day_str = str(args.get('preferred_day') or '').strip()
+        time_str = str(args.get('preferred_time') or '').strip()
+        day_dt = care.date_for(day_str.lower())
+        hour_val = symptom_match.parse_flexible_hour(time_str)
+        if not day_dt or hour_val is None:
+            return {'result': {'ok': False, 'error': 'Please confirm both the exact day and time (for example, Tuesday at 11 AM).'}}
+        h_int = int(hour_val)
+        m_int = round((hour_val - h_int) * 60)
+        if m_int not in (0, 30):
+            m_int = 0 if m_int < 15 else (30 if m_int < 45 else 0)
+            if round((hour_val - h_int) * 60) >= 45:
+                h_int += 1
+        start_ts = services.epoch(str(day_dt), f'{h_int:02d}:{m_int:02d}')
+        now_ts = booking.stamp()
+        if start_ts <= now_ts + 1080:
+            return {'result': {'ok': False, 'error': 'That time is too soon or in the past. Please pick a slot at least 20 minutes from now.'}}
+
+        def _reserve_and_queue(c):
+            docs = c.select('doctors', order=[('id', 1)]).fetchall()
+            doc = symptom_match.match_doctor(docs, doc_name)
+            if not doc:
+                return {'ok': False, 'error': f'No doctor matched "{doc_name}".'}
+            # Check requested weekday & shift strictly — never silently substitute another day!
+            if str(day_dt.weekday()) not in str(doc[3]) or not (int(doc[4]) <= h_int < int(doc[5])):
+                d_temp = {'service': 'Doctor', 'resource': doc[0]}
+                nxt = services.next_slot(c, d_temp, now_ts + 1200)
+                days_text = symptom_match._format_days(str(doc[3]))
+                return {
+                    'ok': False,
+                    'error': (
+                        f'Dr. {doc[1]} ({doc[2]}) does NOT work on {day_dt.strftime("%A")} at {symptom_match._format_hour(h_int + m_int / 60)}. '
+                        f'Available {days_text} from {care.clock(int(doc[4]))} to {care.clock(int(doc[5]))}.'
+                        + (f' Next open slot is {services.when(nxt)}.' if nxt else '')
+                    ),
+                }
+            cand = {
+                'service': 'Doctor', 'resource': doc[0], 'action': 'book',
+                'start': start_ts, 'name': pname, 'mobile': mobile,
+            }
+            if not services.available(c, cand, start_ts):
+                nxt = services.next_slot(c, {'service': 'Doctor', 'resource': doc[0]}, start_ts)
+                return {
+                    'ok': False,
+                    'error': f'That slot is already taken. ' + (f'Next open slot with Dr. {doc[1]} is {services.when(nxt)}.' if nxt else 'Ask for another day/time.'),
+                }
+            ref = services.apply(c, cand)
+            if not ref:
+                return {'ok': False, 'error': 'That slot was just taken. Please pick another time.'}
+            c.update('appointments', {'status': 'Awaiting payment'}, {'id': ref})
+            fee = int(cand['fee'])
+            deposit = min(fee, 500)
+            hold_until = min(now_ts + 1200, start_ts - 60)
+            owner = f'form-LIVE-{ref}'
+            c.insert('desk_payments', {
+                'reference': ref, 'token': owner, 'amount': deposit, 'state': 'Pending',
+                'booking_state': 'awaiting_payment', 'hold_until': hold_until,
+                'notify_email': addr, 'preference': 'Email', 'mode': checkout.mode(),
+            })
+            job = durable_jobs.enqueue(c, 'create_email_link', ref, dict(owner=owner, reference=ref))
+            durable_jobs.enqueue(c, 'expire_hold', f'{ref}:{hold_until}', dict(reference=ref), hold_until)
+            return {
+                'ok': True, 'reference': ref, 'owner': owner, 'job': job,
+                'doctor': f'Dr. {doc[1]}', 'specialty': doc[2],
+                'when': services.when(start_ts), 'deposit': deposit, 'fee': fee,
+                'email': addr, 'holdUntil': hold_until,
+            }
+
+        saved = care.transact(_reserve_and_queue, timeout=18, max_attempts=16)
+        if not saved.get('ok'):
+            return {'result': saved}
+
+        # Clear any old drafts and immediately trigger Razorpay link creation + Gmail delivery
+        booking_forms.clear(sid)
+        symptom_match.clear_context(sid)
+        try:
+            booking.end(sid)
+        except Exception:
+            pass
+        ref = saved['reference']
+        owner = saved['owner']
+        link_url = None
+        delivery_state = 'queued'
+        try:
+            # Create the Razorpay payment link immediately and queue/send the email
+            res_link = checkout.request(owner, dict(action='link', reference=ref))
+            link_url = res_link.get('link')
+            import notifications
+            mail_job = care.transact(lambda c: notifications.queue_link(c, ref, owner, 'Email', addr), guards=[])
+            durable_jobs.run_specific(mail_job)
+            delivery_state = 'sent'
+        except Exception as exc:
+            logging.warning('Direct payment link delivery fallback (%s)', type(exc).__name__)
+            try:
+                checkout.start_form_job(saved['job'])
+            except Exception:
+                pass
+        masked = booking_forms.mask_email(addr)
+        reply = (
+            f"Booked {saved['doctor']} on {saved['when']} IST (reference {booking_forms.speak_id(ref)}). "
+            f"Your {saved['deposit']} rupee payment link has been {'emailed' if delivery_state == 'sent' else 'queued for email'} to {masked}."
+        )
+        return {
+            'result': {
+                'ok': True,
+                'reference': ref,
+                'doctor': saved['doctor'],
+                'when': saved['when'],
+                'deposit_rupees': saved['deposit'],
+                'fee_rupees': saved['fee'],
+                'email_masked': masked,
+                'payment_link': link_url,
+                'delivery_state': delivery_state,
+                'message': reply,
+            },
+            'ui': {
+                'reply': reply,
+                'booking': ref,
+                'link': link_url,
+                'emailPreview': addr,
+                'holdUntil': saved['holdUntil'],
+                'step': '',
+            },
+        }
 
     if name == 'send_booking_form_email':
         import booking_forms, payment_email
