@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +14,7 @@ import conversation_context as context
 import desk
 import public_api
 import gemini_router
+import v8_directory
 
 
 class GroundedConversationTests(unittest.TestCase):
@@ -50,6 +52,7 @@ class GroundedConversationTests(unittest.TestCase):
             self.assertNotIn('replyModel',changed)
             self.assertIn('817',changed['reply'])
 
+    @patch.dict(os.environ, VANI_V8_HOST='example.org', VANI_V8_TOKEN='x'*48, VANI_V8_MODE='live')
     def test_v8_uses_verified_time_and_never_creates_booking(self):
         import datetime as dt
         fixed = dt.datetime(2026,12,28,8,tzinfo=care.now().tzinfo)
@@ -65,6 +68,7 @@ class GroundedConversationTests(unittest.TestCase):
                 self.assertNotIn('replyModel',unavailable)
                 self.assertNotIn('09:00',unavailable['reply'])
 
+    @patch.dict(os.environ, VANI_V8_HOST='example.org', VANI_V8_TOKEN='x'*48, VANI_V8_MODE='live')
     def test_v8_live_inputs_and_safety(self):
         with patch('v8_directory.live',return_value='The fee for Dr. Verma is 1000 rupees.') as live:
             result=public_api.answer('private-session','Doctor Verma fee')
@@ -73,6 +77,65 @@ class GroundedConversationTests(unittest.TestCase):
             result=public_api.answer('other','Doctor Verma fee, I have chest pain')
             self.assertTrue(result.get('safety'))
             self.assertEqual(live.call_count,1)
+
+    @patch.dict(os.environ, VANI_V8_HOST='example.org', VANI_V8_TOKEN='x'*48, VANI_V8_MODE='fast')
+    def test_v8_background_does_not_block_or_reuse_old_facts(self):
+        cache = v8_directory.WordingCache()
+        started, release = threading.Event(), threading.Event()
+        def slow(path, payload):
+            started.set()
+            if not release.wait(4):
+                return None
+            return f"The fee for Dr. Sharma is {payload['fee']} rupees."
+        with patch.object(v8_directory,'_wording',cache), patch.object(v8_directory,'live',side_effect=slow) as gpu:
+            try:
+                result = public_api.answer('one','Doctor Sharma fee')
+                self.assertTrue(started.wait(1))
+                self.assertTrue(cache.worker.is_alive())
+                self.assertEqual(result['replyModel'],'vani-v8-cached')
+                self.assertIn('800',result['reply'])
+                public_api.answer('another','Doctor Sharma fee')
+                with care.connect() as c:
+                    c.update('doctors',{'fee':817},{'id':'D01'})
+                changed = public_api.answer('one','Doctor Sharma fee')
+                self.assertIn('817',changed['reply'])
+                self.assertNotIn('replyModel',changed)
+                gpu.assert_called_once_with('/fee',dict(lang='en',name='Dr. Sharma',fee=800))
+                worker = cache.worker
+            finally:
+                release.set()
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+            refreshed = public_api.answer('two','Doctor Sharma fee')
+            self.assertEqual(refreshed.get('replyModel'),'vani-v8-cached')
+            self.assertIn('817',refreshed['reply'])
+            self.assertEqual(gpu.call_count,2)
+
+    @patch.dict(os.environ, VANI_V8_HOST='example.org', VANI_V8_TOKEN='x'*48, VANI_V8_MODE='fast')
+    def test_v8_background_rechecks_slots_and_rejects_incorrect_output(self):
+        cache = v8_directory.WordingCache()
+        times = [1735698600,1735700400]  # 08:00, 08:30 IST
+        with patch.object(v8_directory,'_wording',cache), \
+                patch.object(v8_directory,'live',return_value='Booked at 17:30') as gpu, \
+                patch('services.next_slot',side_effect=[*times,None]):
+            for stamp in times:
+                answer = public_api.answer('caller','डॉक्टर वर्मा कब मिलेंगे?',lang='hi')
+                clock = v8_directory.services.local(stamp).strftime('%H:%M')
+                self.assertIn(clock,answer['reply'])
+                self.assertNotIn('17:30',answer['reply'])
+                self.assertNotIn('replyModel',answer)
+                self.assertNotIn('booking',answer)
+            no_slots = public_api.answer('caller','डॉक्टर वर्मा कब मिलेंगे?',lang='hi')
+            self.assertNotIn('replyModel',no_slots)
+            worker = cache.worker
+            if worker:
+                worker.join(2)
+            self.assertEqual(gpu.call_count,2)
+            for call in gpu.call_args_list:
+                self.assertEqual(call.args[0], '/slots')
+                self.assertEqual(set(call.args[1]), {'lang','name','times'})
+                self.assertEqual(call.args[1]['lang'],'hi')
+            self.assertTrue(all(text is None for text,_ in cache.entries.values()))
 
     def test_v8_hindi_fee(self):
         with patch('v8_directory.live',return_value=None):

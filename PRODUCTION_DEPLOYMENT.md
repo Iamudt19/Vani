@@ -16,7 +16,18 @@ For live inference, configure a hostname only and a separate bearer token of
 at least 32 characters on the backend. The gateway must verify the token
 before forwarding POST requests to the private model's /fee or /slots route.
 The backend sends a directory name, language and verified fee or time.
-Only an exact verified reply gets the live **Vani v8** label.
+With a gateway configured, the default is fast mode. Each request reads
+current facts before matching the wording. If a verified phrase exists, it
+gets the **Vani v8 (cached)** label. Otherwise the caller receives the checked
+facts immediately without a model label. A single background worker refreshes
+wording on demand, at most once per matching combination every five minutes.
+Only an exact match enters the in-memory cache. Failed refreshes can retry
+after 30 seconds. The queue holds at most eight distinct jobs including the
+running job. No session, booking or transcript enters this cache.
+
+For diagnostics, set `VANI_V8_MODE=live` to wait for the model on each
+eligible turn. Only an exact reply from that request gets the **Vani v8**
+label. Remove this override to restore fast mode.
 
 Staff requests require a private `VANI_ADMIN_TOKEN` of at least 32 characters.
 Without it public staff endpoints deny access. Keep secrets out of the browser.
