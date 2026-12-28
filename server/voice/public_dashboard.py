@@ -40,7 +40,10 @@ def snapshot():
         activity = [dict(category=recent.get(token, ('General information','Answering'))[0],
                          status=recent.get(token, ('General information','Answering'))[1],
                          durationSeconds=max(0, now-int(started or now))) for token, started, _ in live[:100]]
-        handoffs = c.select('desk_handoffs', ['priority'], {'status': {'$ne': 'Resolved'}}).fetchall()
+        handoffs = c.select('desk_handoffs', ['priority','department','status'], {'status': {'$ne': 'Resolved'}}).fetchall()
+        allowed_queues = ('Triage nurse line','Billing desk','Diagnostics','OPD front desk','On-call team')
+        queues = [dict(name=q, count=sum(d == q for _, d, _ in handoffs),
+                       urgent=sum(d == q and p == 'Urgent' for p, d, _ in handoffs)) for q in allowed_queues]
         beds = Counter((kind, status) for kind, status in c.select('beds', ['type', 'status']))
         doctors = [dict(name=n, specialty=s, weekdays=w, start=a, end=b, fee=f)
                    for n,s,w,a,b,f in c.select('doctors', ['name','specialty','weekdays','start','end','fee'])]
@@ -54,7 +57,8 @@ def snapshot():
         }
     return dict(now=now, live=len(live), callsToday=len(calls), turnsToday=len(events),
                 medianMs=round(statistics.median(latency)) if latency else None,
-                openRequests=len(handoffs), urgentRequests=sum(p == 'Urgent' for (p,) in handoffs),
+                p95Ms=round(sorted(latency)[max(0, (95*len(latency)+99)//100-1)]) if latency else None,
+                openRequests=len(handoffs), urgentRequests=sum(p == 'Urgent' for p, _, _ in handoffs), queues=queues,
                 beds=[dict(type=k, status=s, count=n) for (k,s),n in sorted(beds.items())],
                 doctors=doctors, departments=departments, services=services, upcoming=upcoming,
                 hourly=hourly, reasons=[dict(name=k,count=v) for k,v in reasons.most_common()], activity=activity,

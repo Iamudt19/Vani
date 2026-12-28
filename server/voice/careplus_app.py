@@ -323,11 +323,6 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/public-dashboard':
             import public_dashboard
             return self.payload(cached_json('public-dashboard',15,public_dashboard.snapshot))
-        if path=='/api/public-booking/options':
-            import booking_forms
-            if public and public_api.workflow()!='booking':
-                return self.payload({'ok':False,'error':'Online booking is currently unavailable.'},503)
-            return self.payload(cached_json('public-booking-options',15,booking_forms.public_options))
         if path=='/api/booking-form':
             from urllib.parse import parse_qs
             import booking_forms
@@ -549,7 +544,7 @@ class Handler(BaseHTTPRequestHandler):
         webhook=self.path=='/api/razorpay/webhook'
         patient_routes=('/api/session','/api/call','/api/end','/api/ask','/api/prefetch','/api/voice','/api/transcribe',
                         '/api/create-order','/api/verify-payment','/api/payment-status','/api/payment',
-                          '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token','/api/checkin','/api/booking-form/submit','/api/public-booking/start')
+                          '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me','/api/livekit/token','/api/checkin','/api/booking-form/submit')
         staff=public_api.admin(self.headers) if public else True
         if public and not webhook and self.path not in patient_routes and not staff:
             return self.payload({'error':'Staff authorization required.'},403)
@@ -578,7 +573,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not public_api.permit('new:'+self.client_address[0],count=30,seconds=60):
                     return self.payload({'error':'Too many sessions. Please wait.'},429)
                 return self.payload(public_api.new_session(data.get('mailbox')))
-            if self.path in ('/api/public-booking/start','/api/booking-form/submit'):
+            if self.path == '/api/booking-form/submit':
                 import booking_forms
                 if public and public_api.workflow()!='booking':
                     return self.payload({'ok':False,'error':'Online booking is currently unavailable.'},503)
@@ -586,12 +581,6 @@ class Handler(BaseHTTPRequestHandler):
                         and public_api.permit('booking-form-global',count=200,seconds=600)):
                     return self.payload({'ok':False,'error':'Too many booking requests. Please try later.'},429)
                 try:
-                    if self.path=='/api/public-booking/start':
-                        import hashlib
-                        target=hashlib.sha256(str(data.get('email') or '').strip().lower().encode()).hexdigest()
-                        if not public_api.permit('booking-email:'+target,count=5,seconds=600):
-                            return self.payload({'ok':False,'error':'Please wait before starting another booking.'},429)
-                        return self.payload(booking_forms.start_public_form(data.get('service'),data.get('email'),data.get('consent')))
                     result=booking_forms.submit_form(data.get('token',''),data)
                     clear_cache('/api/desk','/api/records','queue_count')
                     return self.payload(result)

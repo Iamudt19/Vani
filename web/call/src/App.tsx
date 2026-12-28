@@ -1,14 +1,15 @@
 import Architecture from './Architecture';
 import Dashboard from './PublicDashboard';
-import StaffWorkspace from './StaffWorkspace';
 import {VaniLogo} from './components/VaniLogo';
 import AppointmentReminders from './components/AppointmentReminders';
 import PhoneCallMonitor from './components/PhoneCallMonitor';
 import {Intro,Payment} from './Workspace';
 import {PhoneView} from './components/PhoneView';
 import {BookForm} from './components/BookForm';
+import WorkspaceNavigation from './components/WorkspaceNavigation';
+import OperationsView from './OperationsView';
 const route=()=>{
-  if(location.pathname==='/staff')return 'staff';
+  if(location.pathname==='/staff')return 'reception';
   if(location.pathname==='/phone')return 'phone';
   if(location.pathname==='/book')return 'book';
   const params=new URLSearchParams(location.search);
@@ -105,7 +106,6 @@ export function App() {
     setDraft("");
   };
 
-  if(tab==='staff')return <StaffWorkspace/>;
   if(tab==='book')return <BookForm/>;
   return (
 
@@ -121,11 +121,7 @@ export function App() {
             {afterHours&&<span className="queue-pill" style={{marginLeft:8,background:'#fef3c7',color:'#92400e'}}>After-hours</span>}
           </p>
         </div>
-        <div className="mode-toggle workspace" aria-label="Workspace">
-           <a className="btn-pill" href="/book">Book a visit</a>
-           {[["call",isLive?"Voice Call · Live":"Voice Call"],["live","Live Calls"],["console","Console ("+pending+")"],["reception","Reception"],["review","Quality"],["","Database"],["architecture","Architecture"]].map(([key,title])=>
-             <button key={key} className={"btn-pill "+(key==="architecture"?"arch-tab ":"")+(tab===key?"active":"")} aria-pressed={tab===key} onClick={()=>navigate(key)}>{title}</button>)}
-        </div>
+        <WorkspaceNavigation tab={tab} live={isLive} pending={pending} navigate={navigate}/>
       </header>
       {tab!=="call"&&isLive&&<div className="live-strip" role="status">Voice call active · {micMuted?"Mic muted":"Mic enabled"}
          <button className="btn-chip" onClick={toggleMicMute}>{micMuted?"Unmute":"Mute"}</button>
@@ -140,7 +136,7 @@ export function App() {
         toggleMicMute={toggleMicMute} toggleSpeakerMute={toggleSpeakerMute}
         sendTextTurn={sendTextTurn} submitKeypadOtp={submitKeypadOtp}
         onExit={()=>navigate('call')}
-      />:tab==="architecture"?<Architecture/>:tab!=="call"&&<Dashboard view={tab} key={tab}/>}
+      />:tab==="architecture"?<Architecture/>:['integrations','scheduling','after-hours','routing'].includes(tab)?<OperationsView view={tab} navigate={navigate}/>:tab!=="call"&&<Dashboard view={tab} key={tab}/>}
       <div style={{display:tab==='call'?'block':'none'}}><PhoneCallMonitor onVisible={setPhoneVisible}/></div>
       <main className="layout" style={{display:tab==="call"&&!phoneVisible?"grid":"none"}}>
         <section className="call-panel">

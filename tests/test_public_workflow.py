@@ -87,42 +87,6 @@ runpy.run_path('server/voice/careplus_app.py',run_name='__main__')
             self.assertIn('image/svg+xml',response.getheader('Content-Type'))
             self.assertIn(b'<svg',response.read())
 
-    def test_direct_booking_catalogue_and_form_start(self):
-        status, options=self.request('/api/public-booking/options',method='GET')
-        self.assertEqual(status,200)
-        self.assertTrue(options['doctors'])
-        self.assertTrue(options['labTests'])
-        self.assertNotIn('email',options)
-        self.assertEqual(self.request('/api/public-booking/start',
-            {'service':'Doctor','email':'bad','consent':True})[0],400)
-        self.assertEqual(self.request('/api/public-booking/start',
-            {'service':'Doctor','email':'test@example.com','consent':False})[0],400)
-        status, form=self.request('/api/public-booking/start',
-            {'service':'Doctor','email':'test@example.com','consent':True})
-        self.assertEqual(status,200)
-        status, detail=self.request('/api/booking-form?token='+form['token'],method='GET')
-        self.assertEqual(status,200)
-        self.assertEqual(detail['service'],'Doctor')
-        status, error=self.request('/api/booking-form/submit',{'token':form['token'],'consent':True})
-        self.assertEqual(status,400)
-        self.assertIn('name',error['error'])
-
-    def test_direct_bed_form_submits_and_retries_idempotently(self):
-        from datetime import datetime, timedelta, timezone
-        ist=timezone(timedelta(hours=5,minutes=30))
-        arrival=(datetime.now(ist)+timedelta(days=4)).strftime('%Y-%m-%dT%H:%M')
-        status, form=self.request('/api/public-booking/start',
-            {'service':'Bed','email':'test@example.com','consent':True})
-        self.assertEqual(status,200)
-        payload=dict(token=form['token'],name='Test Patient',mobile='9876543210',age=30,
-                     kind='General',days=1,arrival=arrival,consent=True)
-        status, first=self.request('/api/booking-form/submit',payload)
-        self.assertEqual(status,200,first)
-        status, second=self.request('/api/booking-form/submit',payload)
-        self.assertEqual(status,200,second)
-        self.assertEqual(first['reference'],second['reference'])
-        self.assertTrue(second['already'])
-
     def test_reminder_capability_survives_session_renewal(self):
         mailbox=str(uuid.uuid4())
         first=self.request('/api/session',{'mailbox':mailbox})[1]['session']

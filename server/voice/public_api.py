@@ -50,6 +50,11 @@ def contextual_reply(sid, question, previous='', draft=None, connection=None):
     if not desk.checker.check_sync(question).matched:
         navigation = doctor_navigation.answer(question, connection, sid)
         if navigation:
+            if (not draft and conversation_context.reports_symptom(question)
+                    and re.search(r'\b(?:i have|i feel|i am having|i\x27m having|i am suffering)\b|मुझे|मेरा|मरीज़ को', question, re.I)):
+                navigation = dict(navigation)
+                prefix = 'मुझे अफ़सोस है कि आप अस्वस्थ हैं। ' if re.search(r'[\u0900-\u097f]', question) else "I'm sorry you're feeling unwell. "
+                navigation['reply'] = prefix + navigation['reply']
             if draft:
                 state = json.loads(draft[0])
                 navigation.update(step=state.get('step', ''), service=state.get('service', 'Bed'))
@@ -58,6 +63,20 @@ def contextual_reply(sid, question, previous='', draft=None, connection=None):
             and not desk.checker.check_sync(question).matched):
         return symptom_reply(draft)
     clean = ' '.join(question.casefold().split()).strip(' .!?')
+    if not draft and (clean in ('hello','hi','hey','namaste','नमस्ते') or
+            re.fullmatch(r"(?:hey|hi|hello|namaste)?[,\s]*(?:my name is|i am|i'm|this is)\s+[a-z]{2,25}(?:\s+[a-z]{2,25})?", clean)):
+        return None
+    # Answer unambiguous, read-only directory questions locally before asking
+    # a language provider to interpret them. Follow-ups and bookings retain
+    # the context-aware path below.
+    if (not draft and connection is not None
+            and re.match(r'^(how many|how much|what|which|when|where|is|are|do you have|tell me|list|show)\b', clean)
+            and re.search(r'\b(beds?|doctors?|nurses?|hospital|opd|hours|timings?|lunch|visitors?|registration|'
+                          r'pharmacy|radiology|pathology|lab|blood test|mri|ct scan|x-ray|ecg|fees?|prices?|rates?|charges?)\b', clean)
+            and not re.search(r'\b(book|reserve|schedule|cancel|reschedule|pay|payment|my|patient|it|that|this)\b', clean)):
+        local = care.answer(question, previous, readonly=True, connection=connection, public=True)
+        if local and not str(local.get('reply', '')).startswith('I could not find'):
+            return local
     # These turns already have a deterministic booking handler. Avoid a
     # synchronous provider request before that handler can run.
     if (re.fullmatch(r"(?:i (?:want|need|would like) to |please )?(?:book|schedule|reserve) (?:an? |my )?appointment", clean)
@@ -339,7 +358,8 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
             # Business rules already work in English. Localize their output,
             # rather than falling into their existing Hindi else branches.
             engine_lang = 'en'
-        result = _answer(sid, engine_question, previous, engine_lang, mailbox, async_otp=async_otp)
+        with conversation_context.turn_scope():
+            result = _answer(sid, engine_question, previous, engine_lang, mailbox, async_otp=async_otp)
         if selected == 'kn' or (selected in ('hi', 'hinglish') and not re.search(r'[\u0900-\u097F]', str(result.get('reply', '')))):
             result = language.translate(dict(result), selected)
         # Obstacle recovery: if a booking draft is still active and this turn hit
@@ -447,10 +467,11 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
                 if draft:
                     doctor_booking = follow
         small_talk = re.fullmatch(r"(?:i(?:'m| am) (?:having|drinking) (?:a |some )?(?:coffee|tea)|"
-                                  r"(?:uh|um|hmm|yeah|yep))", clean)
+                                    r"(?:uh|um|hmm|yeah|yep|one moment|give me a moment|thank you|thanks))", clean)
         if small_talk and not (clean in ('yeah', 'yep') and not draft):
             state = json.loads(draft[0]) if draft else {}
-            text = ('Would you like to continue your appointment request?' if lang == 'en' else
+            text = (('Would you like to continue your appointment request?' if state else
+                     'Take your time. How can I help you with the hospital today?') if lang == 'en' else
                     'क्या आप अपॉइंटमेंट का अनुरोध जारी रखना चाहेंगे?')
             if state.get('prompt') and state.get('step') == 'doctor':
                 text = ('Take your time. Which doctor or specialty would you like?' if lang == 'en' else
@@ -507,17 +528,8 @@ def _answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fa
         _BOOKING_INTENT = re.search(r'\b(book|reserve|schedule|cancel|reschedule|need to see|want to see|want a|need a)\b', clean)
         if not draft and not rates and (_INFO_QUERY or (_HOSPITAL_TOPIC and not _BOOKING_INTENT)):
             res = care.answer(normalized, previous, readonly=True, connection=c, public=True)
-            if str(res.get('reply') or '').startswith('I could not find'):
-                import gemini_router
-                if gemini_router.configured():
-                    parsed = gemini_router.route_intent(question)
-                    if parsed and parsed['intent'] == 'emergency':
-                        return booking.result('For a possible emergency, call 112 for emergency services in India now. Do not wait for registration, an appointment or a callback. I cannot diagnose, provide emergency treatment or dispatch help.', safety=True)
-                    if parsed and parsed['normalized_query'].lower() != normalized.lower():
-                        retry = care.answer(parsed['normalized_query'], previous, readonly=True, connection=c, public=True)
-                        if not str(retry.get('reply') or '').startswith('I could not find'):
-                            res = retry
-                            lang = parsed['lang']
+            # contextual_reply already tried interpretation for this turn.
+            # Do not repeat a slow provider call after a failed lookup.
             out = language.translate(res, lang)
             out['detectedLang'] = lang
             return out

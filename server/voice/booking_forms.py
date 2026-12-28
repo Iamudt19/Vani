@@ -533,38 +533,6 @@ def load_form(token: str) -> dict:
     }
 
 
-def public_options() -> dict:
-    """Public catalogue only. No existing form, patient or email is read."""
-    with care.connect(readonly=True) as c:
-        available, full = booking._available_summary(c)
-        doctors = [{'id': r[0], 'name': f'Dr. {r[1]}', 'specialty': r[2], 'fee': r[6]}
-                   for r in c.select('doctors', order=[('id', 1)])]
-        fees = dict(c.select('services', ['name', 'rupees']))
-        tests = [{'name': name, 'department': dept, 'fee': fees.get(name, 0)}
-                 for name, (dept, _) in labs.TESTS.items()]
-    return dict(ok=True, availableBedTypes=available, fullBedTypes=full, doctors=doctors, labTests=tests)
-
-
-def start_public_form(service: str, email: str, consent: bool) -> dict:
-    """Create a new private form capability for a direct web booking."""
-    if service not in ('Bed', 'Doctor', 'Lab', 'Ambulance'):
-        raise ValueError('Choose a valid service.')
-    email = str(email or '').strip()
-    if len(email) > 254 or not re.fullmatch(r'[A-Za-z0-9.!#$%&\'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}', email):
-        raise ValueError('Enter a valid email address.')
-    if consent is not True:
-        raise ValueError('Please confirm consent to receive booking instructions by email.')
-    now = int(time.time())
-    expires = now + FORM_TTL
-    def save(c):
-        req_id = _new_req_id(c)
-        token = issue_token(req_id, expires)
-        c.insert('booking_forms', dict(id=req_id, token=token, service=service, email=email,
-                 payload='{}', reference=None, state='Open', created=now, expires=expires))
-        return dict(ok=True, token=token)
-    return care.transact(save, guards=[])
-
-
 def _parse_local_dt(value: str) -> int:
     try:
         parsed = dt.datetime.strptime(str(value).strip(), '%Y-%m-%dT%H:%M')

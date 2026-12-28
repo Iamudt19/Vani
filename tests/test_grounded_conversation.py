@@ -41,6 +41,20 @@ class GroundedConversationTests(unittest.TestCase):
                 'intent': intent, 'normalized_query': query}):
             return public_api._answer('grounded', 'patient paraphrase')
 
+    def test_clear_directory_question_skips_remote_interpretation(self):
+        with patch('conversation_context.interpret', side_effect=AssertionError('Unexpected provider wait')):
+            result = public_api.answer('fast-info', 'When is the hospital open?')
+        self.assertIn('8 AM', result['reply'])
+
+    def test_interpretation_is_reused_only_within_one_turn(self):
+        with patch('conversation_context._interpret', return_value=None) as interpret:
+            with context.turn_scope():
+                context.interpret('s', 'unclear question', None)
+                context.interpret('s', 'unclear question', None)
+            with context.turn_scope():
+                context.interpret('s', 'unclear question', None)
+            self.assertEqual(interpret.call_count, 2)
+
     def test_context_includes_safe_current_selections(self):
         import json
         draft = (json.dumps(dict(step='time', service='Doctor',

@@ -3,12 +3,24 @@ import re
 import json
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from collections import OrderedDict
 
 _sessions = OrderedDict()
 _lock = threading.Lock()
 _private_steps = {'name', 'age', 'mobile', 'otp', 'email', 'email-confirm',
                   'lookup-otp', 'lookup-email', 'checkout', 'confirm'}
+_turn_cache = ContextVar('vani_turn_cache', default=None)
+
+
+@contextmanager
+def turn_scope():
+    token = _turn_cache.set({})
+    try:
+        yield
+    finally:
+        _turn_cache.reset(token)
 
 
 def reports_symptom(text):
@@ -54,6 +66,16 @@ def remember(sid, question, result, *, previous_step=''):
 
 
 def interpret(sid, question, draft):
+    cache = _turn_cache.get()
+    key = (sid, question, str(draft))
+    if cache is None:
+        return _interpret(sid, question, draft)
+    if key not in cache:
+        cache[key] = _interpret(sid, question, draft)
+    return cache[key]
+
+
+def _interpret(sid, question, draft):
     import gemini_router
     if not gemini_router.configured():
         return None

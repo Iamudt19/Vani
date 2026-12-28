@@ -4,6 +4,7 @@ import './dashboard.css';
 import './public-dashboard.css';
 
 type Snapshot={now:number;live:number;callsToday:number;turnsToday:number;medianMs:number|null;
+  p95Ms?:number|null;queues?:{name:string;count:number;urgent:number}[];
   openRequests:number;urgentRequests:number;beds:{type:string;status:string;count:number}[];
   doctors:{name:string;specialty:string;weekdays:string;start:number;end:number;fee:number}[];
   departments:{name:string;hours:string}[];services:{name:string;fee:number}[];upcoming:Record<string,number>;
@@ -55,7 +56,12 @@ export default function PublicDashboard({view}:{view:string}){
       {(view==='live'||view==='console')&&<div className="public-panel"><h2>Current call activity</h2>
         {data.activity?.length?<div className="public-activity">{data.activity.map((a,i)=><div key={i}><span className="public-dot"/> <b>Call {i+1}</b><span>{a.category}</span><small>{a.status} · {Math.floor(a.durationSeconds/60)}m {a.durationSeconds%60}s</small></div>)}</div>:<p>No active calls right now.</p>}
       </div>}
+      {view==='console'&&<div className="public-panel"><h2>Handoff queues</h2>
+        {(data.queues??[]).map(q=><div className="public-reason" key={q.name}><span>{q.name}</span><b>{q.count} open · {q.urgent} urgent</b></div>)}
+        <a className="public-link" href="/?dashboard=routing">View patient routing →</a>
+      </div>}
       {view==='review'&&<div className="public-panel"><h2>Response activity by hour</h2><p>Recorded turns today, in IST.</p>
+        <div className="public-reason"><span>95th percentile response time</span><b>{data.p95Ms==null?'No samples':data.p95Ms+' ms'}</b></div>
         <div className="public-chart" role="img" aria-label={(data.hourly??[]).map((v,i)=>`${i}:00 ${v} turns`).join(', ')}>
           {(data.hourly??[]).map((v,i)=><div key={i} title={`${i}:00 · ${v} turns`}><i style={{height:`${v/peak*100}%`}}/><small>{i%3===0?i:''}</small></div>)}
         </div>
@@ -73,9 +79,10 @@ export default function PublicDashboard({view}:{view:string}){
           <td>{d.start}:00–{d.end}:00</td><td>{d.fee}</td></tr>)}</tbody></table></div>
         <h2>Departments</h2>{data.departments.map(d=><p key={d.name}>{d.name} · {d.hours}</p>)}
         <h2>Services</h2>{data.services.map(s=><p key={s.name}>{s.name} · ₹{s.fee}</p>)}
+        <h2>Bed capacity</h2>{data.beds.map(b=><p key={b.type+b.status}>{b.type} · {b.status} · {b.count}</p>)}
       </article>}
     </>}
     {(view==='live'||view==='console')&&<TwilioCallTest/>}
-    <p className="public-note">Patient identities and call transcripts are protected. <a href="/book">Open the booking form</a>.</p>
+    <p className="public-note">Patient identities and call transcripts are protected. Request a booking form during a voice call to receive it by email.</p>
   </main>;
 }

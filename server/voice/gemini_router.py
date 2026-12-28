@@ -104,6 +104,12 @@ def route_intent(
     }
     resp = None
     used_model = candidates[0]
+    deadline = time.monotonic() + max(0.1, min(float(timeout), 3.0))
+    def post(url, body):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise requests.Timeout('Intent budget exhausted')
+        return _http.post(url, params={'key': key}, json=body, timeout=remaining)
     try:
         for model in candidates:
             used_model = model
@@ -113,10 +119,10 @@ def route_intent(
                 'contents': [{'role': 'user', 'parts': [{'text': context}]}],
                 'generationConfig': {**base_gen, 'thinkingConfig': {'thinkingBudget': 0}},
             }
-            resp = _http.post(url, params={'key': key}, json=body, timeout=timeout)
+            resp = post(url, body)
             if resp.status_code == 400:
                 body['generationConfig'] = base_gen
-                resp = _http.post(url, params={'key': key}, json=body, timeout=timeout)
+                resp = post(url, body)
             if resp.status_code == 404:
                 continue
             break
