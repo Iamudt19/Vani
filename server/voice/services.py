@@ -54,13 +54,9 @@ def identify(c,q):
 def start_doctor(sid, question, *, selected_time=None):
     """Start intake without sweeping unrelated reservations and waitlists."""
     import booking
-    def begin(c):
+    import storage
+    def prepare(c):
         now = booking.stamp()
-        row = c.select('booking_calls', ['state', 'expires'], {'session': sid}).fetchone()
-        if row and row[1] > now:
-            state = json.loads(row[0])
-            if state.get('step') != 'doctor':
-                return None
         d = dict(service='Doctor', action='book', step='doctor')
         if selected_time is None:
             text = 'Which doctor or specialty? For example, Doctor Sharma or a heart specialist.'
@@ -75,8 +71,30 @@ def start_doctor(sid, question, *, selected_time=None):
             d['step'] = 'name'
             text = f"{d['label']} at {when(selected_time)}. What is the patient's full name?"
         text = booking.conversation.remember(d, text)
+        return now, d, booking.result(text, step=d['step'], service='Doctor')
+
+    if storage.backend() == 'mongodb':
+        # This creates a draft only. Slot allocation is still rechecked at confirmation.
+        with care.connect(readonly=True) as c:
+            prepared = prepare(c)
+        if not prepared:
+            return None
+        now, state, reply = prepared
+        return reply if storage.save_doctor_intake(sid, state, now+booking.TTL, now) else None
+
+    def begin(c):
+        now = booking.stamp()
+        row = c.select('booking_calls', ['state', 'expires'], {'session': sid}).fetchone()
+        if row and row[1] > now:
+            state = json.loads(row[0])
+            if state.get('step') != 'doctor':
+                return None
+        prepared = prepare(c)
+        if not prepared:
+            return None
+        now, d, reply = prepared
         c.insert('booking_calls', {'session': sid, 'state': json.dumps(d), 'expires': now+booking.TTL}, replace=True)
-        return booking.result(text, step=d['step'], service='Doctor')
+        return reply
     return care.transact(begin)
 
 def reference(q):

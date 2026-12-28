@@ -429,6 +429,25 @@ def connect(path, readonly=False, guards=None):
     return MongoStore(readonly=readonly, guards=guards) if backend() == 'mongodb' else SQLiteStore(path, readonly=readonly)
 
 
+def save_doctor_intake(session, state, expires, now):
+    """Atomically update only an unstarted or doctor-selection draft on MongoDB."""
+    from pymongo import ReturnDocument
+    from pymongo.errors import DuplicateKeyError
+    db = database()
+    order = db['_vani_meta'].find_one_and_update(
+        {'_id': 'sequence:booking_calls'}, {'$inc': {'value': 1}}, upsert=True,
+        return_document=ReturnDocument.AFTER)['value']
+    try:
+        db.booking_calls.update_one(
+            {'session': session, '$or': [{'expires': {'$lte': now}}, {'state.step': 'doctor'}]},
+            {'$set': {'state': state, 'expires': expires}, '$setOnInsert': {'_order': order}},
+            upsert=True)
+        return True
+    except DuplicateKeyError:
+        # A different request already advanced this session. Never overwrite it.
+        return False
+
+
 def run_transaction(path, callback, *, guards=None, max_attempts=8, timeout=5.0):
     """Run and, when required, replay a complete database-only callback.
 
