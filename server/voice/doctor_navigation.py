@@ -55,16 +55,25 @@ def followup(sid, question, connection, lang='en'):
         _offer(sid, 'clear')
         when = services.local(last).strftime('%Y-%m-%d %H:%M') if last and phase == 'book' else ''
         return f'book doctor {doc[1]} {when}'.strip()
+    wants_fee = bool(re.search(r'\bfees?\b|\bboth\b', q))
+    wants_time = bool(re.search(r'\btimings?\b|\btime\b|\bslot\b|\bavailable\b|\bboth\b', q))
+    if wants_fee and not wants_time:
+        return language.translate(booking.result(
+            f'Dr {doc[1]}\u2019s consultation fee is {doc[6]} rupees.', topic='doctors'), lang)
     after = int(care.now().timestamp())
     if another and last:
         after = max(after, last)
     slot = services.next_slot(connection, dict(service='Doctor', resource=doc[0]), after)
     _offer(sid, 'book' if slot else 'details', slot)
+    if wants_time and not wants_fee:
+        text = (f'Next opening with Dr {doc[1]} is {services.when(slot)}. Would you like to book it?'
+                if slot else 'No opening was found in the next 15 days.')
+        return language.translate(booking.result(text, topic='doctors'), lang)
     if lang != 'en':
         text = f'Dr {doc[1]} की फीस {doc[6]} रुपये है। '
         text += (f'अगला खाली समय {services.when(slot)} है। क्या आप बुक करना चाहेंगे?' if slot else 'अभी कोई खाली समय नहीं मिला।')
     else:
-        text = f'Dr {doc[1]}’s consultation fee is {doc[6]} rupees. '
+        text = f'Dr {doc[1]}’s consultation fee is {doc[6]} rupees. ' if wants_fee or yes else ''
         text += (f'Next opening is {services.when(slot)}. Would you like to book it?' if slot else 'No opening was found in the next 15 days.')
     return booking.result(text, topic='doctors')
 

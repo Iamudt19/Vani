@@ -93,6 +93,24 @@ def control(c, sid, d, q, lang, info):
     if q in STOP or q in ('cancel','stop','cancel booking','no thanks','no'):
         return (d, 'cancel')
     d.pop('paused',None)
+    # A new date is a booking correction even while collecting identity fields.
+    # Validate it against the same resource before changing the draft; keep the
+    # pending question and all already collected details.
+    if (service in ('Doctor', 'Lab') and d.get('action', 'book') == 'book'
+            and d.get('resource') and d.get('start') and d['step'] in ('name', 'mobile')
+            and not INFO.search(q)):
+        requested = booking.parse_arrival(q)
+        if requested is not None:
+            checked = dict(d)
+            if not services.available(c, checked, requested):
+                text = 'That time is unavailable. Your current selection is unchanged. '+prompt(d,lang)
+                return respond(c, sid, d, language.translate({'reply': text}, lang)['reply'])
+            d['start'] = requested
+            d.pop('offer', None)
+            d['prompt'] = (f"{d['label']} at {services.when(requested)}. "
+                           + ("What is the patient's full name?" if d['step'] == 'name'
+                              else "What's your 10-digit mobile number?"))
+            return respond(c, sid, d, language.translate({'reply': d['prompt']}, lang)['reply'])
     new = target(q)
     if new and new != service:
         if d.get('id') and not approved:
@@ -101,6 +119,8 @@ def control(c, sid, d, q, lang, info):
                        'बदलने से बेड का होल्ड हट जाएगा। बदलना है?')
         booking.cancel(c,sid)
         return (None,q)
+    if d['step'] == 'time' and d.get('offer') and q in ('book it', 'reserve it', 'schedule it'):
+        return (d, 'yes')
     if re.fullmatch(r'(can i|may i|i want to|please)?\s*(book|reserve)( it)?',q) or new == service and q in ('book a bed','book an appointment'):
         return say('Yes. '+prompt(d,lang),'हाँ। '+prompt(d,lang))
     if re.search(r'\b(change|correct|actually|instead|i meant|make it|sorry)\b', q) and d.get('action','book')=='book':
