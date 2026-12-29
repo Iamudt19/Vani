@@ -49,7 +49,7 @@ export function App() {
   const [draft, setDraft] = useState("");
   const [emailDraft, setEmailDraft] = useState("");
   const [otpInput, setOtpInput] = useState("");
-  const isEmailStep = step === "email" || step === "email-confirm" || step === "form-email";
+  const isEmailStep = step === "email" || step === "email-confirm" || step === "form-email" || step === "otp-email";
   React.useEffect(() => {
     if (isEmailStep && emailPreview) setEmailDraft(emailPreview);
     else if (!isEmailStep) setEmailDraft("");

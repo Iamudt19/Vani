@@ -208,7 +208,9 @@ class HumanizedTranscriptTests(unittest.TestCase):
             # Provide ALL details in scrambled natural order + STT email "add gmail.com"
             r = self.ask("I am Udit, my phone number is 9876543210, I'm 22 years old, my email is udit add gmail.com")
             self.assertEqual(r['step'], 'otp')
-            code = re.search(r'code: (\d{6})', sms.call_args.args[1])[1]
+            sms.assert_not_called()
+            self.assertEqual(mail.call_count, 1)
+            code = re.search(r'code is:\s*(\d{6})', mail.call_args.args[0].get_content())[1]
             # Verify OTP -> summary includes ALL captured details
             rev = self.ask(code)
             self.assertEqual(rev['step'], 'confirm')
@@ -240,7 +242,7 @@ class HumanizedTranscriptTests(unittest.TestCase):
             sent = self.ask('pay online')
             self.assertEqual(sent['link'], 'https://rzp.io/udit')
             durable_jobs.run_once()
-            self.assertEqual(mail.call_count, 1)
+            self.assertEqual(mail.call_count, 2)  # 1st: Email OTP, 2nd: payment link email
             self.assertEqual(mail.call_args.args[0]['To'], 'udit.kumar@gmail.com')
 
     def test_hand_pain_one_doctor_slot_switch_and_mid_call_hello(self):

@@ -326,7 +326,7 @@ export function useVoiceCall(){
     if(!live.current||submitting.current||muted.current||mic.current||!Recognition)return;
     if(busy.current&&(!(source.current||browserUtterance.current)||!allowInterrupt.current))return;
     const r=new Recognition();
-    const spellingEmail=stepRef.current==='email'||stepRef.current==='form-email';
+    const spellingEmail=stepRef.current==='email'||stepRef.current==='form-email'||stepRef.current==='otp-email';
     mic.current=r;r.lang=language.current==='en'?'en-IN':'hi-IN';
     r.continuous=spellingEmail;r.interimResults=true;
     let overlapped=false;

@@ -421,7 +421,7 @@ def route(c, sid, d, q, approved=None, raw_text=None):
         return ask('confirm',text+' Say confirm to proceed, tell me any detail to change, or say stop.',verified=True)
     def times(prefix=''):
         if d['service'] in ('Doctor','Lab'):
-            candidate=next_slot(c,d,now)
+            candidate=next_slot(c,d,now+1080)
             if candidate:
                 d['offer']=candidate
                 return ask('time',prefix+f"Next opening with {d['label']} is {when(candidate)}. Say yes or give another day and time.")
@@ -486,7 +486,7 @@ def route(c, sid, d, q, approved=None, raw_text=None):
         t=d.pop('requested_time',None) if q=='requested' else d.get('offer') if _is_slot_acceptance(q) else booking.parse_arrival(q)
         if not t and d['service'] in ('Doctor','Lab') and care.date_for(q) and care.hour(q) is None:
             day=care.date_for(q)
-            first=next_slot(c,d,max(now,epoch(str(day),'00:00')-1))
+            first=next_slot(c,d,max(now+1080,epoch(str(day),'00:00')-1))
             if first and local(first).date()==day:
                 d['offer']=first
                 return ask('time',f"First available is {when(first)}. Say yes or give another day and time.")

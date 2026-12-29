@@ -285,7 +285,10 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
             if not booking_forms.is_active(sid):
                 ctx = symptom_match.get_context(sid)
                 recent_doc = ctx.get('doctor_name') and (time.monotonic() - ctx.get('last_symptom_at', 0) < 900)
-                if recent_doc and clean in ('yes', 'yes please', 'yeah', 'yep', 'sure', 'ok', 'okay', 'please', 'go ahead', 'haan', 'han', 'ji', 'book it', 'yes book it', 'ok sure', 'okay sure'):
+                if recent_doc and (
+                    clean in ('yes', 'yes please', 'yeah', 'yep', 'sure', 'ok', 'okay', 'please', 'go ahead', 'haan', 'han', 'ji', 'book it', 'yes book it', 'ok sure', 'okay sure')
+                    or re.fullmatch(r"(?:i(?:'m| am)\s+)?(?:ok(?:ay)?|fine|good|sure|yes)(?:\s+with)?(?:\s+(?:dr\.?|doctor|him|her|that))?", clean)
+                ):
                     parts = [f"book an appointment with doctor {ctx['doctor_name']}"]
                     if ctx.get('preferred_day'):
                         parts.append(f"on {ctx['preferred_day']}")
@@ -458,7 +461,7 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
         if sym:
             return sym
         return booking.result("I can't diagnose symptoms or recommend treatment, but reception can gladly help arrange a general physician visit. Would you like to book a doctor?")
-    sms_ready = sms_configured()
+    sms_ready = sms_configured() or delivery.email_otp_mode()
     if not demo and not sms_ready:
         # Availability and directory questions remain usable; never silently use
         # mock verification against public patient data.
@@ -472,6 +475,35 @@ def answer(sid, question, previous='', lang='en', mailbox=None, *, async_otp=Fal
                 _bound_sessions[sid] = time.time() + 3600
     if draft and not demo:
         state=json.loads(draft[0])
+        if state.get('step') == 'otp-email':
+            import payment_email as _pe, booking_forms as _bf
+            if clean in ('cancel', 'stop', 'cancel booking', 'रद्द'):
+                booking.end(sid)
+                return booking.result('Cancelled. No OTP was sent.')
+            addr = _pe.apply_email_edit(state.get('email'), question) or _pe.address(question) or _pe.extract_email(question)
+            if not addr:
+                return booking.result(
+                    'Please say or type a valid email address (like name@gmail.com) so I can send your 6-digit OTP and payment link.'
+                    if lang == 'en' else 'कृपया सही ईमेल पता बताएं या टाइप करें ताकि मैं ओटीपी और पेमेंट लिंक भेज सकूँ।',
+                    step='otp-email', service=state.get('service', 'Doctor'), smsEnabled=False, demo=False,
+                )
+            def _save_and_issue(c):
+                cur = c.select('booking_calls', ['state'], {'session': sid}).fetchone()
+                if not cur:
+                    return None
+                sc = json.loads(cur[0])
+                sc['email'] = addr
+                sc['step'] = 'otp'
+                code_val = delivery.issue(c, sid, sc)
+                c.update('booking_calls', {'state': json.dumps(sc)}, {'session': sid})
+                return code_val, sc.get('service', 'Doctor')
+            issued = care.transact(_save_and_issue)
+            if not issued:
+                return booking.result('Your booking session expired. Please start again.')
+            code_val, svc_name = issued
+            out = booking.result('Sending verification code.', step='otp', service=svc_name, otp=code_val, smsEnabled=False, demo=False)
+            delivery.notify(sid, out, lang)
+            return out
         # Escape hatch: if the caller is stuck on mobile/OTP and asks to receive
         # the booking form by email instead, smoothly hand off to booking_forms!
         if (state.get('step') in ('mobile', 'otp')

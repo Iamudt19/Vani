@@ -40,8 +40,24 @@ def real(c,sid):
     return bool(c.select('sms_calls', ['1'], where={'$and': [{'session': {'$eq': sid}}, {'enabled': {'$eq': 1}}]}).fetchone())
 
 
+def email_otp_mode():
+    """Use Email OTP instead of Twilio SMS whenever Gmail delivery is configured
+    (unless VANI_OTP_CHANNEL=sms explicitly opts back into SMS)."""
+    if os.getenv('VANI_OTP_CHANNEL', '').strip().lower() == 'sms':
+        return False
+    try:
+        import payment_email
+        return bool(payment_email.configured())
+    except Exception:
+        return False
+
+
+def _hmac_key():
+    return (os.getenv('TWILIO_AUTH_TOKEN') or os.getenv('VANI_SESSION_SECRET') or 'vani-otp-local').encode()
+
+
 def digest(sid, value):
-    return hmac.new(os.environ['TWILIO_AUTH_TOKEN'].encode(),f'{sid}|{value}'.encode(),hashlib.sha256).hexdigest()
+    return hmac.new(_hmac_key(),f'{sid}|{value}'.encode(),hashlib.sha256).hexdigest()
 
 
 def issue(c,sid,d):
@@ -52,6 +68,13 @@ def issue(c,sid,d):
     now=int(time.time())
     number=d['mobile']
     key=digest(sid,number)
+    if email_otp_mode():
+        # Zero Twilio SMS calls or SMS rate-limit consumption when verifying by Email OTP.
+        c.update('sms_calls', {'verified': None}, {'session': {'$eq': sid}})
+        d.pop('verification_sid',None)
+        d['use_verify']=False
+        d.update(code=digest(sid,code),deadline=now+300,attempts=0,recipient=key,otp_channel='email')
+        return code
     target=digest('rate',number)
     c.delete('sms_limits', {'at': {'$lte': now-3600}})
     times=[r[0] for r in c.select('sms_limits',['at'],{'recipient':target})]
@@ -192,14 +215,81 @@ def notify(sid,r,lang,*,async_send=False):
         return
     if r.get('step')=='mobile':
         if r.pop('limited',False):
-            r['reply']=('SMS limit reached. Wait at least a minute before retrying.' if en else 'एसएमएस सीमा पूरी हुई। कुछ देर बाद कोशिश करें।')
+            r['reply']=('Verification limit reached. Wait at least a minute before retrying.' if en else 'सीमा पूरी हुई। कुछ देर बाद कोशिश करें।')
         elif (r.get('reply') or '').strip() in ('What’s your 10-digit mobile number?','What\'s your 10-digit mobile number?','Please provide the mobile number used for the booking.'):
-            r['reply']=('What’s your 10-digit mobile number? I’ll text you a verification code.' if en else
-                        'एसएमएस के लिए अपना दस अंकों का मोबाइल नंबर बताएं।')
+            if email_otp_mode():
+                r['reply']=('What’s your 10-digit mobile number? (I’ll send the OTP and payment link to your email, not SMS.)' if en else
+                            'अपना दस अंकों का मोबाइल नंबर बताएं। (ओटीपी और पेमेंट लिंक ईमेल पर ही भेजे जाएंगे।)')
+            else:
+                r['reply']=('What’s your 10-digit mobile number? I’ll text you a verification code.' if en else
+                            'एसएमएस के लिए अपना दस अंकों का मोबाइल नंबर बताएं।')
     if r.get('step')!='otp':
         return
     if r.get('limited'):
-        r['reply']='Wait a minute before requesting a new SMS code.' if en else 'नए कोड के लिए एक मिनट रुकें।'
+        r['reply']='Wait a minute before requesting a new verification code.' if en else 'नए कोड के लिए एक मिनट रुकें।'
+        return
+    if code and email_otp_mode():
+        import booking_forms, payment_email
+        from email.message import EmailMessage
+        with care.connect(readonly=True) as c:
+            row=c.select('booking_calls',['state'],where={'session':{'$eq':sid}}).fetchone()
+            if not row or json.loads(row[0]).get('code')!=digest(sid,code):
+                r.update(step='',reply='Code request expired.')
+                return
+            state=json.loads(row[0])
+        to_email=payment_email.address(state.get('email') or '')
+        if not to_email:
+            # Ask for email BEFORE sending OTP — never touch Twilio SMS!
+            expected_code=digest(sid,code)
+            def _ask_email(c):
+                cur=c.select('booking_calls',['state'],{'session':sid}).fetchone()
+                if cur and json.loads(cur[0]).get('code')==expected_code:
+                    sc=json.loads(cur[0])
+                    sc.update(step='otp-email',prompt='What email address should I send your 6-digit verification code and payment link to?')
+                    sc.pop('code',None)
+                    c.update('booking_calls',{'state':json.dumps(sc)},{'session':sid})
+            care.transact(_ask_email,guards=[])
+            r.update(
+                step='otp-email',
+                reply=('Got your number. What email address should I send your 6-digit verification code and payment link to?'
+                       if en else 'नंबर मिल गया। छह अंकों का ओटीपी और पेमेंट लिंक किस ईमेल पर भेजूँ?'),
+            )
+            return
+        try:
+            msg=EmailMessage()
+            msg['To']=to_email
+            msg['Subject']='Your Vani verification code'
+            msg.set_content(
+                f'Your CarePlus Hospital (Vani) verification code is: {code}\n\n'
+                'This code expires in 5 minutes. Say or enter it in your active Vani call.\n'
+                'After verification, your payment link will also be sent to this same email.\n'
+                'If you did not request this code, ignore this email.'
+            )
+            payment_email.transmit(msg)
+        except Exception as exc:
+            import logging
+            logging.warning('Email OTP send failed (%s)',type(exc).__name__)
+            expected_code=digest(sid,code)
+            def _revert_email(c):
+                cur=c.select('booking_calls',['state'],{'session':sid}).fetchone()
+                if cur and json.loads(cur[0]).get('code')==expected_code:
+                    sc=json.loads(cur[0])
+                    sc.update(step='otp-email',prompt='What email address should I send the code to?')
+                    sc.pop('code',None)
+                    c.update('booking_calls',{'state':json.dumps(sc)},{'session':sid})
+            care.transact(_revert_email,guards=[])
+            r.update(
+                step='otp-email',
+                reply=('Could not send the verification email right now. Please confirm your email address or try again in a moment.'
+                       if en else 'अभी ईमेल नहीं भेजा जा सका। कृपया ईमेल दोबारा जाँचें या थोड़ी देर बाद कोशिश करें।'),
+            )
+            return
+        masked=booking_forms.mask_email(to_email)
+        r.update(
+            emailPreview=to_email,
+            reply=(f'I have sent a 6-digit verification code to {masked}. Say or type it within five minutes.'
+                   if en else f'{masked} पर छह अंकों का कोड भेज दिया गया है। पाँच मिनट में बोलें या टाइप करें।'),
+        )
         return
     if code:
         if async_send:

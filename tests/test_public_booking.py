@@ -123,7 +123,7 @@ class PublicBookingTest(unittest.TestCase):
                 self.assertEqual(c.select('bookings',['status'],{'id':ref}).fetchone()[0],'Expired')
 
     def test_online_appointment_requires_capture(self):
-        with patch.object(delivery,'send',return_value='SMfixture') as sms, patch.object(checkout,'client') as api, patch('payment_email.configured',return_value=True), patch('payment_email.transmit') as mail:
+        with patch.dict(os.environ, {'VANI_OTP_CHANNEL': 'sms'}), patch.object(delivery,'send',return_value='SMfixture') as sms, patch.object(checkout,'client') as api, patch('payment_email.configured',return_value=True), patch('payment_email.transmit') as mail:
             for text,step in [('Book appointment with Sharma','choose-mode'),('here','time'),('yes','name'),('Test Patient','mobile'),('9876543210','otp')]:
                 self.assertEqual(self.ask(text)['step'],step)
             code=re.search(r'code: (\d{6})',sms.call_args.args[1])[1]
@@ -154,7 +154,8 @@ class PublicBookingTest(unittest.TestCase):
                 self.assertEqual(c.select('appointments',['status'],{'id':ref}).fetchone()[0],'Confirmed')
 
     def test_public_bed_to_verified_payment_link(self):
-        with patch.object(delivery, 'send', return_value='SMfixture') as sms, \
+        with patch.dict(os.environ, {'VANI_OTP_CHANNEL': 'sms'}), \
+                patch.object(delivery, 'send', return_value='SMfixture') as sms, \
                 patch.object(checkout, 'client') as api, patch('payment_email.configured',return_value=True), patch('payment_email.transmit') as smtp:
             self.assertEqual(self.ask('Book one bit for me')['step'], 'choose-mode')
             self.assertEqual(self.ask('here')['step'], 'type')
@@ -211,7 +212,8 @@ class PublicBookingTest(unittest.TestCase):
                 self.assertFalse(checkout.status(payment)['paid'])
 
     def test_complete_spoken_bed_otp_email_and_payment_link_conversation(self):
-        with patch.object(delivery, 'send', return_value='SMfixture') as sms, \
+        with patch.dict(os.environ, {'VANI_OTP_CHANNEL': 'sms'}), \
+                patch.object(delivery, 'send', return_value='SMfixture') as sms, \
                 patch.object(checkout, 'client') as api, patch('payment_email.configured',return_value=True), \
                 patch('payment_email.transmit') as smtp:
             api.return_value.payment_link.create.return_value = {
