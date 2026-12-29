@@ -6,10 +6,12 @@ import PhoneCallMonitor from './components/PhoneCallMonitor';
 import {Intro,Payment} from './Workspace';
 import {PhoneView} from './components/PhoneView';
 import {BookForm} from './components/BookForm';
+import {PayOrder} from './components/PayOrder';
 import {GeminiLivePanel} from './components/GeminiLivePanel';
 import PitchPage from './PitchPage';
 const route=()=>{
   if(location.pathname==='/pitch')return 'pitch';
+  if(location.pathname==='/pay')return 'pay';
   if(location.pathname==='/phone')return 'phone';
   if(location.pathname==='/book')return 'book';
   const params=new URLSearchParams(location.search);
@@ -114,6 +116,7 @@ export function App() {
   };
 
   if(tab==='book')return <BookForm/>;
+  if(tab==='pay')return <PayOrder/>;
   if(tab==='pitch')return <PitchPage onOpenApp={navigate}/>;
   return (
 

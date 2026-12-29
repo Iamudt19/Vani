@@ -6,6 +6,10 @@
       "destination": "/index.html"
     },
     {
+      "source": "/pay",
+      "destination": "/index.html"
+    },
+    {
       "source": "/phone",
       "destination": "/index.html"
     },
@@ -16,6 +20,14 @@
     {
       "source": "/api/booking-form/submit",
       "destination": "https://vani-rfih.onrender.com/api/booking-form/submit"
+    },
+    {
+      "source": "/api/pay-order/verify",
+      "destination": "https://vani-rfih.onrender.com/api/pay-order/verify"
+    },
+    {
+      "source": "/api/pay-order",
+      "destination": "https://vani-rfih.onrender.com/api/pay-order"
     },
     {
       "source": "/api/booking-form",

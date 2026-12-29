@@ -409,6 +409,11 @@ class Handler(BaseHTTPRequestHandler):
             tok_q=(parse_qs(self.path.split('?',1)[1] if '?' in self.path else '').get('token') or [''])[0].strip()
             res=booking_forms.load_form(tok_q)
             return self.payload(res,200 if res.get('ok') else 400)
+        if path=='/api/pay-order':
+            from urllib.parse import parse_qs
+            tok_q=(parse_qs(self.path.split('?',1)[1] if '?' in self.path else '').get('token') or [''])[0].strip()
+            res=checkout.load_pay_page(tok_q)
+            return self.payload(res,200 if res.get('ok') else 400)
         if path=='/api/checkin/qr':
             from urllib.parse import parse_qs
             import checkin
@@ -588,7 +593,7 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/create-order','/api/verify-payment','/api/payment-status','/api/payment',
                         '/api/reminders','/api/reminders/respond','/api/notify','/api/twilio/call-me',
                         '/api/livekit/token','/api/gemini/live-session','/api/gemini/live-tool',
-                        '/api/checkin','/api/booking-form/submit')
+                        '/api/checkin','/api/booking-form/submit','/api/pay-order/verify')
         staff=public_api.admin(self.headers) if public else True
         if public and not webhook and self.path not in patient_routes and not staff:
             return self.payload({'error':'Staff authorization required.'},403)
@@ -832,6 +837,13 @@ class Handler(BaseHTTPRequestHandler):
                 import booking_forms
                 try:
                     res=booking_forms.submit_form(data.get('token',''),data)
+                    clear_cache('/api/desk','/api/records','queue_count')
+                    return self.payload(res)
+                except ValueError as exc:
+                    return self.payload({'ok':False,'error':str(exc)},400)
+            if self.path=='/api/pay-order/verify':
+                try:
+                    res=checkout.verify_pay_page(data.get('token',''),data)
                     clear_cache('/api/desk','/api/records','queue_count')
                     return self.payload(res)
                 except ValueError as exc:

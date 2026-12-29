@@ -1133,12 +1133,12 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
                             link_url = p.get('link_url')
                     except Exception as rec_exc:
                         logging.warning('recover_form_link skipped ref=%s cause=%s', ref, type(rec_exc).__name__)
-                if not link_url:
+                if not link_url and not p.get('order_id'):
                     res_link = checkout.request(owner, dict(action='link', reference=ref))
                     link_url = res_link.get('link')
                     with care.connect(readonly=True) as c:
                         p = checkout.get(c, ref, owner)
-                        link_id = p.get('link_id')
+                        link_id = p.get('link_id') or p.get('order_id')
             # Use a 15-second bucketed resend key so explicit resend requests actually send
             # instead of silently reusing an already-done or retry-backoff job.
             resend_key = f'resend:{ref}:{link_id}:{int(time.time()) // 15}:{target_email}'

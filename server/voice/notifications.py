@@ -58,15 +58,15 @@ def queue_link(c, reference, owner, channel, destination=None, *, key=None):
             raise ValueError('Destination differs from verified booking')
         c.update('desk_payments', {'notify_email': email_dest, 'preference': 'Email+SMS'},
                  {'reference': reference, 'token': owner})
-        email_key = f'{key}:email' if key else f'{reference}:{p["link_id"]}:Email:{email_dest}'
-        sms_key = f'{key}:sms' if key else f'{reference}:{p["link_id"]}:SMS:{mobile_dest}'
+        email_key = f'{key}:email' if key else f'{reference}:{p["link_id"] or p["order_id"]}:Email:{email_dest}'
+        sms_key = f'{key}:sms' if key else f'{reference}:{p["link_id"] or p["order_id"]}:SMS:{mobile_dest}'
         return [
             durable_jobs.enqueue(c, 'notification', email_key,
                 dict(reference=reference, owner=owner, event='payment_link', channel='Email',
-                     destination=email_dest, link_id=p['link_id'])),
+                     destination=email_dest, link_id=p['link_id'] or p['order_id'])),
             durable_jobs.enqueue(c, 'notification', sms_key,
                 dict(reference=reference, owner=owner, event='payment_link', channel='SMS',
-                     destination=mobile_dest, link_id=p['link_id'])),
+                     destination=mobile_dest, link_id=p['link_id'] or p['order_id'])),
         ]
     if channel == 'Email':
         destination = payment_email.address(destination or p.get('notify_email') or '')
@@ -81,10 +81,11 @@ def queue_link(c, reference, owner, channel, destination=None, *, key=None):
         c.update('desk_payments', {'preference': channel}, {'reference': reference, 'token': owner})
     else:
         raise ValueError('Unknown delivery channel')
-    identity = key or f'{reference}:{p["link_id"]}:{channel}:{destination}'
+    effective_link_id = p['link_id'] or p['order_id']
+    identity = key or f'{reference}:{effective_link_id}:{channel}:{destination}'
     return durable_jobs.enqueue(c, 'notification', identity,
         dict(reference=reference, owner=owner, event='payment_link', channel=channel,
-             destination=destination, link_id=p['link_id']))
+             destination=destination, link_id=effective_link_id))
 
 
 def enqueue_due(c):
@@ -206,7 +207,7 @@ def send_job(job):
         if event == 'payment_link':
             if data['channel']=='Email' and data['destination']!=p.get('notify_email'):
                 return
-            if (not active or p['state'] != 'Pending' or p['link_id'] != data['link_id']
+            if (not active or p['state'] != 'Pending' or (p['link_id'] or p['order_id']) != data['link_id']
                     or (p.get('hold_until') and int(p['hold_until']) <= int(time.time()))):
                 return
             channel = data['channel']

@@ -128,16 +128,24 @@ def expire_hold(ref):
     def expire(c):
         row = c.select('desk_payments', ['token'], {'reference': ref}).fetchone()
         if not row:
-            return False
+            return None
         p = get(c, ref, row[0])
         if (p['state'] not in ('Pending', 'Payment failed') or not p.get('hold_until')
                 or int(p['hold_until']) > int(time.time()) or p.get('booking_state') == 'pay_at_counter'):
-            return False
+            return None
         _cancel_reservation(c, ref)
         c.update('desk_payments', {'state': 'Expired', 'booking_state': 'expired'},
                  {'reference': ref, 'state': p['state']})
-        return True
-    return care.transact(expire)
+        return p.get('link_id') or ''
+    expired_link = care.transact(expire)
+    if expired_link is None:
+        return False
+    if expired_link and enabled():
+        try:
+            client().payment_link.cancel(expired_link, timeout=8)
+        except Exception:
+            pass  # Best-effort cleanup so expired holds don't exhaust Razorpay's 30-link test cap.
+    return True
 
 
 def _finalize(p, payment):
@@ -266,6 +274,45 @@ def _claim_creation(owner, ref, channel):
     return care.transact(claim,timeout=15,max_attempts=15)
 
 
+def _cancel_stale_test_links():
+    """Cancel expired/inactive Razorpay Test Mode payment links so the 30-link cap doesn't wedge bookings."""
+    if mode() != 'test' or not enabled():
+        return 0
+    import logging
+    now_ts = int(time.time())
+    cancelled = 0
+    try:
+        api = client()
+        resp = api.payment_link.all({'count': 50}, timeout=8)
+        items = resp.get('payment_links') or []
+        with care.connect(readonly=True) as c:
+            active_refs = {
+                r[0] for r in c.select('desk_payments', ['link_ref'], {
+                    'state': 'Pending', 'hold_until': {'$gt': now_ts},
+                }) if r[0]
+            }
+        # First pass: expired or orphaned created links; leave active unexpired holds alone.
+        stale = [
+            x for x in items
+            if x.get('status') == 'created' and x.get('id')
+            and ((x.get('expire_by') and int(x['expire_by']) <= now_ts)
+                 or (x.get('reference_id') not in active_refs))
+        ]
+        # Sort oldest first and cancel up to 10 to immediately free room.
+        stale.sort(key=lambda x: int(x.get('created_at') or 0))
+        for item in stale[:10]:
+            try:
+                api.payment_link.cancel(item['id'], timeout=8)
+                cancelled += 1
+            except Exception:
+                pass
+        if cancelled:
+            logging.info('Cancelled %d stale Razorpay test payment links', cancelled)
+    except Exception as exc:
+        logging.warning('Stale test link cleanup skipped (%s)', type(exc).__name__)
+    return cancelled
+
+
 def _create(owner, ref, channel):
     if not enabled():
         raise RazorpayAuthError('Razorpay is not configured.')
@@ -280,12 +327,34 @@ def _create(owner, ref, channel):
                 raise RazorpayAPIError('Provider order does not match checkout')
             values = dict(order_id=result['order_id'])
         else:
-            link = client().payment_link.create(dict(amount=amount, currency='INR',
+            payload = dict(amount=amount, currency='INR',
                 reference_id=key, description='Vani '+mode()+' deposit', expire_by=p['hold_until'],
-                notify=dict(sms=False, email=False), accept_partial=False), timeout=8)
-            if not re.fullmatch(r'https://(?:[a-zA-Z0-9-]+\.)*(?:rzp\.io|rzp\.co|razorpay\.com)/[^\s]+', link['short_url']):
-                raise RazorpayAPIError('Provider payment URL invalid')
-            values = dict(link_id=link['id'], link_url=link['short_url'], link_ref=key)
+                notify=dict(sms=False, email=False), accept_partial=False)
+            try:
+                link = client().payment_link.create(payload, timeout=8)
+                if not re.fullmatch(r'https://(?:[a-zA-Z0-9-]+\.)*(?:rzp\.io|rzp\.co|razorpay\.com)/[^\s]+', link['short_url']):
+                    raise RazorpayAPIError('Provider payment URL invalid')
+                values = dict(link_id=link['id'], link_url=link['short_url'], link_ref=key)
+            except Exception as first_err:
+                if mode() == 'test' and 'test mode limit' in str(first_err).lower():
+                    if _cancel_stale_test_links() > 0:
+                        link = client().payment_link.create(payload, timeout=8)
+                        if not re.fullmatch(r'https://(?:[a-zA-Z0-9-]+\.)*(?:rzp\.io|rzp\.co|razorpay\.com)/[^\s]+', link['short_url']):
+                            raise RazorpayAPIError('Provider payment URL invalid')
+                        values = dict(link_id=link['id'], link_url=link['short_url'], link_ref=key)
+                    else:
+                        # Test account hit lifetime 30-link cap — fall back seamlessly to
+                        # Razorpay Orders API on our hosted /pay page (no 30-link limit!).
+                        import logging
+                        result = create_razorpay_order(amount_paise=amount, receipt=ref+'-'+key[:12])
+                        if result['amount'] != amount or result['currency'] != 'INR':
+                            raise RazorpayAPIError('Provider order does not match checkout')
+                        pay_url = hosted_pay_url(ref, owner, p['hold_until'])
+                        logging.warning('Razorpay payment_link test limit hit ref=%s — using hosted /pay Order %s',
+                                        ref, result['order_id'])
+                        values = dict(order_id=result['order_id'], link_url=pay_url, link_ref=key)
+                else:
+                    raise
         values.update(booking_state='awaiting_payment', lease_until=0, last_error=None)
         care.transact(lambda c: c.update('desk_payments', values,
                       {'reference': ref, 'token': owner, 'provider_request': key}), guards=[])
@@ -504,6 +573,115 @@ def process_event(data):
             reconcile(p, data.get('payment_id'))
         return
     reconcile(p, data.get('payment_id'))
+
+
+def _pay_secret():
+    raw = os.getenv('VANI_SESSION_SECRET') or os.getenv('RAZORPAY_KEY_SECRET') or ''
+    return raw.encode() if raw else b'vani-pay-dev-secret'
+
+
+def _pay_base_origin():
+    return (os.getenv('VANI_ALLOWED_ORIGINS', 'https://vani-sepia-five.vercel.app')
+            .split(',')[0].strip().rstrip('/'))
+
+
+def issue_pay_token(ref, owner, expires):
+    import base64, hashlib, hmac
+    body = json.dumps({'r': ref, 'o': owner, 'e': int(expires)}, separators=(',', ':')).encode()
+    b64 = base64.urlsafe_b64encode(body).decode('ascii').rstrip('=')
+    sig = hmac.new(_pay_secret(), b64.encode('ascii'), hashlib.sha256).hexdigest()[:32]
+    return f'{b64}.{sig}'
+
+
+def verify_pay_token(token):
+    import base64, hashlib, hmac
+    if not isinstance(token, str) or '.' not in token or len(token) > 600:
+        return None
+    b64, sig = token.rsplit('.', 1)
+    expected = hmac.new(_pay_secret(), b64.encode('ascii'), hashlib.sha256).hexdigest()[:32]
+    if not hmac.compare_digest(sig, expected):
+        return None
+    try:
+        pad = '=' * (-len(b64) % 4)
+        data = json.loads(base64.urlsafe_b64decode(b64 + pad).decode('utf-8'))
+        if int(data.get('e') or 0) <= int(time.time()):
+            return None
+        return str(data['r']), str(data['o'])
+    except Exception:
+        return None
+
+
+def hosted_pay_url(ref, owner, expires):
+    # Give the signed link a small buffer so the page can still show "Expired" / "Paid" status cleanly.
+    tok = issue_pay_token(ref, owner, max(int(expires or 0), int(time.time())) + 86400)
+    return f'{_pay_base_origin()}/pay?token={tok}'
+
+
+def load_pay_page(token):
+    parsed = verify_pay_token(token)
+    if not parsed:
+        return {'ok': False, 'error': 'This payment link is invalid or expired.'}
+    ref, owner = parsed
+    with care.connect(readonly=True) as c:
+        try:
+            p = get(c, ref, owner)
+        except ValueError:
+            return {'ok': False, 'error': 'Payment record not found.'}
+        active = services.existing(c, ref, include_holds=True)
+        detail = active['resource'] if active else ref
+        if active and active['service'] == 'Doctor':
+            doc = c.select('doctors', ['name', 'specialty'], {'id': detail}).fetchone()
+            if doc:
+                detail = f'Dr. {doc[0]} ({doc[1]})'
+        when_ist = booking.display(active['original']) + ' IST' if active else ''
+        svc = active['service'] if active else 'Booking'
+    st = status(p)
+    paid = bool(st.get('paid'))
+    expired = bool(not paid and p.get('hold_until') and int(p['hold_until']) <= int(time.time()))
+    email = p.get('notify_email') or ''
+    masked = ''
+    if '@' in email:
+        loc, dom = email.split('@', 1)
+        masked = (loc[0] + '***@' + dom) if len(loc) <= 2 else (loc[0] + '***' + loc[-1] + '@' + dom)
+    return {
+        'ok': True,
+        'reference': ref,
+        'service': svc,
+        'detail': detail,
+        'when': when_ist,
+        'amount': p['amount'],
+        'amountPaise': int(p['amount']) * 100,
+        'currency': 'INR',
+        'key': os.getenv('RAZORPAY_KEY_ID', '') if not paid and not expired else '',
+        'order_id': p.get('order_id') or '',
+        'mode': p.get('mode') or mode(),
+        'state': 'Expired' if expired else st.get('state'),
+        'paid': paid,
+        'expired': expired,
+        'holdUntil': p.get('hold_until'),
+        'emailMasked': masked,
+    }
+
+
+def verify_pay_page(token, data):
+    parsed = verify_pay_token(token)
+    if not parsed:
+        raise ValueError('This payment link is invalid or expired.')
+    ref, owner = parsed
+    res = request(owner, dict(
+        action='verify',
+        reference=ref,
+        razorpay_order_id=data.get('razorpay_order_id', ''),
+        razorpay_payment_id=data.get('razorpay_payment_id', ''),
+        razorpay_signature=data.get('razorpay_signature', ''),
+    ))
+    if res.get('paid'):
+        try:
+            import notifications
+            notifications.poll()
+        except Exception:
+            pass
+    return dict(ok=bool(res.get('paid')), **res)
 
 
 def _sweep_stale_calls():

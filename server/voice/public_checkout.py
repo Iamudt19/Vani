@@ -161,10 +161,13 @@ def create_link(payload):
         p=checkout.get(c,ref,owner)
         if p['state']!='Pending' or p['booking_state'] not in ('held','awaiting_payment'):
             return
-    if owner.startswith('form-REQ-') and p.get('provider_request') and not p.get('link_id'):
+    if owner.startswith('form-REQ-') and p.get('provider_request') and not p.get('link_id') and not p.get('order_id'):
         # A timeout can occur after creation. Recover by exact reference only.
         checkout.recover_form_link(p)
-    checkout.request(owner,dict(action='link',reference=ref))
+        with care.connect(readonly=True) as c:
+            p=checkout.get(c,ref,owner)
+    if not (p.get('order_id') and p.get('link_url')):
+        checkout.request(owner,dict(action='link',reference=ref))
     job=care.transact(lambda c: notifications.queue_link(c,ref,owner,'Email'),guards=[])
     if owner.startswith('form-REQ-'):
         try:
