@@ -153,6 +153,55 @@ def extract_email(text):
     return None
 
 
+def apply_email_edit(current_email, text):
+    """Apply natural spoken corrections (replace/add/remove) to a candidate email.
+
+    Examples:
+    - ("msection23@gmail.com", "replace section with saksham") -> "msaksham23@gmail.com"
+    - ("imudt19@gmail.com", "add a between i and m") -> "iamudt19@gmail.com"
+    - ("imudit19@gmail.com", "remove i from udit") -> "imudt19@gmail.com"
+    """
+    base = address(current_email or '')
+    if not base or not isinstance(text, str):
+        return None
+    low = text.lower().strip(' .!?।,')
+    local, domain = base.split('@', 1)
+    # 1. "replace X with Y" / "change X to Y" / "instead of X use Y"
+    m = re.search(
+        r'\b(?:replace|change|swap|substitute)\s+([a-z0-9._+-]+)\s+(?:with|to|for|by)\s+([a-z0-9._+-]+)\b',
+        low,
+    )
+    if not m:
+        m = re.search(r'\binstead\s+of\s+([a-z0-9._+-]+)\s+(?:use|put|write|make\s+it)\s+([a-z0-9._+-]+)\b', low)
+    if m and m[1] in local:
+        edited = local.replace(m[1], m[2], 1) + '@' + domain
+        return address(edited)
+    # 2. "add X between Y and Z"
+    m = re.search(r'\b(?:add|put|insert)\s+([a-z0-9._+-]+)\s+(?:in\s+)?between\s+([a-z0-9._+-]+)\s+and\s+([a-z0-9._+-]+)\b', low)
+    if m:
+        ins, left, right = m[1], m[2], m[3]
+        pair = left + right
+        if pair in local:
+            return address(local.replace(pair, left + ins + right, 1) + '@' + domain)
+    # 3. "add X before Y" / "add X after Y"
+    m = re.search(r'\b(?:add|put|insert)\s+([a-z0-9._+-]+)\s+(before|after)\s+([a-z0-9._+-]+)\b', low)
+    if m:
+        ins, pos, anchor = m[1], m[2], m[3]
+        if anchor in local:
+            repl = (ins + anchor) if pos == 'before' else (anchor + ins)
+            return address(local.replace(anchor, repl, 1) + '@' + domain)
+    # 4. "remove X from WORD" (e.g. "remove i from udit")
+    m = re.search(r'\b(?:remove|delete|drop)\s+(?:the\s+)?([a-z0-9._+-]+)\s+from\s+([a-z0-9._+-]+)\b', low)
+    if m and m[2] in local and m[1] in m[2]:
+        fixed_word = m[2].replace(m[1], '', 1)
+        return address(local.replace(m[2], fixed_word, 1) + '@' + domain)
+    # 5. "remove X" / "delete X"
+    m = re.search(r'\b(?:remove|delete|drop)\s+(?:the\s+)?([a-z0-9._+-]+)\b', low)
+    if m and m[1] not in ('it', 'email', 'that', 'this', 'all', 'everything') and m[1] in local:
+        return address(local.replace(m[1], '', 1) + '@' + domain)
+    return None
+
+
 def _setting(name):
     values=dotenv_values(Path(__file__).resolve().parents[2]/'.env')
     return (os.environ[name] if name in os.environ else values.get(name) or '').strip()

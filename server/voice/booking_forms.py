@@ -478,13 +478,30 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
         if step == 'sending':
             return booking.result('The form email is being sent.', service=state['service'])
         if step == 'confirm_email' and not payment_email.confirmed(low):
+            candidate = state.get('candidate')
+            edited = payment_email.apply_email_edit(candidate, clean) if candidate else None
+            if edited:
+                with _LOCK:
+                    state.update(step='confirm_email', candidate=edited, last_candidate=edited, expires=now_m + _VOICE_TTL)
+                return booking.result(payment_email.confirm_prompt(edited, lang), step='email-confirm',
+                                      service=state['service'], emailPreview=edited)
             with _LOCK:
+                if candidate:
+                    state['last_candidate'] = candidate
                 state.pop('candidate', None)
                 state['step'] = step = 'collect_email'
         if step == 'collect_email':
             if '@' not in clean and (_VOICE_CHOICE_RE.fullmatch(low) or low in ('on the call','on this call','continue here')):
                 clear(sid)
                 return {'_continue_voice':True,'original_query':state['original_query']}
+            # Support spoken corrections ("replace section with saksham") even after saying "no"
+            prev_email = state.get('last_candidate')
+            edited = payment_email.apply_email_edit(prev_email, clean) if prev_email else None
+            if edited:
+                with _LOCK:
+                    state.update(step='confirm_email', candidate=edited, last_candidate=edited, expires=now_m + _VOICE_TTL)
+                return booking.result(payment_email.confirm_prompt(edited, lang), step='email-confirm',
+                                      service=state['service'], emailPreview=edited)
             # Allow caller to add extra details alongside email or in between.
             extra_slots = booking._extract_bed_slots(clean)
             if extra_slots:
@@ -505,7 +522,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                     step='form-email', service=state['service'],
                 )
             with _LOCK:
-                state.update(step='confirm_email', candidate=addr, expires=now_m + _VOICE_TTL)
+                state.update(step='confirm_email', candidate=addr, last_candidate=addr, expires=now_m + _VOICE_TTL)
             return booking.result(payment_email.confirm_prompt(addr,lang), step='email-confirm',
                                   service=state['service'], emailPreview=addr)
         if step == 'confirm_email':

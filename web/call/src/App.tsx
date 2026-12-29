@@ -45,7 +45,13 @@ export function App() {
   } = useVoiceCall();
 
   const [draft, setDraft] = useState("");
+  const [emailDraft, setEmailDraft] = useState("");
   const [otpInput, setOtpInput] = useState("");
+  const isEmailStep = step === "email" || step === "email-confirm" || step === "form-email";
+  React.useEffect(() => {
+    if (isEmailStep && emailPreview) setEmailDraft(emailPreview);
+    else if (!isEmailStep) setEmailDraft("");
+  }, [isEmailStep, emailPreview]);
 
   const transcriptRef=React.useRef<HTMLDivElement>(null);
   React.useEffect(()=>{
@@ -221,14 +227,23 @@ export function App() {
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("both")}>Both</button>
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("pay at reception")}>Pay at reception</button>
           </div>}
-          {step.startsWith("email") && <div className="email-review" role="status">
-            <strong>{emailPreview?"Confirm email address":"Enter email address"}</strong>
-            {emailPreview && <><div>{emailPreview}</div>
-              <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("yes")}>Confirm email</button>
-              <button className="btn-chip" disabled={waiting} onClick={()=>{setDraft(emailPreview);void sendTextTurn("change email")}}>Edit</button></>}
-            <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("cancel")}>Cancel</button>
-          </div>}
-          {step && step!=="checkout" && step!=="payment-choice" && !step.startsWith("email") && <div role="status" style={{background:"#e6f6f3",padding:12,borderRadius:10}}>
+          {isEmailStep && <form className="email-review" role="status" onSubmit={(e)=>{e.preventDefault();const val=emailDraft.trim();if(waiting||!val)return;const same=Boolean(emailPreview&&val.toLowerCase()===emailPreview.toLowerCase()&&step==="email-confirm");void sendTextTurn(same?"yes":val);}}>
+            <strong>{emailPreview?"Confirm or fix email":"Type email address"}</strong>
+            <input
+              type="email"
+              value={emailDraft}
+              onChange={(e)=>setEmailDraft(e.target.value)}
+              placeholder="name@gmail.com"
+              disabled={waiting}
+              autoComplete="email"
+              aria-label="Email address"
+              style={{flex:'1 1 200px',padding:'6px 10px',borderRadius:8,border:'1px solid #cbd5e1',fontSize:'0.88rem',minWidth:180}}
+            />
+            <button type="submit" className="btn-chip" disabled={waiting||!emailDraft.trim()}>{emailPreview&&emailDraft.trim().toLowerCase()===emailPreview.toLowerCase()?"Yes, send here":"Save & check"}</button>
+            <button type="button" className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("cancel")}>Cancel</button>
+            <small style={{width:'100%',color:'#64748b'}}>Browser voice often mishears spelled names — typing here is instant and exact.</small>
+          </form>}
+          {step && step!=="checkout" && step!=="payment-choice" && !isEmailStep && <div role="status" style={{background:"#e6f6f3",padding:12,borderRadius:10}}>
             <strong>{service==="Lookup" ? (step==="lookup-otp" ? "Enter your six-digit code" : "Find your booking") : <>{service} booking · {step==="otp"?"Verify mobile":step}</>}</strong>
             {holdUntil>0 && <> · Hold ends at {new Date(holdUntil*1000).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"})} IST</>}
             <button className="btn-chip" disabled={waiting} onClick={()=>sendTextTurn("Cancel")}>Stop this request</button>

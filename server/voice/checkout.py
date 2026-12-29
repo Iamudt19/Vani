@@ -292,6 +292,9 @@ def _create(owner, ref, channel):
         p.update(values)
         return p
     except Exception as error:
+        import logging
+        logging.warning('Razorpay %s create failed ref=%s cause=%s msg=%s',
+                        channel, ref, type(error).__name__, str(error)[:200])
         care.transact(lambda c: c.update('desk_payments',
             {'last_error': 'provider_outcome_unknown', 'lease_until': 0},
             {'reference': ref, 'token': owner, 'provider_request': key}), guards=[])
@@ -304,6 +307,13 @@ def recover_form_link(p):
         raise ValueError('Checkout cannot be recovered')
     response=client().payment_link.all({'reference_id':key},timeout=8)
     links=[x for x in response.get('payment_links',[]) if x.get('reference_id')==key]
+    if len(links)==0:
+        # Provider confirmed no payment link exists for this reference_id:
+        # release the stuck lock so the next retry can create a fresh link cleanly.
+        care.transact(lambda c:c.update('desk_payments',
+            dict(provider_request=None,lease_until=0,last_error=None),
+            dict(reference=p['reference'],token=p['token'],provider_request=key,link_id=None,state='Pending')),guards=[])
+        return False
     if len(links)!=1:
         raise ValueError('No unique matching payment link')
     link=links[0]
@@ -314,6 +324,7 @@ def recover_form_link(p):
     care.transact(lambda c:c.update('desk_payments',
         dict(link_id=link['id'],link_url=link['short_url'],link_ref=key,booking_state='awaiting_payment',lease_until=0,last_error=None),
         dict(reference=p['reference'],token=p['token'],provider_request=key,link_id=None,state='Pending')),guards=[])
+    return True
 
 
 def services_confirmed(ref):
