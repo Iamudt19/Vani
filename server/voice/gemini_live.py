@@ -241,6 +241,10 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
                     'type': 'string',
                     'description': 'Optional REQ-XXXX or booking ID (e.g. VAN-1022). Leave empty to use the latest form/hold in this call.',
                 },
+                'email': {
+                    'type': 'string',
+                    'description': 'Optional confirmed email address if the caller wants the payment link sent/resent to a specific or corrected email (e.g. iamudt19@gmail.com).',
+                },
             },
         },
     },
@@ -794,17 +798,25 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
             durable_jobs.run_specific(mail_job)
             delivery_state = 'sent'
         except Exception as exc:
-            logging.warning('Direct payment link delivery fallback (%s)', type(exc).__name__)
+            logging.warning('Direct payment link delivery fallback ref=%s cause=%s msg=%s', ref, type(exc).__name__, str(exc)[:180])
             try:
                 checkout.start_form_job(saved['job'])
             except Exception:
                 pass
         masked = booking_forms.mask_email(addr)
-        reply = (
-            f"Your slot for {saved['doctor']} on {saved['when']} IST is held for you for 10 minutes (reference {booking_forms.speak_id(ref)}). "
-            f"I've {'emailed' if delivery_state == 'sent' else 'queued'} the {saved['deposit']} rupee payment link to {masked}. "
-            "Please complete the payment within 10 minutes, otherwise the slot will be released to someone else."
-        )
+        if delivery_state == 'sent':
+            reply = (
+                f"Your slot for {saved['doctor']} on {saved['when']} IST is held for you for 10 minutes (reference {booking_forms.speak_id(ref)}). "
+                f"I've emailed the {saved['deposit']} rupee payment link to {masked}. "
+                "Please complete the payment within 10 minutes, otherwise the slot will be released to someone else."
+            )
+        else:
+            reply = (
+                f"Your slot for {saved['doctor']} on {saved['when']} IST is held for you for 10 minutes (reference {booking_forms.speak_id(ref)}). "
+                f"I couldn't confirm the email delivery to {masked} yet — "
+                + (f"you can use the payment link shown on screen, or " if link_url else '')
+                + "ask me to resend the payment link."
+            )
         return {
             'result': {
                 'ok': True,
@@ -1099,30 +1111,65 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
         if hold_until and int(hold_until) <= int(time.time()):
             msg = f'The payment hold for {booking_forms.speak_id(ref)} has expired. Would you like me to check the nearest available slot?'
             return {'result': {'ok': False, 'expired': True, 'reference': ref, 'message': msg}, 'ui': {'reply': msg}}
-        if not notify_email:
-            return {'result': {'ok': False, 'message': f'No email address is attached to {booking_forms.speak_id(ref)}. Please contact reception.'}}
+        if not notify_email and not args.get('email'):
+            return {'result': {'ok': False, 'message': f'No email address is attached to {booking_forms.speak_id(ref)}. Please provide your email address.'}}
+        target_email = notify_email
+        if args.get('email'):
+            raw_override = str(args.get('email') or '').strip()
+            parsed_override = payment_email.address(raw_override) or payment_email.extract_email(raw_override)
+            if not parsed_override:
+                return {'result': {'ok': False, 'message': f'Email "{raw_override}" looks invalid. Please spell it out again.'}}
+            target_email = parsed_override
         if not checkout.enabled():
             return {'result': {'ok': False, 'message': 'Online payments are unavailable right now. Please pay at reception.'}}
         try:
             if not link_url:
-                if owner.startswith('form-REQ-') and p.get('provider_request') and not p.get('link_id'):
+                if owner.startswith('form-') and p.get('provider_request') and not p.get('link_id'):
                     try:
                         checkout.recover_form_link(p)
-                    except Exception:
-                        pass
-                res_link = checkout.request(owner, dict(action='link', reference=ref))
-                link_url = res_link.get('link')
-            mail_job = care.transact(lambda c: notifications.queue_link(c, ref, owner, 'Email', notify_email), guards=[])
-            durable_jobs.run_specific(mail_job)
+                        with care.connect(readonly=True) as c:
+                            p = checkout.get(c, ref, owner)
+                            link_id = p.get('link_id')
+                            link_url = p.get('link_url')
+                    except Exception as rec_exc:
+                        logging.warning('recover_form_link skipped ref=%s cause=%s', ref, type(rec_exc).__name__)
+                if not link_url:
+                    res_link = checkout.request(owner, dict(action='link', reference=ref))
+                    link_url = res_link.get('link')
+                    with care.connect(readonly=True) as c:
+                        p = checkout.get(c, ref, owner)
+                        link_id = p.get('link_id')
+            # Use a 15-second bucketed resend key so explicit resend requests actually send
+            # instead of silently reusing an already-done or retry-backoff job.
+            resend_key = f'resend:{ref}:{link_id}:{int(time.time()) // 15}:{target_email}'
+            mail_job = care.transact(lambda c: notifications.queue_link(c, ref, owner, 'Email', target_email, key=resend_key), guards=[])
+            ran = durable_jobs.run_specific(mail_job)
+            if not ran:
+                raise RuntimeError('Resend job already ran or could not be claimed')
         except Exception as exc:
-            logging.warning('send_payment_link_for_booking failed ref=%s cause=%s', ref, type(exc).__name__)
-            return {'result': {'ok': False, 'reference': ref, 'message': f'Could not send the payment link email right now ({type(exc).__name__}). Please try again in a moment or contact reception.'}}
-        masked = booking_forms.mask_email(notify_email)
+            err_kind = type(exc).__name__
+            err_msg = str(exc)[:180]
+            logging.warning('send_payment_link_for_booking failed ref=%s cause=%s msg=%s', ref, err_kind, err_msg)
+            masked_fallback = booking_forms.mask_email(target_email) if target_email else ''
+            hint = (
+                f' I have the link ready on screen ({ref}).' if link_url else ''
+            )
+            return {
+                'result': {
+                    'ok': False,
+                    'reference': ref,
+                    'error_kind': err_kind,
+                    'payment_link': link_url,
+                    'message': f'Could not email the payment link to {masked_fallback or "your email"} right now ({err_kind}).{hint} Please try again in a moment or contact reception.',
+                },
+                'ui': {'reply': f'I could not email the payment link right now ({err_kind}).{hint} Please try again in a moment or contact reception.', 'booking': ref, 'link': link_url} if link_url else None,
+            }
+        masked = booking_forms.mask_email(target_email)
         symptom_match.update_context(
             sid,
             pending_ref=ref,
             pending_owner=owner,
-            pending_email=notify_email,
+            pending_email=target_email,
             soft_hold_until=hold_until,
             last_symptom_at=symptom_match.time.monotonic(),
         )
@@ -1136,7 +1183,7 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
                 'email_masked': masked, 'payment_link': link_url,
                 'delivery_state': 'sent', 'message': msg,
             },
-            'ui': {'reply': msg, 'booking': ref, 'link': link_url, 'emailPreview': notify_email, 'holdUntil': hold_until, 'step': 'checkout'},
+            'ui': {'reply': msg, 'booking': ref, 'link': link_url, 'emailPreview': target_email, 'holdUntil': hold_until, 'step': 'checkout'},
         }
 
     if name == 'hospital_booking_turn':
