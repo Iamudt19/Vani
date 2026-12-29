@@ -512,7 +512,7 @@ def route(sid: str, question: str, lang: str = 'en') -> dict | None:
                             pf['arrival'] = dt.datetime.fromtimestamp(v, care.now().tzinfo).strftime('%Y-%m-%dT%H:%M')
                         else:
                             pf.setdefault(k, v)
-            addr = _extract_inline_email(clean) or payment_email.address(clean)
+            addr = payment_email.address(clean) or _extract_inline_email(clean)
             if not addr:
                 return booking.result(
                     'Got it. What email address should I send the booking form and payment link to?'

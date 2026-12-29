@@ -126,6 +126,10 @@ def extract_email(text):
         hit = address(tail)
         if hit:
             return hit
+    # 2b. Full utterance itself (with optional polite prefix like "send it to ..." or "i am ..." username)
+    whole = address(text)
+    if whole:
+        return whole
     # 3. Spoken email without an explicit "email is" marker (e.g. "udit.kumar add yahoo dot co dot in")
     spoken = re.search(
         r'([a-z0-9._+%-]+(?:\s+(?:dot|underscore|dash|hyphen|plus|period|[a-z0-9._+%-]+)){0,12}\s+'
@@ -134,11 +138,17 @@ def extract_email(text):
         text, re.I,
     )
     if spoken:
-        chunk = re.sub(r'^(?:.*?\b(?:is|am|and|it|to|id|email|gmail|mail)\s+)', '', spoken[1].strip(), flags=re.I)
+        raw_chunk = spoken[1].strip()
+        # Preserve usernames starting with "i am ..." (e.g. iamudt10@gmail.com)
+        if re.match(r'^i\s+am\b', raw_chunk, re.I):
+            hit = address(raw_chunk)
+            if hit:
+                return hit
+        chunk = re.sub(r'^(?:.*?\b(?:send(?:\s+it)?|email|gmail|mail|is|and|it|to|id)\s+)', '', raw_chunk, flags=re.I)
         hit = address(chunk)
         if hit:
             return hit
-        hit = address(spoken[1])
+        hit = address(raw_chunk)
         if hit:
             return hit
     # 4. Missing "at" before a well-known email provider (e.g. "udit gmail.com")

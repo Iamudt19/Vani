@@ -169,6 +169,9 @@ export function useVoiceCall(){
   const [service,setService]=useState('Bed');
   const [emailPreview,setEmailPreview]=useState('');
   const [step,setStep]=useState('');
+  const stepRef=useRef('');
+  stepRef.current=step;
+  const emailFlushTimer=useRef<number|undefined>(undefined);
   const [holdUntil,setHold]=useState(0);
   function release(){
     if(!session.current)return;
@@ -323,10 +326,12 @@ export function useVoiceCall(){
     if(!live.current||submitting.current||muted.current||mic.current||!Recognition)return;
     if(busy.current&&(!(source.current||browserUtterance.current)||!allowInterrupt.current))return;
     const r=new Recognition();
+    const spellingEmail=stepRef.current==='email'||stepRef.current==='form-email';
     mic.current=r;r.lang=language.current==='en'?'en-IN':'hi-IN';
-    r.continuous=false;r.interimResults=true;
+    r.continuous=spellingEmail;r.interimResults=true;
     let overlapped=false;
     let started=false;
+    let emailBuffer='';
     function speechStarted(){
       if(mic.current!==r)return;
       setHint('');setSpeaking(true);
@@ -355,6 +360,26 @@ export function useVoiceCall(){
         return;
       }
       speechStarted();
+      if(spellingEmail){
+        // Keep collecting across brief spelling pauses ("m saksham" ... "23 at gmail.com")
+        // so Chrome doesn't chop off the username prefix and send only "23@gmail.com".
+        const combined=Array.from(e.results).map(item=>item[0]?.transcript?.trim()??'').filter(Boolean).join(' ').trim();
+        emailBuffer=combined||text;
+        window.clearTimeout(emailFlushTimer.current);
+        const hasDomain=/@|\b(?:at|add)\s+(?:gmail|yahoo|outlook|hotmail|icloud|proton|rediff|[a-z0-9-]+\s*(?:\.|dot))/i.test(emailBuffer);
+        const waitMs=hasDomain?900:2200;
+        if(result.isFinal || hasDomain){
+          emailFlushTimer.current=window.setTimeout(()=>{
+            if(mic.current!==r)return;
+            const toSend=emailBuffer.trim();
+            emailBuffer='';
+            if(!toSend)return;
+            interrupt();
+            void latest.current(toSend);
+          },waitMs);
+        }
+        return;
+      }
       if(result.isFinal===false){
         // Speculative read-only pre-fetch while the caller is still talking.
         const q=text.trim();
@@ -395,6 +420,15 @@ export function useVoiceCall(){
     };
     r.onend=()=>{
       if(mic.current!==r)return;
+      window.clearTimeout(emailFlushTimer.current);
+      if(spellingEmail && emailBuffer.trim()){
+        const toSend=emailBuffer.trim();
+        emailBuffer='';
+        volume(1);mic.current=null;setActive(false);setSpeaking(false);
+        interrupt();
+        void latest.current(toSend);
+        return;
+      }
       volume(1);mic.current=null;setActive(false);setSpeaking(false);setTimeout(listen,100);
     };
     try{r.start();setActive(true)}catch{pause();error('Use text or retry the microphone.')}
