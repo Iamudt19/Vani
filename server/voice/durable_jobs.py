@@ -133,6 +133,9 @@ def run_once(*, max_jobs=50):
             if link or order:
                 enqueue(c, 'payment_reconcile', f'{ref}:{now//60}',
                         dict(reference=ref, owner=owner))
+            elif owner and str(owner).startswith('form-REQ-') and hold and int(hold) > now:
+                # Auto-recover form submissions whose initial background link job was skipped or failed.
+                enqueue(c, 'create_email_link', ref, dict(owner=owner, reference=ref))
             if hold:
                 enqueue(c, 'expire_hold', f'{ref}:{hold}', dict(reference=ref), int(hold))
         notifications.enqueue_due(c)

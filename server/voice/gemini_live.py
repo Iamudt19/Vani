@@ -227,6 +227,25 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     },
     {
         'type': 'function',
+        'name': 'send_payment_link_for_booking',
+        'description': (
+            'Create (if missing) and email the Razorpay payment link for an already-submitted booking form '
+            '(REQ-XXXX) or existing pending hold (VAN-XXXX, AXX, LAB-XXXX, TRIP-XXXX). '
+            'MUST be called immediately whenever the caller says "I filled the form", "send me the payment link", '
+            'or "resend payment email" — NEVER call find_doctors for payment-link requests.'
+        ),
+        'parameters': {
+            'type': 'object',
+            'properties': {
+                'reference': {
+                    'type': 'string',
+                    'description': 'Optional REQ-XXXX or booking ID (e.g. VAN-1022). Leave empty to use the latest form/hold in this call.',
+                },
+            },
+        },
+    },
+    {
+        'type': 'function',
         'name': 'hospital_booking_turn',
         'description': (
             'Forward a booking, slot selection, patient details, OTP code, confirmation, single-field edit, '
@@ -316,6 +335,7 @@ def _system_instruction(lang: str = 'en') -> str:
         '   - BLOOD TEST SPECIFICITY: If the caller asks for a generic "blood test" without naming which one, DO NOT quote 300 rupees right away! First ask which blood test they need and mention a few options with prices from the directory (for example: CBC ₹300, RBC count ₹200, Hemoglobin ₹150, Blood sugar ₹150, Platelet count ₹200, Thyroid ₹600, Lipid panel ₹650, Liver function test ₹550, Kidney function test ₹600, HbA1c ₹500, Vitamin D ₹900, Vitamin B12 ₹750, Dengue ₹800, or Iron profile ₹850). Once they choose one, quote THAT exact test\'s fee and pass that exact lab_test name to book_and_email_payment_link!\n'
         '   - If they choose HERE (or start giving details directly): collect all missing details in one go, confirm the email letter-by-letter, and call book_and_email_payment_link directly to hold the slot for 10 minutes and email the Razorpay PAYMENT LINK (do NOT send a blank form!).\n'
         '   - If they specifically choose EMAIL FORM: confirm the email letter-by-letter and call send_booking_form_email.\n'
+        '   - FORM SUBMITTED / PAYMENT LINK REQUEST: If the caller says "I have filled the form", "send me the payment link", or "resend the payment link", IMMEDIATELY call send_payment_link_for_booking — NEVER call find_doctors or suggest a doctor!\n'
         '   - NEVER silently change a requested weekday. If a slot is unavailable, offer ONLY the single nearest available slot from nearest_available_slots.\n'
         '   - BEFORE payment is verified, NEVER say the booking is "booked" or "confirmed" — ALWAYS say: "Your slot is held for you for 10 minutes. Please complete the payment within 10 minutes, otherwise it will be released to someone else."\n'
         '11. LIVE PAYMENT VERIFICATION (ANTI-HALLUCINATION): Whenever the caller asks about payment status, says "I made the payment", or asks to check confirmation, IMMEDIATELY call check_payment_status! NEVER claim a payment is verified, paid, or confirmed unless check_payment_status returned paid=true. If paid=false, ALWAYS tell them honestly: "Payment is not updated yet — it looks like you have not completed the payment. Kindly complete the payment using the link sent to your email to proceed."\n'
@@ -439,9 +459,18 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
         else:
             pool = [direct] if direct else []
         fallback_gp = False
-        if not pool:
+        if not pool and (symptom_match.is_symptom_statement(query) or symptom_match.identify_specialty(query)):
             pool = symptom_match.doctors_for_specialty(docs, 'general')
             fallback_gp = bool(pool)
+        if not pool:
+            return {
+                'result': {
+                    'found': False,
+                    'exact_time_match': False,
+                    'recommended_doctor': None,
+                    'instruction': 'No doctor or symptom matched this query. Do NOT suggest a doctor or apologize for symptoms; handle the caller\'s actual request (booking, form, payment link, or lookup).',
+                },
+            }
         pool_filtered = [d for d in pool if d[1].lower() not in excluded]
         # Prefer doctors actually working on requested weekday/hour
         available_now = [d for d in pool_filtered if symptom_match._doctor_works_at(d, weekday, hour_val)]
@@ -1018,10 +1047,96 @@ def execute_tool(sid: str, name: str, arguments: dict[str, Any] | None, *, lang:
             }
         rid = created['id']
         masked = booking_forms.mask_email(addr)
+        symptom_match.update_context(
+            sid,
+            last_form_req_id=rid,
+            last_form_email=addr,
+            last_symptom_at=symptom_match.time.monotonic(),
+        )
         reply = f'Sent the pre-filled {svc.lower()} booking form to {masked}. Your unique ID is {booking_forms.speak_id(rid)}.'
         return {
             'result': {'ok': True, 'req_id': rid, 'email_masked': masked, 'email': addr, 'message': reply},
             'ui': {'reply': reply, 'formRequestId': rid, 'emailPreview': addr, 'step': ''},
+        }
+
+    if name == 'send_payment_link_for_booking':
+        import booking_forms, checkout, durable_jobs, notifications, payment_email
+        if not payment_email.configured():
+            return {'result': {'ok': False, 'message': 'Email delivery is unavailable right now. Please contact reception.'}}
+        ctx = symptom_match.get_context(sid)
+        raw_ref = str(args.get('reference') or '').strip().upper().replace(' ', '')
+        if not raw_ref:
+            raw_ref = ctx.get('pending_ref') or ctx.get('last_form_req_id') or ''
+        if not raw_ref:
+            return {'result': {'ok': False, 'message': 'Please share your form ID (like REQ-7445) or booking ID (like VAN-1022) so I can send the payment link.'}}
+        clean_ref = booking_forms.extract_id(raw_ref) or raw_ref
+        with care.connect(readonly=True) as c:
+            ref = clean_ref
+            if clean_ref.startswith('REQ-') and c.has_table('booking_forms'):
+                frow = c.select('booking_forms', ['reference', 'email', 'state', 'expires'], {'id': clean_ref}).fetchone()
+                if not frow:
+                    return {'result': {'ok': False, 'message': f'I could not find form {booking_forms.speak_id(clean_ref)}. Please check the ID from your email.'}}
+                linked_ref, f_email, f_state, f_exp = frow
+                if not linked_ref:
+                    if f_exp and int(f_exp) < int(time.time()):
+                        msg = f'Form {booking_forms.speak_id(clean_ref)} expired before submission. Would you like me to send a fresh booking form?'
+                    else:
+                        msg = f'I can see form {booking_forms.speak_id(clean_ref)} has not been submitted yet. Please finish and submit the link sent to {booking_forms.mask_email(f_email)}, then tell me.'
+                    return {'result': {'ok': False, 'submitted': False, 'req_id': clean_ref, 'message': msg}, 'ui': {'reply': msg}}
+                ref = linked_ref
+            prow = c.select('desk_payments', ['token', 'state', 'amount', 'notify_email', 'link_id', 'link_url', 'hold_until'],
+                            {'reference': ref}, limit=1).fetchone()
+            if not prow:
+                return {'result': {'ok': False, 'message': f'No pending payment was found for {booking_forms.speak_id(ref)}.'}}
+            owner, p_state, amount, notify_email, link_id, link_url, hold_until = prow
+            p = checkout.get(c, ref, owner)
+        if p_state in ('Test paid', 'Paid'):
+            msg = f'Payment for {booking_forms.speak_id(ref)} is already verified and confirmed! Check your email for your QR pass.'
+            return {'result': {'ok': True, 'paid': True, 'reference': ref, 'message': msg}, 'ui': {'reply': msg, 'paidReference': ref}}
+        if p_state != 'Pending':
+            msg = f'Booking {booking_forms.speak_id(ref)} is currently marked as {p_state}. Please contact reception or start a new booking.'
+            return {'result': {'ok': False, 'state': p_state, 'reference': ref, 'message': msg}, 'ui': {'reply': msg}}
+        if hold_until and int(hold_until) <= int(time.time()):
+            msg = f'The payment hold for {booking_forms.speak_id(ref)} has expired. Would you like me to check the nearest available slot?'
+            return {'result': {'ok': False, 'expired': True, 'reference': ref, 'message': msg}, 'ui': {'reply': msg}}
+        if not notify_email:
+            return {'result': {'ok': False, 'message': f'No email address is attached to {booking_forms.speak_id(ref)}. Please contact reception.'}}
+        if not checkout.enabled():
+            return {'result': {'ok': False, 'message': 'Online payments are unavailable right now. Please pay at reception.'}}
+        try:
+            if not link_url:
+                if owner.startswith('form-REQ-') and p.get('provider_request') and not p.get('link_id'):
+                    try:
+                        checkout.recover_form_link(p)
+                    except Exception:
+                        pass
+                res_link = checkout.request(owner, dict(action='link', reference=ref))
+                link_url = res_link.get('link')
+            mail_job = care.transact(lambda c: notifications.queue_link(c, ref, owner, 'Email', notify_email), guards=[])
+            durable_jobs.run_specific(mail_job)
+        except Exception as exc:
+            logging.warning('send_payment_link_for_booking failed ref=%s cause=%s', ref, type(exc).__name__)
+            return {'result': {'ok': False, 'reference': ref, 'message': f'Could not send the payment link email right now ({type(exc).__name__}). Please try again in a moment or contact reception.'}}
+        masked = booking_forms.mask_email(notify_email)
+        symptom_match.update_context(
+            sid,
+            pending_ref=ref,
+            pending_owner=owner,
+            pending_email=notify_email,
+            soft_hold_until=hold_until,
+            last_symptom_at=symptom_match.time.monotonic(),
+        )
+        msg = (
+            f'I have sent the {amount} rupee payment link for {booking_forms.speak_id(ref)} to {masked}. '
+            'Please complete the payment before your hold expires, then tell me to verify it.'
+        )
+        return {
+            'result': {
+                'ok': True, 'reference': ref, 'amount_rupees': amount,
+                'email_masked': masked, 'payment_link': link_url,
+                'delivery_state': 'sent', 'message': msg,
+            },
+            'ui': {'reply': msg, 'booking': ref, 'link': link_url, 'emailPreview': notify_email, 'holdUntil': hold_until, 'step': 'checkout'},
         }
 
     if name == 'hospital_booking_turn':

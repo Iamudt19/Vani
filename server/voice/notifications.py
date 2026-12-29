@@ -90,12 +90,21 @@ def queue_link(c, reference, owner, channel, destination=None, *, key=None):
 def enqueue_due(c):
     """Repeated scheduling uses stable IDs, including inside payment transactions."""
     ids = []
-    for ref, owner, state, payment_id, to, receipt, opt_in, feedback, booking_state in c.select(
+    for ref, owner, state, payment_id, to, receipt, opt_in, feedback, booking_state, link_id, link_url, hold_until in c.select(
             'desk_payments', ['reference', 'token', 'state', 'payment_id',
                              'notify_email', 'receipt', 'survey_opt_in', 'feedback',
-                             'booking_state']):
+                             'booking_state', 'link_id', 'link_url', 'hold_until']):
         if not to:
             continue
+        if (state == 'Pending' and owner and str(owner).startswith('form-REQ-')
+                and link_id and link_url and hold_until and int(hold_until) > int(time.time())
+                and c.has_table('booking_forms')):
+            frow = c.select('booking_forms', ['state'], {'id': str(owner)[5:], 'reference': ref}).fetchone()
+            if frow and frow[0] != 'Link emailed':
+                ids.append(durable_jobs.enqueue(
+                    c, 'notification', f'{ref}:{link_id}:Email:{to}',
+                    dict(reference=ref, owner=owner, event='payment_link', channel='Email',
+                         destination=to, link_id=link_id)))
         events = []
         active = services.existing(c, ref) if state == 'Pending' and booking_state == 'pay_at_counter' else None
         if active:

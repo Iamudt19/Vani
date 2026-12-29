@@ -154,6 +154,7 @@ def handle(sid, question, lang, mailbox):
 
 
 def create_link(payload):
+    import logging
     owner,ref=payload['owner'],payload['reference']
     with care.connect(readonly=True) as c:
         p=checkout.get(c,ref,owner)
@@ -165,4 +166,8 @@ def create_link(payload):
     checkout.request(owner,dict(action='link',reference=ref))
     job=care.transact(lambda c: notifications.queue_link(c,ref,owner,'Email'),guards=[])
     if owner.startswith('form-REQ-'):
-        durable_jobs.run_specific(job)
+        try:
+            durable_jobs.run_specific(job)
+        except Exception as exc:
+            logging.warning('Form payment link email failed ref=%s cause=%s', ref, type(exc).__name__)
+            raise
